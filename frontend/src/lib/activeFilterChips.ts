@@ -61,6 +61,7 @@ export function countMoreFilters({
 
 export function buildActiveFilterChips({
 	state,
+	effectiveWindowSize,
 	setters,
 	isShortlistViewActive,
 	isSquadViewActive,
@@ -68,6 +69,7 @@ export function buildActiveFilterChips({
 	updateTransferFilter,
 }: {
 	state: UrlState;
+	effectiveWindowSize?: number;
 	setters: Pick<
 		UrlStateSetters,
 		| "playerSearch"
@@ -138,7 +140,7 @@ export function buildActiveFilterChips({
 	if (tab !== "evidence" && tab !== "defconProb" && windowSizeChoice !== null) {
 		chips.push({
 			id: "window",
-			label: `Window ${windowSizeChoice}`,
+			label: `Window ${effectiveWindowSize ?? windowSizeChoice}`,
 			onClear: () => setters.windowSize(null),
 		});
 	}

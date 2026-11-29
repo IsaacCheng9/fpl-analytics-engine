@@ -495,3 +495,17 @@ test("renders both players' 5-GW fixture strips side by side in the Fixtures sec
 		"GW11 (DGW): Everton (A) - FDR 2 / Fulham (H) - FDR 2",
 	);
 });
+
+test("caps the compare window selector to gameweeks played", async () => {
+	renderCompare();
+
+	const dialog = await screen.findByRole("dialog", {
+		name: "Compare Players",
+	});
+	const windowSelect = within(dialog).getByLabelText("Window (Gameweeks)");
+	const optionValues = within(windowSelect)
+		.getAllByRole("option")
+		.map((option) => option.textContent);
+
+	expect(optionValues).toEqual(["2", "3", "4", "5"]);
+});

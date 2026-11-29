@@ -15,8 +15,30 @@ import {
 } from "../api";
 import { defaultEvidenceSeason, evidenceSeasons } from "../lib/evidenceSeason";
 import { LIVE_TEAM_STALE_TIME_MS } from "../queryClient";
-import { defaultMinGames, defaultWindowSize, isPlayerTab } from "../state";
+import {
+	clampWindowSize,
+	defaultMinGames,
+	defaultWindowSize,
+	isPlayerTab,
+	maxWindowSize,
+} from "../state";
 import type { UrlState } from "../urlState";
+
+// Preserve previous table rows while only the window or minutes filter changes,
+// but clear them whenever asOfGw changes so point-in-time rows never mix.
+function keepSameAsOfGwData<T>(asOfGw: number | null) {
+	return (
+		previousData: T | undefined,
+		previousQuery: { queryKey: readonly unknown[] } | undefined,
+	): T | undefined => {
+		if (previousData === undefined || previousQuery === undefined) {
+			return undefined;
+		}
+		const previousAsOfGw =
+			previousQuery.queryKey[previousQuery.queryKey.length - 1];
+		return previousAsOfGw === asOfGw ? previousData : undefined;
+	};
+}
 
 export function useDashboardQueries(urlState: UrlState) {
 	const {
@@ -37,8 +59,17 @@ export function useDashboardQueries(urlState: UrlState) {
 	const analyticsReady = meta.data?.data_status === "ready";
 	const latestGw = meta.data?.latest_gw ?? 0;
 	const gameweeksPlayed = asOfGw ?? latestGw;
-	const windowSize = windowSizeChoice ?? defaultWindowSize(gameweeksPlayed);
+	const maxWindow = maxWindowSize(gameweeksPlayed);
+	const windowSize =
+		windowSizeChoice === null
+			? defaultWindowSize(gameweeksPlayed)
+			: clampWindowSize(windowSizeChoice, maxWindow);
 	const minGames = minGamesChoice ?? defaultMinGames(gameweeksPlayed);
+	const compareGameweeksPlayed = compareAsOfGw ?? latestGw;
+	const effectiveCompareWindow = clampWindowSize(
+		compareWindow,
+		maxWindowSize(compareGameweeksPlayed),
+	);
 	const isSquadViewActive =
 		isPlayerTab(tab) && showSquadView && fplTeamId !== null;
 
@@ -83,11 +114,13 @@ export function useDashboardQueries(urlState: UrlState) {
 		queryKey: ["form", windowSize, minMinutes, asOfGw],
 		queryFn: () => fetchForm(base),
 		enabled: analyticsReady && tab === "form",
+		placeholderData: keepSameAsOfGwData(asOfGw),
 	});
 	const defconQuery = useQuery({
 		queryKey: ["defcon", windowSize, minMinutes, asOfGw],
 		queryFn: () => fetchDefcon({ ...base, minHitRate: 0 }),
 		enabled: analyticsReady && tab === "defcon",
+		placeholderData: keepSameAsOfGwData(asOfGw),
 	});
 	const defconProbQuery = useQuery({
 		queryKey: ["defconProb", asOfGw],
@@ -99,6 +132,7 @@ export function useDashboardQueries(urlState: UrlState) {
 		queryKey: ["clubs", windowSize, asOfGw],
 		queryFn: () => fetchClubForm({ window: windowSize, asOfGw }),
 		enabled: analyticsReady && tab === "clubs",
+		placeholderData: keepSameAsOfGwData(asOfGw),
 	});
 
 	const liveSeason = meta.data?.season ?? "";
@@ -136,6 +170,7 @@ export function useDashboardQueries(urlState: UrlState) {
 		queryKey: ["form", windowSize, 0, asOfGw],
 		queryFn: () => fetchForm(squadBase),
 		enabled: analyticsReady && isSquadViewActive,
+		placeholderData: keepSameAsOfGwData(asOfGw),
 	});
 	const squadCurrentContextQuery = useQuery({
 		queryKey: ["squadCurrentContext"],
@@ -154,10 +189,10 @@ export function useDashboardQueries(urlState: UrlState) {
 	});
 
 	const compareFormQuery = useQuery({
-		queryKey: ["form", compareWindow, 0, compareAsOfGw],
+		queryKey: ["form", effectiveCompareWindow, 0, compareAsOfGw],
 		queryFn: () =>
 			fetchForm({
-				window: compareWindow,
+				window: effectiveCompareWindow,
 				position: "",
 				minMinutes: 0,
 				asOfGw: compareAsOfGw,
@@ -165,10 +200,10 @@ export function useDashboardQueries(urlState: UrlState) {
 		enabled: analyticsReady && compareOpen,
 	});
 	const compareDefconQuery = useQuery({
-		queryKey: ["defcon", compareWindow, 0, compareAsOfGw],
+		queryKey: ["defcon", effectiveCompareWindow, 0, compareAsOfGw],
 		queryFn: () =>
 			fetchDefcon({
-				window: compareWindow,
+				window: effectiveCompareWindow,
 				position: "",
 				minMinutes: 0,
 				minHitRate: 0,
@@ -187,9 +222,9 @@ export function useDashboardQueries(urlState: UrlState) {
 		enabled: analyticsReady && compareOpen,
 	});
 	const compareClubQuery = useQuery({
-		queryKey: ["clubs", compareWindow, compareAsOfGw],
+		queryKey: ["clubs", effectiveCompareWindow, compareAsOfGw],
 		queryFn: () =>
-			fetchClubForm({ window: compareWindow, asOfGw: compareAsOfGw }),
+			fetchClubForm({ window: effectiveCompareWindow, asOfGw: compareAsOfGw }),
 		enabled: analyticsReady && compareOpen,
 	});
 
@@ -243,7 +278,9 @@ export function useDashboardQueries(urlState: UrlState) {
 		liveSeason,
 		evidenceSeason,
 		gameweeksPlayed,
+		maxWindow,
 		windowSize,
+		effectiveCompareWindow,
 		minGames,
 		isSquadViewActive,
 		fplTeamQuery,
