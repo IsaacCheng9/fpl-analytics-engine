@@ -89,8 +89,8 @@ export function WindowSizeControl({
 					step={1}
 					disabled={isFixed}
 					value={displayedValue}
-					onPointerDown={() => {
-						if (isFixed) {
+					onPointerDown={(e) => {
+						if (isFixed || e.button !== 0) {
 							return;
 						}
 						isDraggingRef.current = true;
@@ -125,7 +125,11 @@ export function WindowSizeControl({
 					disabled={isFixed}
 					aria-label="Window size in gameweeks"
 					className={`${fieldClass} w-14 disabled:cursor-not-allowed disabled:opacity-50`}
-					value={numberDraft ?? String(displayedValue)}
+					value={
+						isFixed
+							? String(displayedValue)
+							: (numberDraft ?? String(displayedValue))
+					}
 					onChange={(e) => {
 						const raw = e.target.value;
 						if (raw.trim() === "") {

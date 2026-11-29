@@ -114,4 +114,41 @@ describe("WindowSizeControl", () => {
 		expect(onChange).not.toHaveBeenCalled();
 		expect(numberInput).toHaveValue(5);
 	});
+
+	test("ignores non-primary pointer buttons so right-click does not wedge drag mode", () => {
+		const onChange = vi.fn();
+		render(<WindowSizeControl value={5} max={11} onChange={onChange} />);
+
+		const slider = screen.getByLabelText("Window (Gameweeks)");
+		fireEvent.pointerDown(slider, { button: 2 });
+		fireEvent.change(slider, { target: { value: "7" } });
+
+		expect(onChange).toHaveBeenCalledTimes(1);
+		expect(onChange).toHaveBeenCalledWith(7);
+	});
+
+	test("commits clamped values on Enter, reverts on Escape, and clamps max shrink mid-drag", () => {
+		const onChange = vi.fn();
+		const { rerender } = render(
+			<WindowSizeControl value={5} max={11} onChange={onChange} />,
+		);
+
+		const slider = screen.getByLabelText("Window (Gameweeks)");
+		const numberInput = screen.getByLabelText("Window size in gameweeks");
+
+		fireEvent.change(numberInput, { target: { value: "-3" } });
+		fireEvent.keyDown(numberInput, { key: "Enter" });
+		expect(onChange).toHaveBeenLastCalledWith(2);
+
+		fireEvent.change(numberInput, { target: { value: "1" } });
+		fireEvent.keyDown(numberInput, { key: "Escape" });
+		expect(numberInput).toHaveValue(5);
+
+		fireEvent.pointerDown(slider, { button: 0 });
+		fireEvent.change(slider, { target: { value: "10" } });
+		rerender(<WindowSizeControl value={5} max={6} onChange={onChange} />);
+		fireEvent.pointerUp(window);
+
+		expect(onChange).toHaveBeenLastCalledWith(6);
+	});
 });

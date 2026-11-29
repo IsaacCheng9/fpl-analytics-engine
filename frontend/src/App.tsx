@@ -1121,47 +1121,56 @@ export default function App() {
 						</Suspense>
 					)
 				) : isSquadViewActive ? (
-					<SquadInspection
-						picks={squadPicks}
-						formPlayers={squadFormQuery.data ?? []}
-						currentPlayers={squadCurrentContextQuery.data ?? []}
-						defconPlayers={squadDefconProbabilityQuery.data ?? []}
-						window={windowSize}
-						asOfGw={asOfGw}
-						latestGw={latestGw}
-						importedBank={importedTeamBank}
-						bankOverride={squadBank}
-						onBankOverrideChange={setSquadBank}
-						loading={
-							fplTeamQuery.isPending ||
-							squadFormQuery.isPending ||
-							squadCurrentContextQuery.isPending ||
-							squadDefconProbabilityQuery.isPending
+					<div
+						aria-busy={squadFormQuery.isPlaceholderData}
+						className={
+							squadFormQuery.isPlaceholderData
+								? "opacity-60 transition-opacity"
+								: undefined
 						}
-						error={
-							fplTeamQuery.isError ||
-							teamImportIdentityError ||
-							squadFormQuery.isError ||
-							squadCurrentContextQuery.isError ||
-							squadDefconProbabilityQuery.isError
-						}
-						onRetry={() => {
-							if (fplTeamQuery.isError || teamImportIdentityError) {
-								void fplTeamQuery.refetch();
+					>
+						<SquadInspection
+							picks={squadPicks}
+							formPlayers={squadFormQuery.data ?? []}
+							currentPlayers={squadCurrentContextQuery.data ?? []}
+							defconPlayers={squadDefconProbabilityQuery.data ?? []}
+							window={windowSize}
+							asOfGw={asOfGw}
+							latestGw={latestGw}
+							importedBank={importedTeamBank}
+							bankOverride={squadBank}
+							onBankOverrideChange={setSquadBank}
+							loading={
+								fplTeamQuery.isPending ||
+								squadFormQuery.isPending ||
+								squadCurrentContextQuery.isPending ||
+								squadDefconProbabilityQuery.isPending
 							}
-							if (squadFormQuery.isError) {
-								void squadFormQuery.refetch();
+							error={
+								fplTeamQuery.isError ||
+								teamImportIdentityError ||
+								squadFormQuery.isError ||
+								squadCurrentContextQuery.isError ||
+								squadDefconProbabilityQuery.isError
 							}
-							if (squadCurrentContextQuery.isError) {
-								void squadCurrentContextQuery.refetch();
-							}
-							if (squadDefconProbabilityQuery.isError) {
-								void squadDefconProbabilityQuery.refetch();
-							}
-						}}
-						onPlayerClick={openPlayerDetail}
-						onFindReplacement={findReplacement}
-					/>
+							onRetry={() => {
+								if (fplTeamQuery.isError || teamImportIdentityError) {
+									void fplTeamQuery.refetch();
+								}
+								if (squadFormQuery.isError) {
+									void squadFormQuery.refetch();
+								}
+								if (squadCurrentContextQuery.isError) {
+									void squadCurrentContextQuery.refetch();
+								}
+								if (squadDefconProbabilityQuery.isError) {
+									void squadDefconProbabilityQuery.refetch();
+								}
+							}}
+							onPlayerClick={openPlayerDetail}
+							onFindReplacement={findReplacement}
+						/>
+					</div>
 				) : active?.isPending ? (
 					<p className="text-sm text-zinc-500 dark:text-zinc-400">Loading...</p>
 				) : active?.isError ? (

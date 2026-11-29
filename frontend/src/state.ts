@@ -306,7 +306,7 @@ export const FILTER_PRESETS: Array<{ id: FilterPreset; label: string }> = [
 
 // Cap the window to the gameweeks played so far, within the API's [2, 20] bounds.
 export function maxWindowSize(gameweeksPlayed: number): number {
-	if (gameweeksPlayed <= 0) {
+	if (!Number.isFinite(gameweeksPlayed) || gameweeksPlayed <= 0) {
 		return WINDOW_MAX;
 	}
 	return Math.min(
@@ -317,7 +317,9 @@ export function maxWindowSize(gameweeksPlayed: number): number {
 
 // Keep the window within bounds and tolerate an empty/NaN number input.
 export function clampWindowSize(value: number, max = WINDOW_MAX): number {
-	const upper = Math.min(Math.max(Math.round(max), WINDOW_MIN), WINDOW_MAX);
+	const upper = Number.isFinite(max)
+		? Math.min(Math.max(Math.round(max), WINDOW_MIN), WINDOW_MAX)
+		: WINDOW_MAX;
 	if (!Number.isFinite(value)) {
 		return WINDOW_MIN;
 	}

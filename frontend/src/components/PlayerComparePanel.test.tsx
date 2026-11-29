@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import { cloneElement, isValidElement, type ReactNode, useState } from "react";
 import { beforeEach, expect, test, vi } from "vitest";
 import type {
@@ -496,8 +502,35 @@ test("renders both players' 5-GW fixture strips side by side in the Fixtures sec
 	);
 });
 
-test("caps the compare window selector to gameweeks played", async () => {
-	renderCompare();
+test("caps the compare window selector to gameweeks played and clamps oversized window props", async () => {
+	const client = new QueryClient({
+		defaultOptions: { queries: { retry: false } },
+	});
+	render(
+		<QueryClientProvider client={client}>
+			<PlayerComparePanel
+				playerOptions={options}
+				formPlayers={[]}
+				defconPlayers={[]}
+				defconProbabilityPlayers={[]}
+				clubForms={[]}
+				contextLoading={false}
+				contextError={false}
+				leftElement={1}
+				rightElement={2}
+				window={10}
+				asOfGw={3}
+				latestGw={5}
+				onWindowChange={() => {}}
+				onAsOfGwChange={() => {}}
+				onLeftChange={() => {}}
+				onRightChange={() => {}}
+				onSwap={() => {}}
+				onOpenPlayer={() => {}}
+				onClose={() => {}}
+			/>
+		</QueryClientProvider>,
+	);
 
 	const dialog = await screen.findByRole("dialog", {
 		name: "Compare Players",
@@ -507,5 +540,14 @@ test("caps the compare window selector to gameweeks played", async () => {
 		.getAllByRole("option")
 		.map((option) => option.textContent);
 
-	expect(optionValues).toEqual(["2", "3", "4", "5"]);
+	expect(optionValues).toEqual(["2", "3"]);
+	expect(windowSelect).toHaveValue("3");
+	expect(
+		within(dialog).getByText("As Of GW 3, Window 3 Gameweeks"),
+	).toBeInTheDocument();
+	await waitFor(() => {
+		const calls = vi.mocked(fetch).mock.calls.map(([input]) => String(input));
+		expect(calls).toContain("/api/players/1?window=3&as_of_gw=3");
+		expect(calls).toContain("/api/players/2?window=3&as_of_gw=3");
+	});
 });
