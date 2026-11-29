@@ -16,8 +16,32 @@ DIST = ROOT / "frontend" / "dist"
 # stale. The targeted header leaves browser caching unchanged.
 CDN_CACHE_HEADER = "Vercel-CDN-Cache-Control"
 CDN_CACHE_CONTROL = "public, max-age=86400"
+# Player views overlay live bootstrap prices and status, so use a shorter edge
+# TTL matching the in-memory bootstrap cache.
+LIVE_OVERLAY_CDN_CACHE_CONTROL = "public, max-age=900, stale-while-revalidate=3600"
 # Team imports fetch live FPL data, so they are never cached at the edge.
 UNCACHED_API_PREFIXES = ("/api/fpl-team/",)
+LIVE_OVERLAY_API_PREFIX = "/api/players/"
+# Historical validation routes read only archived snapshots, not live overlay.
+SNAPSHOT_PLAYER_API_PATHS = frozenset(
+    {
+        "/api/players/form-validation",
+        "/api/players/defcon-probability-validation",
+    }
+)
+
+
+def _cdn_cache_control(path: str) -> str | None:
+    """Return the edge cache-control policy for a GET request path."""
+    if path.startswith(UNCACHED_API_PREFIXES):
+        return None
+    normalized = path.rstrip("/")
+    if (
+        path.startswith(LIVE_OVERLAY_API_PREFIX)
+        and normalized not in SNAPSHOT_PLAYER_API_PATHS
+    ):
+        return LIVE_OVERLAY_CDN_CACHE_CONTROL
+    return CDN_CACHE_CONTROL
 
 
 def create_app(dist: Path = DIST) -> FastAPI:
@@ -29,15 +53,12 @@ def create_app(dist: Path = DIST) -> FastAPI:
     async def cache_edge_responses(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
-        """Mark successful snapshot and static frontend reads as CDN-cacheable."""
+        """Mark successful API and static frontend reads as CDN-cacheable."""
         response = await call_next(request)
-        path = request.url.path
-        if (
-            request.method == "GET"
-            and response.status_code == 200
-            and not path.startswith(UNCACHED_API_PREFIXES)
-        ):
-            response.headers[CDN_CACHE_HEADER] = CDN_CACHE_CONTROL
+        if request.method == "GET" and response.status_code == 200:
+            cache_control = _cdn_cache_control(request.url.path)
+            if cache_control is not None:
+                response.headers[CDN_CACHE_HEADER] = cache_control
         return response
 
     vercel_app.mount("/api", api_app)

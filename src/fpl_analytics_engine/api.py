@@ -2,7 +2,10 @@
 
 import math
 import re
+import threading
+import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, cast
@@ -39,9 +42,11 @@ DATA_ROOT = Path("data")
 DEFAULT_FDR_HORIZON = 5
 AS_OF_GW_DESCRIPTION = (
     "Evaluate the point-in-time view as of this gameweek (defaults to the "
-    "latest). Live snapshot fields (current ownership, availability, cards, "
-    "and set-piece duties) are excluded from this - they always use the "
-    "present-day snapshot and do not change with as_of_gw."
+    "latest). Omitting as_of_gw overlays live bootstrap prices and value "
+    "ratios; passing as_of_gw keeps prices strictly point-in-time. Live "
+    "snapshot fields (current ownership, availability, cards, and set-piece "
+    "duties) always use the present-day snapshot and do not change with "
+    "as_of_gw."
 )
 VALIDATION_SEASON_DESCRIPTION = (
     "Archived season to backtest, e.g. 2025-26 (defaults to the live season)."
@@ -204,8 +209,52 @@ PROBABILITY_CONTEXT_COLUMNS = [
 ]
 DEFAULT_CALIBRATION_BINS = 10
 DEFAULT_DEFCON_PROBABILITY_MIN_MINUTES = 60
+LIVE_BOOTSTRAP_TTL_SECONDS = 900
+LIVE_BOOTSTRAP_ERROR_BACKOFF_SECONDS = 60
+BootstrapFetcher = Callable[[], dict]
 EntryPicksFetcher = Callable[[int, int], dict]
 SeasonTeamsLoader = Callable[[str], pl.DataFrame]
+
+# Columns extracted from live bootstrap-static elements for player overlays.
+_BOOTSTRAP_INT_COLUMNS = (
+    "code",
+    "element_type",
+    "team",
+    "now_cost",
+    "chance_of_playing_next_round",
+    "yellow_cards",
+    "penalties_order",
+    "corners_and_indirect_freekicks_order",
+    "direct_freekicks_order",
+)
+_BOOTSTRAP_FLOAT_COLUMNS = ("selected_by_percent",)
+_BOOTSTRAP_STR_COLUMNS = ("web_name", "status", "news")
+LIVE_BOOTSTRAP_SCHEMA: dict[str, type[pl.DataType]] = {
+    "id": pl.Int64,
+    **{name: pl.Int64 for name in _BOOTSTRAP_INT_COLUMNS},
+    **{name: pl.Float64 for name in _BOOTSTRAP_FLOAT_COLUMNS},
+    **{name: pl.String for name in _BOOTSTRAP_STR_COLUMNS},
+}
+# Price-derived value ratios recomputed when live prices are overlaid.
+_VALUE_RATIO_SPECS = (
+    ("window_xg90", "window_xg90_per_million"),
+    ("window_xa90", "window_xa90_per_million"),
+    ("window_xgi90", "window_xgi90_per_million"),
+    ("season_points", "season_points_per_million"),
+)
+
+
+@dataclass
+class _LiveBootstrapCacheState:
+    """Thread-safe cache state for the live bootstrap players snapshot."""
+
+    fetcher: BootstrapFetcher | None = None
+    snapshot: pl.DataFrame | None = None
+    expires_at: float | None = None
+
+
+_LIVE_BOOTSTRAP_LOCK = threading.Lock()
+_LIVE_BOOTSTRAP_CACHE = _LiveBootstrapCacheState()
 
 
 @lru_cache
@@ -302,9 +351,151 @@ def get_events() -> pl.DataFrame:
     return _load_events()
 
 
-def get_players_snapshot() -> pl.DataFrame:
+def _clear_live_bootstrap_cache() -> None:
+    """Reset the in-memory live bootstrap snapshot cache."""
+    with _LIVE_BOOTSTRAP_LOCK:
+        _LIVE_BOOTSTRAP_CACHE.fetcher = None
+        _LIVE_BOOTSTRAP_CACHE.snapshot = None
+        _LIVE_BOOTSTRAP_CACHE.expires_at = None
+
+
+def _coerce_optional_int(value: object) -> int | None:
+    """Coerce an optional bootstrap int field, returning None if invalid."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if math.isfinite(value) and value.is_integer():
+            return int(value)
+        return None
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return None
+        try:
+            return int(stripped)
+        except ValueError:
+            return None
+    return None
+
+
+def _coerce_optional_float(value: object) -> float | None:
+    """Coerce an optional bootstrap float field (e.g. '24.5'), else None."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        result = float(value)
+        return result if math.isfinite(result) else None
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return None
+        try:
+            result = float(stripped)
+        except ValueError:
+            return None
+        return result if math.isfinite(result) else None
+    return None
+
+
+def _coerce_optional_str(value: object) -> str | None:
+    """Coerce an optional bootstrap string field, returning None if absent."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    return str(value)
+
+
+def _parse_bootstrap_players(payload: object) -> pl.DataFrame:
+    """Parse live bootstrap-static elements into a typed Polars DataFrame.
+
+    Args:
+        payload: Decoded JSON payload returned by ``bootstrap-static``.
+
+    Returns:
+        A Polars DataFrame containing the player columns needed by API
+        overlays, with explicit schema types so mixed or all-null optional
+        fields never break inference.
+
+    Raises:
+        ValueError: If ``payload`` is not a dict, ``elements`` is missing or
+            empty, or any element is not a dict with a positive integer ``id``.
+    """
+    if not isinstance(payload, dict):
+        raise ValueError("Bootstrap payload must be a dict")
+    elements = payload.get("elements")
+    if not isinstance(elements, list) or not elements:
+        raise ValueError("Bootstrap payload must contain a non-empty elements list")
+
+    columns: dict[str, list[object]] = {name: [] for name in LIVE_BOOTSTRAP_SCHEMA}
+    for item in elements:
+        if not isinstance(item, dict):
+            raise ValueError("Bootstrap element must be a dict")
+        raw_id = item.get("id")
+        if isinstance(raw_id, bool) or not isinstance(raw_id, int) or raw_id <= 0:
+            raise ValueError("Bootstrap element must contain a positive integer id")
+        columns["id"].append(raw_id)
+        for name in _BOOTSTRAP_INT_COLUMNS:
+            columns[name].append(_coerce_optional_int(item.get(name)))
+        for name in _BOOTSTRAP_FLOAT_COLUMNS:
+            columns[name].append(_coerce_optional_float(item.get(name)))
+        for name in _BOOTSTRAP_STR_COLUMNS:
+            columns[name].append(_coerce_optional_str(item.get(name)))
+
+    return pl.DataFrame(columns, schema=LIVE_BOOTSTRAP_SCHEMA)
+
+
+def _load_live_players_snapshot(fetcher: BootstrapFetcher) -> pl.DataFrame:
+    """Return a TTL-cached live bootstrap players snapshot with disk fallback.
+
+    Hold the module lock across cache checks and refreshes so concurrent cold
+    requests coalesce into a single short-timeout fetch. Keep serving the last
+    good live snapshot (or ``players.parquet`` if none exists yet) for the
+    error-backoff window whenever a refresh fails.
+    """
+    with _LIVE_BOOTSTRAP_LOCK:
+        now = time.monotonic()
+        if _LIVE_BOOTSTRAP_CACHE.fetcher != fetcher:
+            _LIVE_BOOTSTRAP_CACHE.fetcher = fetcher
+            _LIVE_BOOTSTRAP_CACHE.snapshot = None
+            _LIVE_BOOTSTRAP_CACHE.expires_at = None
+
+        if (
+            _LIVE_BOOTSTRAP_CACHE.expires_at is not None
+            and now < _LIVE_BOOTSTRAP_CACHE.expires_at
+        ):
+            if _LIVE_BOOTSTRAP_CACHE.snapshot is not None:
+                return _LIVE_BOOTSTRAP_CACHE.snapshot
+            return _load_players_snapshot()
+
+        try:
+            payload = fetcher()
+            snapshot = _parse_bootstrap_players(payload)
+        except requests.RequestException, ValueError, TypeError:
+            _LIVE_BOOTSTRAP_CACHE.expires_at = (
+                time.monotonic() + LIVE_BOOTSTRAP_ERROR_BACKOFF_SECONDS
+            )
+            if _LIVE_BOOTSTRAP_CACHE.snapshot is not None:
+                return _LIVE_BOOTSTRAP_CACHE.snapshot
+            return _load_players_snapshot()
+
+        _LIVE_BOOTSTRAP_CACHE.snapshot = snapshot
+        _LIVE_BOOTSTRAP_CACHE.expires_at = time.monotonic() + LIVE_BOOTSTRAP_TTL_SECONDS
+        return snapshot
+
+
+def get_bootstrap_fetcher() -> BootstrapFetcher:
+    """Return the live bootstrap fetcher (dependency; overridden in tests)."""
+    return fpl_client.get_fpl_bootstrap_live
+
+
+def get_players_snapshot(
+    fetch_bootstrap: Annotated[BootstrapFetcher, Depends(get_bootstrap_fetcher)],
+) -> pl.DataFrame:
     """Return the current player metadata (dependency; overridden in tests)."""
-    return _load_players_snapshot()
+    return _load_live_players_snapshot(fetch_bootstrap)
 
 
 def get_all_seasons() -> pl.DataFrame:
@@ -543,6 +734,53 @@ def _live_player_status(
     if matched.is_empty():
         return _empty_live_status()
     return matched.head(1).select(_live_status_exprs(matched)).row(0, named=True)
+
+
+def _overlay_live_prices(table: pl.DataFrame, players: pl.DataFrame) -> pl.DataFrame:
+    """Overlay live bootstrap prices onto a form table and refresh ratios.
+
+    Keep the historical price whenever the live snapshot is empty, a player is
+    absent from it, or ``now_cost`` is null or non-positive. Recompute every
+    price-derived value ratio present on ``table`` so ratios stay consistent
+    with the displayed ``price``.
+    """
+    if (
+        table.is_empty()
+        or players.is_empty()
+        or "id" not in players.columns
+        or "now_cost" not in players.columns
+    ):
+        return table
+
+    live_prices = (
+        players.select(
+            pl.col("id").cast(pl.Int64).alias("element"),
+            (pl.col("now_cost").cast(pl.Float64) / 10).alias("_live_price"),
+        )
+        .filter(pl.col("_live_price").is_not_null() & (pl.col("_live_price") > 0))
+        .unique(subset=["element"], keep="last")
+    )
+    if live_prices.is_empty():
+        return table
+
+    updated = (
+        table.join(live_prices, on="element", how="left")
+        .with_columns(
+            pl.coalesce(pl.col("_live_price"), pl.col("price")).alias("price")
+        )
+        .drop("_live_price")
+    )
+    ratio_exprs = [
+        pl.when(pl.col("price") > 0)
+        .then(pl.col(numerator) / pl.col("price"))
+        .otherwise(None)
+        .alias(ratio_col)
+        for numerator, ratio_col in _VALUE_RATIO_SPECS
+        if numerator in updated.columns
+    ]
+    if not ratio_exprs:
+        return updated
+    return updated.with_columns(ratio_exprs)
 
 
 def _attach_overlay(table: pl.DataFrame, players: pl.DataFrame) -> pl.DataFrame:
@@ -796,7 +1034,7 @@ def players_current_context(
     teams: Annotated[pl.DataFrame, Depends(get_teams)],
     fixtures_data: Annotated[pl.DataFrame, Depends(get_fixtures_data)],
 ) -> list[CurrentPlayerContext]:
-    """Return current squad context without history or live FPL requests.
+    """Return current squad context without history or entry-picks requests.
 
     Join fixtures by the player's current snapshot club, including players
     without historical appearances. The next fixture is independent of any
@@ -903,6 +1141,8 @@ def players_form(
         position=position.value if position is not None else None,
         top_k=top_k,
     )
+    if as_of_gw is None:
+        flagged = _overlay_live_prices(flagged, players)
     flagged = _attach_context(flagged, fixtures_data, teams, players, gw, fdr_horizon)
     return [FormPlayer(**row) for row in flagged.select(FORM_COLUMNS).to_dicts()]
 
@@ -993,6 +1233,8 @@ def players_defcon(
         position=position.value if position is not None else None,
         top_k=top_k,
     )
+    if as_of_gw is None:
+        flagged = _overlay_live_prices(flagged, players)
     flagged = _attach_context(flagged, fixtures_data, teams, players, gw, fdr_horizon)
     return [DefconPlayer(**row) for row in flagged.select(DEFCON_COLUMNS).to_dicts()]
 
@@ -1040,9 +1282,10 @@ def players_defcon_probability(
     )
     # Join the price and value/playing-time context (over the default window) so
     # the probability table matches the DefCon form columns.
-    context = form.compute_form_table(history, gw, form.DEFAULT_WINDOW).select(
-        PROBABILITY_CONTEXT_COLUMNS
-    )
+    context_table = form.compute_form_table(history, gw, form.DEFAULT_WINDOW)
+    if as_of_gw is None:
+        context_table = _overlay_live_prices(context_table, players)
+    context = context_table.select(PROBABILITY_CONTEXT_COLUMNS)
     ranked = ranked.join(context, on="element", how="left")
     ranked = _attach_context(ranked, fixtures_data, teams, players, gw, fdr_horizon)
     return [
