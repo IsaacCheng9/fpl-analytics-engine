@@ -304,12 +304,26 @@ export const FILTER_PRESETS: Array<{ id: FilterPreset; label: string }> = [
 	{ id: "fixture", label: "Fixture Swing" },
 ];
 
+// Cap the window to the gameweeks played so far, within the API's [2, 20] bounds.
+export function maxWindowSize(gameweeksPlayed: number): number {
+	if (!Number.isFinite(gameweeksPlayed) || gameweeksPlayed <= 0) {
+		return WINDOW_MAX;
+	}
+	return Math.min(
+		Math.max(Math.round(gameweeksPlayed), WINDOW_MIN),
+		WINDOW_MAX,
+	);
+}
+
 // Keep the window within bounds and tolerate an empty/NaN number input.
-export function clampWindowSize(value: number): number {
+export function clampWindowSize(value: number, max = WINDOW_MAX): number {
+	const upper = Number.isFinite(max)
+		? Math.min(Math.max(Math.round(max), WINDOW_MIN), WINDOW_MAX)
+		: WINDOW_MAX;
 	if (!Number.isFinite(value)) {
 		return WINDOW_MIN;
 	}
-	return Math.min(Math.max(value, WINDOW_MIN), WINDOW_MAX);
+	return Math.min(Math.max(Math.round(value), WINDOW_MIN), upper);
 }
 
 // Default to a window shorter than the gameweeks played, so the recent window

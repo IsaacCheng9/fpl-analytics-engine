@@ -14,6 +14,7 @@ import {
 	type CompareSide,
 	winningSide,
 } from "../lib/compareRows";
+import { clampWindowSize, maxWindowSize, WINDOW_MIN } from "../state";
 import {
 	COMPARE_LEFT_COLOR,
 	COMPARE_RIGHT_COLOR,
@@ -72,16 +73,26 @@ export function PlayerComparePanel({
 	onRetryContext?: () => void;
 	onClose: () => void;
 }) {
+	const maxWindow = maxWindowSize(asOfGw ?? latestGw);
+	const effectiveWindow = clampWindowSize(window, maxWindow);
+	const windowOptions = useMemo(
+		() =>
+			Array.from(
+				{ length: maxWindow - WINDOW_MIN + 1 },
+				(_, index) => index + WINDOW_MIN,
+			),
+		[maxWindow],
+	);
 	const leftQuery = useQuery({
-		queryKey: ["comparePlayer", leftElement, window, asOfGw],
+		queryKey: ["comparePlayer", leftElement, effectiveWindow, asOfGw],
 		queryFn: () =>
-			fetchPlayerDetail(leftElement as number, window, null, asOfGw),
+			fetchPlayerDetail(leftElement as number, effectiveWindow, null, asOfGw),
 		enabled: leftElement !== null,
 	});
 	const rightQuery = useQuery({
-		queryKey: ["comparePlayer", rightElement, window, asOfGw],
+		queryKey: ["comparePlayer", rightElement, effectiveWindow, asOfGw],
 		queryFn: () =>
-			fetchPlayerDetail(rightElement as number, window, null, asOfGw),
+			fetchPlayerDetail(rightElement as number, effectiveWindow, null, asOfGw),
 		enabled: rightElement !== null,
 	});
 
@@ -130,8 +141,8 @@ export function PlayerComparePanel({
 		rightQuery.data,
 	]);
 	const rows = useMemo(
-		() => buildCompareRows(left, right, window, asOfGw, latestGw),
-		[left, right, window, asOfGw, latestGw],
+		() => buildCompareRows(left, right, effectiveWindow, asOfGw, latestGw),
+		[left, right, effectiveWindow, asOfGw, latestGw],
 	);
 	const canCompare = leftElement !== null && rightElement !== null;
 	const leftName = left.detail?.web_name ?? left.option?.web_name ?? "Player 1";
@@ -186,7 +197,7 @@ export function PlayerComparePanel({
 							Compare Players
 						</h2>
 						<p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-							As Of GW {asOfGw ?? latestGw}, Window {window} Gameweeks
+							As Of GW {asOfGw ?? latestGw}, Window {effectiveWindow} Gameweeks
 						</p>
 					</div>
 					<button
@@ -227,16 +238,14 @@ export function PlayerComparePanel({
 						Window (Gameweeks)
 						<select
 							className="mt-1 rounded-md border border-zinc-300 bg-white px-2 py-1.5 text-sm text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-							value={window}
+							value={effectiveWindow}
 							onChange={(event) => onWindowChange(Number(event.target.value))}
 						>
-							{Array.from({ length: 19 }, (_, index) => index + 2).map(
-								(value) => (
-									<option key={value} value={value}>
-										{value}
-									</option>
-								),
-							)}
+							{windowOptions.map((value) => (
+								<option key={value} value={value}>
+									{value}
+								</option>
+							))}
 						</select>
 					</label>
 					<label className="flex min-w-28 flex-col text-xs font-medium text-zinc-600 dark:text-zinc-300">

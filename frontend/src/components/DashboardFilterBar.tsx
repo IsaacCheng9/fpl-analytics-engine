@@ -36,6 +36,7 @@ export function DashboardFilterBar({
 	minHitRate,
 	minGames,
 	windowSize,
+	maxWindow,
 	asOfGw,
 	latestGw,
 	fplTeamId,
@@ -82,6 +83,7 @@ export function DashboardFilterBar({
 	minHitRate: number;
 	minGames: number;
 	windowSize: number;
+	maxWindow: number;
 	asOfGw: number | null;
 	latestGw: number;
 	fplTeamId: number | null;
@@ -247,7 +249,11 @@ export function DashboardFilterBar({
 				)}
 
 				{tab !== "defconProb" && (
-					<WindowSizeControl value={windowSize} onChange={onWindowSizeChange} />
+					<WindowSizeControl
+						value={windowSize}
+						max={maxWindow}
+						onChange={onWindowSizeChange}
+					/>
 				)}
 
 				<div className={labelClass}>

@@ -125,7 +125,6 @@ export default function App() {
 		compareOpen,
 		compareLeftElement,
 		compareRightElement,
-		compareWindow,
 		compareAsOfGw,
 		attackingMetrics,
 		attackingThreatFilters,
@@ -178,7 +177,9 @@ export default function App() {
 		liveSeason,
 		evidenceSeason,
 		gameweeksPlayed,
+		maxWindow,
 		windowSize,
+		effectiveCompareWindow,
 		minGames,
 		isSquadViewActive,
 		fplTeamQuery,
@@ -801,6 +802,7 @@ export default function App() {
 
 	const activeFilterChips = buildActiveFilterChips({
 		state: urlState,
+		effectiveWindowSize: windowSize,
 		setters: setUrlState,
 		isShortlistViewActive,
 		isSquadViewActive,
@@ -970,6 +972,7 @@ export default function App() {
 					minHitRate={minHitRate}
 					minGames={minGames}
 					windowSize={windowSize}
+					maxWindow={maxWindow}
 					asOfGw={asOfGw}
 					latestGw={latestGw}
 					fplTeamId={fplTeamId}
@@ -1118,47 +1121,56 @@ export default function App() {
 						</Suspense>
 					)
 				) : isSquadViewActive ? (
-					<SquadInspection
-						picks={squadPicks}
-						formPlayers={squadFormQuery.data ?? []}
-						currentPlayers={squadCurrentContextQuery.data ?? []}
-						defconPlayers={squadDefconProbabilityQuery.data ?? []}
-						window={windowSize}
-						asOfGw={asOfGw}
-						latestGw={latestGw}
-						importedBank={importedTeamBank}
-						bankOverride={squadBank}
-						onBankOverrideChange={setSquadBank}
-						loading={
-							fplTeamQuery.isPending ||
-							squadFormQuery.isPending ||
-							squadCurrentContextQuery.isPending ||
-							squadDefconProbabilityQuery.isPending
+					<div
+						aria-busy={squadFormQuery.isPlaceholderData}
+						className={
+							squadFormQuery.isPlaceholderData
+								? "opacity-60 transition-opacity"
+								: undefined
 						}
-						error={
-							fplTeamQuery.isError ||
-							teamImportIdentityError ||
-							squadFormQuery.isError ||
-							squadCurrentContextQuery.isError ||
-							squadDefconProbabilityQuery.isError
-						}
-						onRetry={() => {
-							if (fplTeamQuery.isError || teamImportIdentityError) {
-								void fplTeamQuery.refetch();
+					>
+						<SquadInspection
+							picks={squadPicks}
+							formPlayers={squadFormQuery.data ?? []}
+							currentPlayers={squadCurrentContextQuery.data ?? []}
+							defconPlayers={squadDefconProbabilityQuery.data ?? []}
+							window={windowSize}
+							asOfGw={asOfGw}
+							latestGw={latestGw}
+							importedBank={importedTeamBank}
+							bankOverride={squadBank}
+							onBankOverrideChange={setSquadBank}
+							loading={
+								fplTeamQuery.isPending ||
+								squadFormQuery.isPending ||
+								squadCurrentContextQuery.isPending ||
+								squadDefconProbabilityQuery.isPending
 							}
-							if (squadFormQuery.isError) {
-								void squadFormQuery.refetch();
+							error={
+								fplTeamQuery.isError ||
+								teamImportIdentityError ||
+								squadFormQuery.isError ||
+								squadCurrentContextQuery.isError ||
+								squadDefconProbabilityQuery.isError
 							}
-							if (squadCurrentContextQuery.isError) {
-								void squadCurrentContextQuery.refetch();
-							}
-							if (squadDefconProbabilityQuery.isError) {
-								void squadDefconProbabilityQuery.refetch();
-							}
-						}}
-						onPlayerClick={openPlayerDetail}
-						onFindReplacement={findReplacement}
-					/>
+							onRetry={() => {
+								if (fplTeamQuery.isError || teamImportIdentityError) {
+									void fplTeamQuery.refetch();
+								}
+								if (squadFormQuery.isError) {
+									void squadFormQuery.refetch();
+								}
+								if (squadCurrentContextQuery.isError) {
+									void squadCurrentContextQuery.refetch();
+								}
+								if (squadDefconProbabilityQuery.isError) {
+									void squadDefconProbabilityQuery.refetch();
+								}
+							}}
+							onPlayerClick={openPlayerDetail}
+							onFindReplacement={findReplacement}
+						/>
+					</div>
 				) : active?.isPending ? (
 					<p className="text-sm text-zinc-500 dark:text-zinc-400">Loading...</p>
 				) : active?.isError ? (
@@ -1176,79 +1188,90 @@ export default function App() {
 							Retry
 						</button>
 					</div>
-				) : tab === "form" ? (
-					<>
-						{replacingPlayer !== null ? (
-							<div
-								role="status"
-								className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-900 dark:border-sky-800/70 dark:bg-sky-950/60 dark:text-sky-200"
-							>
-								<span>
-									Finding replacements for{" "}
-									<strong className="font-semibold">
-										{replacingPlayer.webName}
-									</strong>
-									{replacingPlayer.maxPrice !== undefined
-										? ` up to \u00a3${replacingPlayer.maxPrice.toFixed(1)}m`
-										: ""}
-								</span>
-								<div className="flex items-center gap-2">
-									<button
-										type="button"
-										className="cursor-pointer rounded-md border border-sky-300 bg-white px-2.5 py-1 font-medium text-xs text-sky-900 hover:bg-sky-100 focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-sky-700 dark:bg-zinc-900 dark:text-sky-200 dark:hover:bg-sky-950"
-										onClick={returnToSquadView}
-									>
-										Back to Squad
-									</button>
-									<button
-										type="button"
-										className="cursor-pointer rounded-md border border-zinc-300 bg-white px-2.5 py-1 font-medium text-xs text-zinc-700 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
-										onClick={() => setReplacingPlayer(null)}
-									>
-										Dismiss
-									</button>
-								</div>
-							</div>
-						) : null}
-						{/* A 200-point scatter is unreadable at phone widths. */}
-						<div className="hidden sm:block">
-							<FormScatter
-								players={visibleFormRows}
-								onPlayerClick={openPlayerDetail}
-								ownedElements={ownedElements}
-								shortlist={shortlist}
-							/>
-						</div>
-						{renderPlayerTable(visibleFormRows, formColumns)}
-					</>
-				) : tab === "defcon" ? (
-					renderPlayerTable(visibleDefconRows, defconColumns)
-				) : tab === "defconProb" ? (
-					renderPlayerTable(visibleDefconProbRows, defconProbColumns)
 				) : (
-					<>
-						<p className="mb-2 text-sm text-zinc-500 dark:text-zinc-400">
-							Club form compares recent per-match output with the season
-							baseline, then shows the next fixture run alongside it.
-						</p>
-						<DataTable
-							data={filteredClubs}
-							paginate
-							initialPageSize={tablePageSize}
-							onPageSizeChange={setTablePageSize}
-							sorting={tableSorting}
-							onSortingChange={updateTableSorting}
-							columns={clubColumns}
-							stickyDataColumns={1}
-							emptyTitle={clubEmptyTitle}
-							emptyDescription={
-								hasActiveFilters
-									? "Try clearing active filters or selecting a different team"
-									: undefined
-							}
-							emptyAction={clearActiveFiltersButton}
-						/>
-					</>
+					<div
+						aria-busy={active?.isPlaceholderData ?? false}
+						className={
+							active?.isPlaceholderData
+								? "opacity-60 transition-opacity"
+								: undefined
+						}
+					>
+						{tab === "form" ? (
+							<>
+								{replacingPlayer !== null ? (
+									<div
+										role="status"
+										className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-900 dark:border-sky-800/70 dark:bg-sky-950/60 dark:text-sky-200"
+									>
+										<span>
+											Finding replacements for{" "}
+											<strong className="font-semibold">
+												{replacingPlayer.webName}
+											</strong>
+											{replacingPlayer.maxPrice !== undefined
+												? ` up to \u00a3${replacingPlayer.maxPrice.toFixed(1)}m`
+												: ""}
+										</span>
+										<div className="flex items-center gap-2">
+											<button
+												type="button"
+												className="cursor-pointer rounded-md border border-sky-300 bg-white px-2.5 py-1 font-medium text-xs text-sky-900 hover:bg-sky-100 focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-sky-700 dark:bg-zinc-900 dark:text-sky-200 dark:hover:bg-sky-950"
+												onClick={returnToSquadView}
+											>
+												Back to Squad
+											</button>
+											<button
+												type="button"
+												className="cursor-pointer rounded-md border border-zinc-300 bg-white px-2.5 py-1 font-medium text-xs text-zinc-700 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+												onClick={() => setReplacingPlayer(null)}
+											>
+												Dismiss
+											</button>
+										</div>
+									</div>
+								) : null}
+								{/* A 200-point scatter is unreadable at phone widths. */}
+								<div className="hidden sm:block">
+									<FormScatter
+										players={visibleFormRows}
+										onPlayerClick={openPlayerDetail}
+										ownedElements={ownedElements}
+										shortlist={shortlist}
+									/>
+								</div>
+								{renderPlayerTable(visibleFormRows, formColumns)}
+							</>
+						) : tab === "defcon" ? (
+							renderPlayerTable(visibleDefconRows, defconColumns)
+						) : tab === "defconProb" ? (
+							renderPlayerTable(visibleDefconProbRows, defconProbColumns)
+						) : (
+							<>
+								<p className="mb-2 text-sm text-zinc-500 dark:text-zinc-400">
+									Club form compares recent per-match output with the season
+									baseline, then shows the next fixture run alongside it.
+								</p>
+								<DataTable
+									data={filteredClubs}
+									paginate
+									initialPageSize={tablePageSize}
+									onPageSizeChange={setTablePageSize}
+									sorting={tableSorting}
+									onSortingChange={updateTableSorting}
+									columns={clubColumns}
+									stickyDataColumns={1}
+									emptyTitle={clubEmptyTitle}
+									emptyDescription={
+										hasActiveFilters
+											? "Try clearing active filters or selecting a different team"
+											: undefined
+									}
+									emptyAction={clearActiveFiltersButton}
+								/>
+							</>
+						)}
+					</div>
 				)}
 			</div>
 
@@ -1293,7 +1316,7 @@ export default function App() {
 						}
 						leftElement={compareLeftElement}
 						rightElement={compareRightElement}
-						window={compareWindow}
+						window={effectiveCompareWindow}
 						asOfGw={compareAsOfGw}
 						latestGw={latestGw}
 						onWindowChange={setCompareWindow}

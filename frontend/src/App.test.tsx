@@ -2851,9 +2851,16 @@ test("explains when an explicit window covers every gameweek played", async () =
 
 	expect(
 		await screen.findByText(/covers every gameweek up to GW4/),
-	).toHaveTextContent("Use a window of 3 or fewer to compare them.");
+	).toHaveTextContent(
+		"The 4-gameweek window covers every gameweek up to GW4, so recent and season figures match and deltas are zero. Use a window of 3 or fewer to compare them.",
+	);
+	expect(screen.getByLabelText("Window (Gameweeks)")).toHaveAttribute(
+		"max",
+		"4",
+	);
+	expect(screen.getByLabelText("Window size in gameweeks")).toHaveValue(4);
 
-	fireEvent.click(screen.getByRole("button", { name: /Clear Window 5/ }));
+	fireEvent.click(screen.getByRole("button", { name: /Clear Window 4/ }));
 
 	await waitFor(() => {
 		expect(
@@ -2862,6 +2869,77 @@ test("explains when an explicit window covers every gameweek played", async () =
 	});
 	expect(screen.getByLabelText("Window size in gameweeks")).toHaveValue(3);
 	expect(new URLSearchParams(window.location.search).get("window")).toBeNull();
+});
+
+test("caps the window slider to gameweeks played and clamps when As Of GW shrinks", async () => {
+	mockEarlySeasonFetch();
+	render(withProviders(<App />));
+
+	await waitFor(() => {
+		expect(screen.getByText("Mbeumo")).toBeInTheDocument();
+	});
+	const slider = screen.getByLabelText("Window (Gameweeks)");
+	expect(slider).toHaveAttribute("max", "4");
+
+	fireEvent.change(slider, { target: { value: "4" } });
+	await waitFor(() => {
+		expect(screen.getByLabelText("Window size in gameweeks")).toHaveValue(4);
+	});
+
+	fireEvent.change(screen.getByLabelText(/As Of GW/), {
+		target: { value: "3" },
+	});
+	await waitFor(() => {
+		expect(slider).toHaveAttribute("max", "3");
+		expect(screen.getByLabelText("Window size in gameweeks")).toHaveValue(3);
+	});
+	expect(
+		vi
+			.mocked(fetch)
+			.mock.calls.some(([input]) =>
+				String(input).includes(
+					"/players/form?window=3&min_minutes=180&as_of_gw=3",
+				),
+			),
+	).toBe(true);
+});
+
+test("keeps current rows on screen while a new window loads for the same gameweek", async () => {
+	render(withProviders(<App />));
+	await waitFor(() => {
+		expect(screen.getByText("Mbeumo")).toBeInTheDocument();
+	});
+	expect(screen.getByLabelText("Window (Gameweeks)")).toHaveAttribute(
+		"max",
+		"20",
+	);
+
+	vi.mocked(fetch).mockImplementation((input) => {
+		const url = String(input);
+		if (url.includes("/players/form") && url.includes("window=8")) {
+			return new Promise<Response>(() => {});
+		}
+		return mockApiFetch(input);
+	});
+
+	fireEvent.change(screen.getByLabelText("Window (Gameweeks)"), {
+		target: { value: "8" },
+	});
+
+	await waitFor(() => {
+		expect(
+			vi
+				.mocked(fetch)
+				.mock.calls.some(([input]) =>
+					String(input).includes("/players/form?window=8"),
+				),
+		).toBe(true);
+	});
+	expect(screen.getByText("Mbeumo")).toBeInTheDocument();
+	expect(screen.queryByText("Loading...")).not.toBeInTheDocument();
+	expect(
+		screen.getByRole("table").closest("[aria-busy='true']"),
+	).not.toBeNull();
 });
 
 test("explains an empty DefCon probability table when min games exceeds gameweeks played", async () => {
