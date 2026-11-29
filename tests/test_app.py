@@ -150,3 +150,57 @@ def test_get_json_retries_rate_limit_and_server_http_errors(
 
     assert app._get_json("https://example.test/") == payload
     assert calls["count"] == 2
+
+
+def test_get_fpl_bootstrap_live_uses_short_timeout_and_no_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = {"elements": [{"id": 1, "now_cost": 76}]}
+    seen: list[tuple[str, float]] = []
+
+    def fake_get(url: str, headers: dict, timeout: float) -> _FakeResponse:
+        seen.append((url, timeout))
+        return _FakeResponse(payload)
+
+    monkeypatch.setattr(app.SESSION, "get", fake_get)
+
+    assert app.get_fpl_bootstrap_live() == payload
+    assert app.get_fpl_bootstrap_live(timeout=1.5) == payload
+    assert seen == [
+        (app.BOOTSTRAP_ENDPOINT, app.LIVE_BOOTSTRAP_TIMEOUT_SECONDS),
+        (app.BOOTSTRAP_ENDPOINT, 1.5),
+    ]
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        requests.Timeout("timed out"),
+        requests.ConnectionError("unreachable"),
+    ],
+)
+def test_get_fpl_bootstrap_live_fails_fast_without_backoff(
+    monkeypatch: pytest.MonkeyPatch, exc: requests.RequestException
+) -> None:
+    calls = 0
+    sleeps: list[float] = []
+
+    def failing_get(url: str, headers: dict, timeout: float) -> _FakeResponse:
+        nonlocal calls
+        calls += 1
+        assert timeout == app.LIVE_BOOTSTRAP_TIMEOUT_SECONDS
+        raise exc
+
+    monkeypatch.setattr(app.SESSION, "get", failing_get)
+    monkeypatch.setattr(app.time, "sleep", sleeps.append)
+
+    with pytest.raises(type(exc)):
+        app.get_fpl_bootstrap_live()
+
+    assert calls == 1
+    assert sleeps == []
+
+
+def test_get_json_rejects_non_positive_max_retries() -> None:
+    with pytest.raises(ValueError, match="max_retries"):
+        app._get_json("https://example.test/", max_retries=0)
