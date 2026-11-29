@@ -18,30 +18,66 @@ from fpl_analytics_engine import vercel as vercel_entrypoint
 def _history() -> pl.DataFrame:
     return pl.DataFrame(
         {
-            "element": [1],
-            "round": [1],
-            "kickoff_time": ["2025-08-01T15:00:00Z"],
-            "minutes": [90],
-            "total_points": [5],
-            "value": [50],
-            "expected_goals": [0.1],
-            "expected_assists": [0.2],
-            "expected_goal_involvements": [0.3],
-            "expected_goals_conceded": [1.0],
-            "web_name": ["Saka"],
-            "position": ["MID"],
-            "team_name": ["Arsenal"],
-            "defcon_hit": [False],
+            "season": ["2025-26", "2025-26"],
+            "element": [1, 2],
+            "code": [101, 102],
+            "round": [1, 1],
+            "kickoff_time": ["2025-08-01T15:00:00Z", "2025-08-01T15:00:00Z"],
+            "minutes": [90, 90],
+            "total_points": [5, 4],
+            "value": [50, 55],
+            "expected_goals": [0.1, 0.2],
+            "expected_assists": [0.2, 0.1],
+            "expected_goal_involvements": [0.3, 0.3],
+            "expected_goals_conceded": [1.0, 1.0],
+            "web_name": ["Saka", "Palmer"],
+            "position": ["MID", "MID"],
+            "team": [1, 2],
+            "team_name": ["Arsenal", "Chelsea"],
+            "fixture": [1, 1],
+            "opponent_team": [2, 1],
+            "was_home": [True, False],
+            "team_h_score": [2, 2],
+            "team_a_score": [1, 1],
+            "defensive_contribution": [12, 10],
+            "defcon_threshold": [12, 12],
+            "defcon_hit": [True, False],
         },
         schema_overrides={"defcon_hit": pl.Boolean},
     )
 
 
+def _players_snapshot() -> pl.DataFrame:
+    return pl.DataFrame(
+        {
+            "id": [1],
+            "code": [101],
+            "web_name": ["Saka"],
+            "element_type": [3],
+            "team": [1],
+            "now_cost": [52],
+            "selected_by_percent": [25.0],
+        }
+    )
+
+
 @pytest.fixture
 def client() -> Iterator[TestClient]:
-    backend_api.app.dependency_overrides[backend_api.get_history] = _history
+    overrides = backend_api.app.dependency_overrides
+    overrides[backend_api.get_history] = _history
+    overrides[backend_api.get_all_seasons] = _history
+    overrides[backend_api.get_current_season] = lambda: "2025-26"
+    overrides[backend_api.get_players_snapshot] = _players_snapshot
+    overrides[backend_api.get_fixtures_data] = lambda: pl.DataFrame()
+    overrides[backend_api.get_teams] = lambda: pl.DataFrame(
+        {"id": [1, 2], "name": ["Arsenal", "Chelsea"], "short_name": ["ARS", "CHE"]}
+    )
+    overrides[backend_api.get_events] = lambda: pl.DataFrame(
+        schema={"deadline_time": pl.String, "is_next": pl.Boolean}
+    )
     yield TestClient(vercel_entrypoint.app)
-    backend_api.app.dependency_overrides.clear()
+    overrides.clear()
+    backend_api._clear_live_bootstrap_cache()
 
 
 def test_vercel_entrypoint_mounts_api_prefix(client: TestClient) -> None:
@@ -213,12 +249,64 @@ def test_vercel_frontend_rejects_invalid_paths(tmp_path: Path) -> None:
     assert response.status_code == 404
 
 
-def test_vercel_api_reads_are_cdn_cacheable(client: TestClient) -> None:
-    response = client.get("/api/")
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/",
+        "/api/clubs/form",
+        "/api/clubs/form-validation",
+        "/api/players/form-validation",
+        "/api/players/defcon-probability-validation",
+    ],
+)
+def test_vercel_snapshot_api_reads_use_long_cdn_cache(
+    client: TestClient, path: str
+) -> None:
+    response = client.get(path)
 
+    assert response.status_code == 200
     assert response.headers[vercel_entrypoint.CDN_CACHE_HEADER] == (
         vercel_entrypoint.CDN_CACHE_CONTROL
     )
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/players/form",
+        "/api/players/defcon",
+        "/api/players/defcon-probability",
+        "/api/players/current-context",
+        "/api/players/1",
+    ],
+)
+def test_vercel_live_overlay_player_routes_use_short_cdn_cache(
+    client: TestClient, path: str
+) -> None:
+    response = client.get(path)
+
+    assert response.status_code == 200
+    assert response.headers[vercel_entrypoint.CDN_CACHE_HEADER] == (
+        vercel_entrypoint.LIVE_OVERLAY_CDN_CACHE_CONTROL
+    )
+
+
+def test_vercel_cdn_cache_policy_handles_query_strings_and_trailing_slashes(
+    client: TestClient,
+) -> None:
+    response = client.get("/api/players/form-validation", params={"season": "2025-26"})
+    assert response.status_code == 200
+    assert response.headers[vercel_entrypoint.CDN_CACHE_HEADER] == (
+        vercel_entrypoint.CDN_CACHE_CONTROL
+    )
+
+    assert vercel_entrypoint._cdn_cache_control("/api/players/form-validation/") == (
+        vercel_entrypoint.CDN_CACHE_CONTROL
+    )
+    assert vercel_entrypoint._cdn_cache_control("/api/players/form/") == (
+        vercel_entrypoint.LIVE_OVERLAY_CDN_CACHE_CONTROL
+    )
+    assert vercel_entrypoint._cdn_cache_control("/api/fpl-team/123/") is None
 
 
 def test_vercel_api_errors_are_not_cdn_cacheable(client: TestClient) -> None:

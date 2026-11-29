@@ -11,6 +11,7 @@ ELEMENT_SUMMARY_ENDPOINT = f"{FPL_BASE_URL}/element-summary/{{element_id}}/"
 ENTRY_EVENT_PICKS_ENDPOINT = f"{FPL_BASE_URL}/entry/{{entry_id}}/event/{{event}}/picks/"
 FIXTURES_ENDPOINT = f"{FPL_BASE_URL}/fixtures/"
 REQUEST_TIMEOUT_SECONDS = 10
+LIVE_BOOTSTRAP_TIMEOUT_SECONDS = 3.0
 MAX_RETRIES = 3
 RETRY_BACKOFF_SECONDS = 2.0
 # Identify as a browser; the FPL API rejects some default client user agents.
@@ -29,7 +30,12 @@ def _is_retryable(exc: requests.RequestException) -> bool:
     return response.status_code == 429 or response.status_code >= 500
 
 
-def _get_json(url: str) -> dict:
+def _get_json(
+    url: str,
+    *,
+    timeout: float = REQUEST_TIMEOUT_SECONDS,
+    max_retries: int = MAX_RETRIES,
+) -> dict:
     """Fetch and decode a JSON payload from the FPL API.
 
     Retry transient failures (network errors, HTTP 429 and 5xx) with a linear
@@ -38,27 +44,30 @@ def _get_json(url: str) -> dict:
 
     Args:
         url: The fully-qualified endpoint URL to request.
+        timeout: Request timeout in seconds.
+        max_retries: Maximum number of attempts (must be at least 1).
 
     Returns:
         The decoded JSON response.
 
     Raises:
+        ValueError: If ``max_retries`` is less than 1.
         requests.RequestException: If a non-retryable error occurs or every
             attempt fails.
     """
-    for attempt in range(1, MAX_RETRIES + 1):
+    if max_retries < 1:
+        raise ValueError("max_retries must be at least 1")
+    for attempt in range(1, max_retries + 1):
         try:
-            response = SESSION.get(
-                url, headers=HEADERS, timeout=REQUEST_TIMEOUT_SECONDS
-            )
+            response = SESSION.get(url, headers=HEADERS, timeout=timeout)
             response.raise_for_status()
             return response.json()
         except requests.RequestException as exc:
-            if attempt == MAX_RETRIES or not _is_retryable(exc):
+            if attempt == max_retries or not _is_retryable(exc):
                 raise
             time.sleep(RETRY_BACKOFF_SECONDS * attempt)
     # Unreachable: the loop always returns or raises, but satisfies the checker.
-    raise RuntimeError(f"Failed to fetch {url} after {MAX_RETRIES} attempts")
+    raise RuntimeError(f"Failed to fetch {url} after {max_retries} attempts")
 
 
 def get_fpl_data() -> dict:
@@ -69,6 +78,24 @@ def get_fpl_data() -> dict:
         metadata.
     """
     return _get_json(BOOTSTRAP_ENDPOINT)
+
+
+def get_fpl_bootstrap_live(
+    timeout: float = LIVE_BOOTSTRAP_TIMEOUT_SECONDS,
+) -> dict:
+    """Fetch the bootstrap-static payload with a short fail-fast timeout.
+
+    Skip retry backoff so live API overlays fall back quickly to the on-disk
+    snapshot when the upstream FPL API is slow or unreachable.
+
+    Args:
+        timeout: Request timeout in seconds.
+
+    Returns:
+        The decoded JSON response containing teams, players, and game
+        metadata.
+    """
+    return _get_json(BOOTSTRAP_ENDPOINT, timeout=timeout, max_retries=1)
 
 
 def get_player_history(element_id: int) -> list[dict]:
