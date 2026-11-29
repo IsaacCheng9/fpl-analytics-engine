@@ -291,6 +291,24 @@ def test_vercel_live_overlay_player_routes_use_short_cdn_cache(
     )
 
 
+def test_vercel_cdn_cache_policy_handles_query_strings_and_trailing_slashes(
+    client: TestClient,
+) -> None:
+    response = client.get("/api/players/form-validation", params={"season": "2025-26"})
+    assert response.status_code == 200
+    assert response.headers[vercel_entrypoint.CDN_CACHE_HEADER] == (
+        vercel_entrypoint.CDN_CACHE_CONTROL
+    )
+
+    assert vercel_entrypoint._cdn_cache_control("/api/players/form-validation/") == (
+        vercel_entrypoint.CDN_CACHE_CONTROL
+    )
+    assert vercel_entrypoint._cdn_cache_control("/api/players/form/") == (
+        vercel_entrypoint.LIVE_OVERLAY_CDN_CACHE_CONTROL
+    )
+    assert vercel_entrypoint._cdn_cache_control("/api/fpl-team/123/") is None
+
+
 def test_vercel_api_errors_are_not_cdn_cacheable(client: TestClient) -> None:
     response = client.get("/api/players/form", params={"window": 0})
 

@@ -244,6 +244,11 @@ _VALUE_RATIO_SPECS = (
 )
 
 
+# Signed 64-bit integer bounds accepted by Polars Int64 columns.
+_INT64_MIN = -(2**63)
+_INT64_MAX = 2**63 - 1
+
+
 @dataclass
 class _LiveBootstrapCacheState:
     """Thread-safe cache state for the live bootstrap players snapshot."""
@@ -251,9 +256,12 @@ class _LiveBootstrapCacheState:
     fetcher: BootstrapFetcher | None = None
     snapshot: pl.DataFrame | None = None
     expires_at: float | None = None
+    refreshing: bool = False
+    generation: int = 0
 
 
 _LIVE_BOOTSTRAP_LOCK = threading.Lock()
+_LIVE_BOOTSTRAP_CONDITION = threading.Condition(_LIVE_BOOTSTRAP_LOCK)
 _LIVE_BOOTSTRAP_CACHE = _LiveBootstrapCacheState()
 
 
@@ -353,10 +361,18 @@ def get_events() -> pl.DataFrame:
 
 def _clear_live_bootstrap_cache() -> None:
     """Reset the in-memory live bootstrap snapshot cache."""
-    with _LIVE_BOOTSTRAP_LOCK:
+    with _LIVE_BOOTSTRAP_CONDITION:
         _LIVE_BOOTSTRAP_CACHE.fetcher = None
         _LIVE_BOOTSTRAP_CACHE.snapshot = None
         _LIVE_BOOTSTRAP_CACHE.expires_at = None
+        _LIVE_BOOTSTRAP_CACHE.refreshing = False
+        _LIVE_BOOTSTRAP_CACHE.generation += 1
+        _LIVE_BOOTSTRAP_CONDITION.notify_all()
+
+
+def _in_int64_range(value: int) -> bool:
+    """Return whether ``value`` fits in a signed 64-bit integer."""
+    return _INT64_MIN <= value <= _INT64_MAX
 
 
 def _coerce_optional_int(value: object) -> int | None:
@@ -364,19 +380,21 @@ def _coerce_optional_int(value: object) -> int | None:
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, int):
-        return value
+        return value if _in_int64_range(value) else None
     if isinstance(value, float):
         if math.isfinite(value) and value.is_integer():
-            return int(value)
+            coerced = int(value)
+            return coerced if _in_int64_range(coerced) else None
         return None
     if isinstance(value, str):
         stripped = value.strip()
         if not stripped:
             return None
         try:
-            return int(stripped)
+            coerced = int(stripped)
         except ValueError:
             return None
+        return coerced if _in_int64_range(coerced) else None
     return None
 
 
@@ -401,11 +419,7 @@ def _coerce_optional_float(value: object) -> float | None:
 
 def _coerce_optional_str(value: object) -> str | None:
     """Coerce an optional bootstrap string field, returning None if absent."""
-    if value is None:
-        return None
-    if isinstance(value, str):
-        return value
-    return str(value)
+    return value if isinstance(value, str) else None
 
 
 def _parse_bootstrap_players(payload: object) -> pl.DataFrame:
@@ -416,12 +430,13 @@ def _parse_bootstrap_players(payload: object) -> pl.DataFrame:
 
     Returns:
         A Polars DataFrame containing the player columns needed by API
-        overlays, with explicit schema types so mixed or all-null optional
-        fields never break inference.
+        overlays, deduplicated by ``id`` (keeping the last entry) with explicit
+        schema types so mixed or all-null optional fields never break
+        inference.
 
     Raises:
         ValueError: If ``payload`` is not a dict, ``elements`` is missing or
-            empty, or any element is not a dict with a positive integer ``id``.
+            empty, or any element is not a dict with a positive Int64 ``id``.
     """
     if not isinstance(payload, dict):
         raise ValueError("Bootstrap payload must be a dict")
@@ -434,56 +449,97 @@ def _parse_bootstrap_players(payload: object) -> pl.DataFrame:
         if not isinstance(item, dict):
             raise ValueError("Bootstrap element must be a dict")
         raw_id = item.get("id")
-        if isinstance(raw_id, bool) or not isinstance(raw_id, int) or raw_id <= 0:
-            raise ValueError("Bootstrap element must contain a positive integer id")
+        if (
+            isinstance(raw_id, bool)
+            or not isinstance(raw_id, int)
+            or raw_id <= 0
+            or raw_id > _INT64_MAX
+        ):
+            raise ValueError("Bootstrap element must contain a positive Int64 id")
         columns["id"].append(raw_id)
         for name in _BOOTSTRAP_INT_COLUMNS:
-            columns[name].append(_coerce_optional_int(item.get(name)))
+            coerced = _coerce_optional_int(item.get(name))
+            if name == "now_cost" and coerced is not None and coerced <= 0:
+                coerced = None
+            columns[name].append(coerced)
         for name in _BOOTSTRAP_FLOAT_COLUMNS:
             columns[name].append(_coerce_optional_float(item.get(name)))
         for name in _BOOTSTRAP_STR_COLUMNS:
             columns[name].append(_coerce_optional_str(item.get(name)))
 
-    return pl.DataFrame(columns, schema=LIVE_BOOTSTRAP_SCHEMA)
+    return pl.DataFrame(columns, schema=LIVE_BOOTSTRAP_SCHEMA).unique(
+        subset=["id"], keep="last", maintain_order=True
+    )
 
 
 def _load_live_players_snapshot(fetcher: BootstrapFetcher) -> pl.DataFrame:
     """Return a TTL-cached live bootstrap players snapshot with disk fallback.
 
-    Hold the module lock across cache checks and refreshes so concurrent cold
-    requests coalesce into a single short-timeout fetch. Keep serving the last
-    good live snapshot (or ``players.parquet`` if none exists yet) for the
-    error-backoff window whenever a refresh fails.
+    Release the cache lock before performing network I/O. Warm refreshes serve
+    the last good live snapshot immediately to concurrent callers while one
+    worker refreshes, cold concurrent callers coalesce on a condition variable,
+    and failures keep serving the last good snapshot (or ``players.parquet``)
+    for the error-backoff window.
     """
-    with _LIVE_BOOTSTRAP_LOCK:
-        now = time.monotonic()
-        if _LIVE_BOOTSTRAP_CACHE.fetcher != fetcher:
-            _LIVE_BOOTSTRAP_CACHE.fetcher = fetcher
-            _LIVE_BOOTSTRAP_CACHE.snapshot = None
-            _LIVE_BOOTSTRAP_CACHE.expires_at = None
+    with _LIVE_BOOTSTRAP_CONDITION:
+        while True:
+            now = time.monotonic()
+            if _LIVE_BOOTSTRAP_CACHE.fetcher != fetcher:
+                _LIVE_BOOTSTRAP_CACHE.fetcher = fetcher
+                _LIVE_BOOTSTRAP_CACHE.snapshot = None
+                _LIVE_BOOTSTRAP_CACHE.expires_at = None
+                _LIVE_BOOTSTRAP_CACHE.refreshing = False
+                _LIVE_BOOTSTRAP_CACHE.generation += 1
+                _LIVE_BOOTSTRAP_CONDITION.notify_all()
 
-        if (
-            _LIVE_BOOTSTRAP_CACHE.expires_at is not None
-            and now < _LIVE_BOOTSTRAP_CACHE.expires_at
-        ):
-            if _LIVE_BOOTSTRAP_CACHE.snapshot is not None:
-                return _LIVE_BOOTSTRAP_CACHE.snapshot
-            return _load_players_snapshot()
+            if (
+                _LIVE_BOOTSTRAP_CACHE.expires_at is not None
+                and now < _LIVE_BOOTSTRAP_CACHE.expires_at
+            ):
+                if _LIVE_BOOTSTRAP_CACHE.snapshot is not None:
+                    return _LIVE_BOOTSTRAP_CACHE.snapshot
+                return _load_players_snapshot()
 
-        try:
-            payload = fetcher()
-            snapshot = _parse_bootstrap_players(payload)
-        except requests.RequestException, ValueError, TypeError:
-            _LIVE_BOOTSTRAP_CACHE.expires_at = (
-                time.monotonic() + LIVE_BOOTSTRAP_ERROR_BACKOFF_SECONDS
-            )
-            if _LIVE_BOOTSTRAP_CACHE.snapshot is not None:
-                return _LIVE_BOOTSTRAP_CACHE.snapshot
-            return _load_players_snapshot()
+            if _LIVE_BOOTSTRAP_CACHE.refreshing:
+                # Serve the stale live snapshot immediately on warm refreshes;
+                # coalesce cold callers until the in-flight fetch completes.
+                if _LIVE_BOOTSTRAP_CACHE.snapshot is not None:
+                    return _LIVE_BOOTSTRAP_CACHE.snapshot
+                _LIVE_BOOTSTRAP_CONDITION.wait()
+                continue
 
-        _LIVE_BOOTSTRAP_CACHE.snapshot = snapshot
-        _LIVE_BOOTSTRAP_CACHE.expires_at = time.monotonic() + LIVE_BOOTSTRAP_TTL_SECONDS
+            _LIVE_BOOTSTRAP_CACHE.refreshing = True
+            generation = _LIVE_BOOTSTRAP_CACHE.generation
+            stale_snapshot = _LIVE_BOOTSTRAP_CACHE.snapshot
+            break
+
+    snapshot: pl.DataFrame | None = None
+    failed = False
+    try:
+        payload = fetcher()
+        snapshot = _parse_bootstrap_players(payload)
+    except requests.RequestException, ValueError, TypeError, OverflowError:
+        failed = True
+    finally:
+        with _LIVE_BOOTSTRAP_CONDITION:
+            if _LIVE_BOOTSTRAP_CACHE.generation == generation:
+                _LIVE_BOOTSTRAP_CACHE.refreshing = False
+                if snapshot is not None:
+                    _LIVE_BOOTSTRAP_CACHE.snapshot = snapshot
+                    _LIVE_BOOTSTRAP_CACHE.expires_at = (
+                        time.monotonic() + LIVE_BOOTSTRAP_TTL_SECONDS
+                    )
+                elif failed:
+                    _LIVE_BOOTSTRAP_CACHE.expires_at = (
+                        time.monotonic() + LIVE_BOOTSTRAP_ERROR_BACKOFF_SECONDS
+                    )
+                _LIVE_BOOTSTRAP_CONDITION.notify_all()
+
+    if snapshot is not None:
         return snapshot
+    if stale_snapshot is not None:
+        return stale_snapshot
+    return _load_players_snapshot()
 
 
 def get_bootstrap_fetcher() -> BootstrapFetcher:
@@ -757,7 +813,7 @@ def _overlay_live_prices(table: pl.DataFrame, players: pl.DataFrame) -> pl.DataF
             pl.col("id").cast(pl.Int64).alias("element"),
             (pl.col("now_cost").cast(pl.Float64) / 10).alias("_live_price"),
         )
-        .filter(pl.col("_live_price").is_not_null() & (pl.col("_live_price") > 0))
+        .filter(pl.col("_live_price").is_finite() & (pl.col("_live_price") > 0))
         .unique(subset=["element"], keep="last")
     )
     if live_prices.is_empty():
@@ -1070,10 +1126,14 @@ def players_current_context(
         }.items()
     )
     metadata = _player_snapshot_metadata(players, teams)
+    now_cost = _optional_col(raw_players, "now_cost", pl.Float64)
     snapshot = raw_players.select(
         pl.col("id").cast(pl.Int64).alias("element"),
         _optional_col(raw_players, "team", pl.Int64),
-        (_optional_col(raw_players, "now_cost", pl.Float64) / 10).alias("price"),
+        pl.when(now_cost.is_finite() & (now_cost > 0))
+        .then(now_cost / 10)
+        .otherwise(None)
+        .alias("price"),
         _optional_col(
             raw_players,
             "selected_by_percent",

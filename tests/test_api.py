@@ -1,5 +1,6 @@
 """Tests for the FastAPI endpoints."""
 
+import threading
 from collections.abc import Iterator
 
 import polars as pl
@@ -2085,7 +2086,7 @@ def _priced_history() -> pl.DataFrame:
                 "code": 1002,
             }
         )
-    # P3 (DEF): historical price 4.5; tests null/zero/missing now_cost fallback.
+    # P3 (DEF): historical price 4.5; tests null/zero/missing now_cost.
     for round_ in (1, 2, 3, 4):
         rows.append(
             {
@@ -2560,3 +2561,192 @@ def test_player_detail_keeps_historical_gameweek_prices_with_live_bootstrap(
     assert detail["status"] == "d"
     assert detail["chance_of_playing_next_round"] == 75
     assert detail["news"] == "Minor knock"
+
+
+def test_live_bootstrap_deduplicates_duplicate_ids_and_normalises_bad_values(
+    client: TestClient,
+) -> None:
+    history = _priced_history().with_columns(pl.lit("2025-26").alias("season"))
+    api.app.dependency_overrides[api.get_history] = lambda: history
+    api.app.dependency_overrides[api.get_all_seasons] = lambda: history
+    api.app.dependency_overrides[api.get_teams] = lambda: pl.DataFrame(
+        {"id": [10], "name": ["Liverpool"]}
+    )
+    api.app.dependency_overrides.pop(api.get_players_snapshot, None)
+    api.app.dependency_overrides[api.get_entry_picks_fetcher] = lambda: (
+        lambda entry_id, event: {
+            "picks": [
+                {
+                    "element": 1,
+                    "position": 1,
+                    "multiplier": 2,
+                    "is_captain": True,
+                    "is_vice_captain": False,
+                }
+            ]
+        }
+    )
+    api.app.dependency_overrides[api.get_bootstrap_fetcher] = lambda: (
+        lambda: {
+            "elements": [
+                {
+                    "id": 1,
+                    "code": 1001,
+                    "web_name": "OldWirtz",
+                    "element_type": 3,
+                    "team": 10,
+                    "now_cost": 74,
+                    "status": "i",
+                    "news": "Old injury",
+                },
+                {
+                    "id": 1,
+                    "code": 1001,
+                    "web_name": "Wirtz",
+                    "element_type": 3,
+                    "team": 10,
+                    "now_cost": 76,
+                    "status": "a",
+                    "news": ["not-a-string"],
+                    "yellow_cards": 2**128,
+                },
+                {
+                    "id": 2,
+                    "code": 1002,
+                    "web_name": "ZeroCost",
+                    "element_type": 2,
+                    "team": 10,
+                    "now_cost": 0,
+                    "status": False,
+                },
+            ]
+        }
+    )
+
+    ctx = client.get("/players/current-context").json()
+    assert [row["element"] for row in ctx] == [1, 2]
+    assert ctx[0]["web_name"] == "Wirtz"
+    assert ctx[0]["price"] == pytest.approx(7.6)
+    assert ctx[0]["news"] is None
+    assert ctx[0]["yellow_cards"] is None
+    assert ctx[1]["price"] is None
+    assert ctx[1]["status"] is None
+
+    form_rows = client.get("/players/form", params={"window": 2}).json()
+    p1_form = [row for row in form_rows if row["element"] == 1]
+    assert len(p1_form) == 1
+    assert p1_form[0]["price"] == pytest.approx(7.6)
+    assert p1_form[0]["status"] == "a"
+
+    defcon_rows = client.get("/players/defcon", params={"window": 2}).json()
+    assert len([row for row in defcon_rows if row["element"] == 1]) == 1
+
+    prob_rows = client.get("/players/defcon-probability").json()
+    assert len([row for row in prob_rows if row["element"] == 1]) == 1
+
+    detail = client.get("/players/1").json()
+    assert detail["status"] == "a"
+    assert detail["news"] is None
+
+    team = client.get("/fpl-team/123").json()
+    assert team["owned_elements"] == [1]
+    assert len(team["picks"]) == 1
+    assert team["picks"][0]["web_name"] == "Wirtz"
+
+
+def test_live_bootstrap_overflow_id_falls_back_to_disk(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api.app.dependency_overrides.pop(api.get_players_snapshot, None)
+    disk_snapshot = pl.DataFrame(
+        {
+            "id": [1],
+            "web_name": ["DiskPlayer"],
+            "element_type": [3],
+            "team": [10],
+            "now_cost": [74],
+        }
+    )
+    monkeypatch.setattr(api, "_load_players_snapshot", lambda: disk_snapshot)
+    api.app.dependency_overrides[api.get_bootstrap_fetcher] = lambda: (
+        lambda: {"elements": [{"id": 2**128, "now_cost": 76}]}
+    )
+
+    rows = client.get("/players/current-context").json()
+    assert len(rows) == 1
+    assert rows[0]["web_name"] == "DiskPlayer"
+    assert rows[0]["price"] == pytest.approx(7.4)
+
+
+def test_live_bootstrap_coalesces_cold_fetches_and_serves_stale_while_refreshing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(api.time, "monotonic", lambda: clock["now"])
+
+    calls = 0
+    cold_started = threading.Event()
+    cold_release = threading.Event()
+    warm_started = threading.Event()
+    warm_release = threading.Event()
+
+    def slow_bootstrap() -> dict:
+        nonlocal calls
+        calls += 1
+        call_num = calls
+        if call_num == 1:
+            cold_started.set()
+            assert cold_release.wait(timeout=5)
+            return {"elements": [{"id": 1, "now_cost": 76}]}
+        warm_started.set()
+        assert warm_release.wait(timeout=5)
+        return {"elements": [{"id": 1, "now_cost": 79}]}
+
+    # Cold start: two concurrent callers coalesce into one upstream fetch.
+    cold_results: list[pl.DataFrame] = []
+    waiter_entered = threading.Event()
+    orig_wait = api._LIVE_BOOTSTRAP_CONDITION.wait
+
+    def traced_wait(timeout: float | None = None) -> bool:
+        waiter_entered.set()
+        return orig_wait(timeout=timeout)
+
+    monkeypatch.setattr(api._LIVE_BOOTSTRAP_CONDITION, "wait", traced_wait)
+
+    def run_cold() -> None:
+        cold_results.append(api._load_live_players_snapshot(slow_bootstrap))
+
+    t1 = threading.Thread(target=run_cold)
+    t2 = threading.Thread(target=run_cold)
+    t1.start()
+    assert cold_started.wait(timeout=5)
+    t2.start()
+    assert waiter_entered.wait(timeout=5)
+    cold_release.set()
+    t1.join(timeout=5)
+    t2.join(timeout=5)
+    assert calls == 1
+    assert len(cold_results) == 2
+    assert all(frame["now_cost"].to_list() == [76] for frame in cold_results)
+
+    # Warm refresh: while one thread refreshes after TTL expiry, a concurrent
+    # caller returns the stale snapshot immediately without blocking on I/O.
+    clock["now"] += api.LIVE_BOOTSTRAP_TTL_SECONDS + 1
+    warm_result: list[pl.DataFrame] = []
+
+    def run_warm_refresh() -> None:
+        warm_result.append(api._load_live_players_snapshot(slow_bootstrap))
+
+    refresher = threading.Thread(target=run_warm_refresh)
+    refresher.start()
+    assert warm_started.wait(timeout=5)
+
+    non_blocking = api._load_live_players_snapshot(slow_bootstrap)
+    assert non_blocking["now_cost"].to_list() == [76]
+    assert calls == 2
+
+    warm_release.set()
+    refresher.join(timeout=5)
+    assert warm_result[0]["now_cost"].to_list() == [79]
+    assert api._load_live_players_snapshot(slow_bootstrap)["now_cost"].to_list() == [79]
+    assert calls == 2
