@@ -26,16 +26,6 @@ FULL_MATCH_MINUTES = 90
 # to ~34 minutes of unreplaced late injury while catching missing starters
 # even on high-substitution red-card sides.
 MIN_EFFECTIVE_SIDE_MINUTES = 950
-_MINIMAL_SYNTHETIC_FIXTURE_COLUMNS = frozenset(
-    {
-        "id",
-        "event",
-        "team_h",
-        "team_a",
-        "team_h_difficulty",
-        "team_a_difficulty",
-    }
-)
 REQUIRED_COLUMNS = (
     "element",
     "code",
@@ -249,16 +239,6 @@ def _format_sample(items: Sequence[object], limit: int = 10) -> str:
     return rendered
 
 
-def _is_minimal_synthetic_fixtures(fixtures: pl.DataFrame) -> bool:
-    """Return whether fixtures match a legacy minimal unit-test stub schema."""
-    columns = set(fixtures.columns)
-    return (
-        "finished" not in columns
-        and not {"id", "event"}.issubset(columns)
-        and columns.issubset(_MINIMAL_SYNTHETIC_FIXTURE_COLUMNS)
-    )
-
-
 def _check_side_totals(
     completed_history: pl.DataFrame, subject: str
 ) -> list[HealthCheck]:
@@ -427,11 +407,9 @@ def _check_side_totals(
                 )
                 .otherwise(0)
             )
-        elif has_valid_red_cards:
+        else:
             # Require starts metadata before granting red-card minute credit
             # so a late substitute dismissal cannot mask a missing starter.
-            red_lost_expr = pl.lit(0, dtype=pl.Int64)
-        else:
             red_lost_expr = pl.lit(0, dtype=pl.Int64)
 
         low_minutes = (
@@ -514,8 +492,6 @@ def _check_fixture_stat_participants(
                 continue
             for side_key, expected_home in (("h", True), ("a", False)):
                 records = stat_entry.get(side_key)
-                if records is None:
-                    continue
                 if not isinstance(records, list):
                     malformed_fixtures.add(fixture_id)
                     continue
@@ -758,8 +734,6 @@ def _check_history_completeness(
 
     missing_fixture_cols = sorted({"id", "event", "finished"} - set(fixtures.columns))
     if missing_fixture_cols:
-        if _is_minimal_synthetic_fixtures(fixtures):
-            return []
         return [
             _fail(
                 subject,
@@ -775,6 +749,16 @@ def _check_history_completeness(
     ]
     if fixtures.schema["finished"] not in (pl.Boolean, pl.Null):
         invalid_fixture_types.append("finished")
+    for flag_col in ("finished_provisional", "started"):
+        if flag_col in fixtures.columns and (
+            fixtures.schema[flag_col] not in (pl.Boolean, pl.Null)
+        ):
+            invalid_fixture_types.append(flag_col)
+    for int_col in ("minutes", "team_h_score", "team_a_score"):
+        if int_col in fixtures.columns and not _is_int_or_null(
+            fixtures.schema[int_col]
+        ):
+            invalid_fixture_types.append(int_col)
     if invalid_fixture_types:
         return [
             _fail(
@@ -898,13 +882,9 @@ def _check_history_completeness(
     if not unfinished_in_completed.is_empty():
         played_signals: list[pl.Expr] = []
         for flag_col in ("finished_provisional", "started"):
-            if flag_col in unfinished_in_completed.columns and (
-                unfinished_in_completed.schema[flag_col] in (pl.Boolean, pl.Null)
-            ):
+            if flag_col in unfinished_in_completed.columns:
                 played_signals.append(pl.col(flag_col).fill_null(False))
-        if "minutes" in unfinished_in_completed.columns and _is_int_or_null(
-            unfinished_in_completed.schema["minutes"]
-        ):
+        if "minutes" in unfinished_in_completed.columns:
             played_signals.append(pl.col("minutes").cast(pl.Int64).fill_null(0) > 0)
         for score_col in ("team_h_score", "team_a_score"):
             if score_col in unfinished_in_completed.columns:
@@ -922,11 +902,16 @@ def _check_history_completeness(
                     .sort()
                     .to_list()
                 )
+                detail = (
+                    _format_sample(bad_ids)
+                    if bad_ids
+                    else f"{contradictory.height} fixture(s) with null ID"
+                )
                 checks.append(
                     _fail(
                         subject,
                         "Completed gameweek fixture(s) have contradictory "
-                        f"unfinished status: {_format_sample(bad_ids)}.",
+                        f"unfinished status: {detail}.",
                     )
                 )
 
