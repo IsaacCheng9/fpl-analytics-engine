@@ -1261,11 +1261,18 @@ def test_validate_data_root_rejects_missing_fixture_stat_participant(
         .alias("stats")
     ).write_parquet(fixtures_path)
 
-    # Remove substitute 212 (30 minutes played) while keeping 11 starters and
-    # valid team minutes; fixture stats cross-check still catches the omission.
+    # Starter 201 plays 60m and substitute 212 plays 30m, then remove 212;
+    # starter count (11) and team minutes (960) pass, so fixture stats catch it.
     for name in ("player_gw_history.parquet", "enriched.parquet"):
         path = season_dir / name
-        pl.read_parquet(path).filter(
+        pl.read_parquet(path).with_columns(
+            pl.when((pl.col("fixture") == 4) & (pl.col("element") == 201))
+            .then(pl.lit(60))
+            .when((pl.col("fixture") == 4) & (pl.col("element") == 212))
+            .then(pl.lit(30))
+            .otherwise(pl.col("minutes"))
+            .alias("minutes")
+        ).filter(
             ~((pl.col("fixture") == 4) & (pl.col("element") == 212))
         ).write_parquet(path)
 
@@ -1276,6 +1283,159 @@ def test_validate_data_root_rejects_missing_fixture_stat_participant(
         and "History is missing 1 player(s) recorded in fixture stats: "
         "fixture 4 element 212"
         in check.message
+        for check in checks
+    )
+
+
+def test_validate_data_root_rejects_malformed_and_mismatched_fixture_stats(
+    tmp_path: Path,
+) -> None:
+    root_bad = tmp_path / "string-stat-element"
+    season_dir = _write_complete_live_archive(root_bad)
+    fixtures_path = season_dir / "fixtures.parquet"
+    bad_payload = (
+        '[{"identifier": "bps", "h": [{"element": "212", "value": 8}], "a": []}]'
+    )
+    pl.read_parquet(fixtures_path).with_columns(
+        pl.when(pl.col("id") == 4)
+        .then(pl.lit(bad_payload))
+        .otherwise(pl.lit("[]"))
+        .alias("stats")
+    ).write_parquet(fixtures_path)
+    checks = data_health.validate_data_root(root_bad)
+    assert any(
+        not check.ok and "Malformed fixture stats records" in check.message
+        for check in checks
+    )
+
+    root_side = tmp_path / "side-mismatch-stat"
+    season_dir = _write_complete_live_archive(root_side)
+    fixtures_path = season_dir / "fixtures.parquet"
+    # Element 201 is home in fixture 4, but fixture stats place them on away.
+    wrong_side_payload = (
+        '[{"identifier": "bps", "h": [], "a": [{"element": 201, "value": 8}]}]'
+    )
+    pl.read_parquet(fixtures_path).with_columns(
+        pl.when(pl.col("id") == 4)
+        .then(pl.lit(wrong_side_payload))
+        .otherwise(pl.lit("[]"))
+        .alias("stats")
+    ).write_parquet(fixtures_path)
+    checks = data_health.validate_data_root(root_side)
+    assert any(
+        not check.ok
+        and "History home/away side disagrees with fixture stats" in check.message
+        for check in checks
+    )
+
+
+def test_validate_data_root_rejects_null_enriched_team_and_bad_parity_types(
+    tmp_path: Path,
+) -> None:
+    root_team = tmp_path / "null-enriched-team"
+    season_dir = _write_complete_live_archive(root_team)
+    enriched_path = season_dir / "enriched.parquet"
+    pl.read_parquet(enriched_path).with_columns(
+        pl.when((pl.col("fixture") == 4) & (pl.col("element") == 201))
+        .then(pl.lit(None, dtype=pl.Int64))
+        .otherwise(pl.col("team"))
+        .alias("team")
+    ).write_parquet(enriched_path)
+    checks = data_health.validate_data_root(root_team)
+    assert any(
+        not check.ok
+        and "completed-fixture enriched rows have null team values" in check.message
+        for check in checks
+    )
+
+    root_float = tmp_path / "float-enriched-minutes"
+    season_dir = _write_complete_live_archive(root_float)
+    enriched_path = season_dir / "enriched.parquet"
+    pl.read_parquet(enriched_path).with_columns(
+        pl.col("minutes").cast(pl.Float64)
+    ).write_parquet(enriched_path)
+    checks = data_health.validate_data_root(root_float)
+    assert any(
+        not check.ok and "Enriched minutes must have an integer type" in check.message
+        for check in checks
+    )
+
+    root_drop_starts = tmp_path / "missing-enriched-starts"
+    season_dir = _write_complete_live_archive(root_drop_starts)
+    enriched_path = season_dir / "enriched.parquet"
+    pl.read_parquet(enriched_path).drop("starts").write_parquet(enriched_path)
+    checks = data_health.validate_data_root(root_drop_starts)
+    assert any(
+        not check.ok
+        and "Enriched history is missing required starts column" in check.message
+        for check in checks
+    )
+
+
+def test_validate_data_root_rejects_partially_stale_completed_round(
+    tmp_path: Path,
+) -> None:
+    season_dir = _write_complete_live_archive(tmp_path)
+    fixtures_path = season_dir / "fixtures.parquet"
+    # Mark fixture 4 unfinished while retaining match-played evidence, and
+    # drop fixture 4's history; fixture 3 remains finished in GW2.
+    pl.read_parquet(fixtures_path).with_columns(
+        pl.when(pl.col("id") == 4)
+        .then(pl.lit(False))
+        .otherwise(pl.col("finished"))
+        .alias("finished"),
+        pl.when(pl.col("id") == 4)
+        .then(pl.lit(True))
+        .otherwise(pl.col("finished"))
+        .alias("finished_provisional"),
+        pl.when(pl.col("id") == 4)
+        .then(pl.lit(90))
+        .otherwise(pl.lit(90))
+        .alias("minutes"),
+        pl.when(pl.col("id") == 4)
+        .then(pl.lit(2))
+        .otherwise(pl.lit(1))
+        .alias("team_h_score"),
+    ).write_parquet(fixtures_path)
+    for name in ("player_gw_history.parquet", "enriched.parquet"):
+        path = season_dir / name
+        pl.read_parquet(path).filter(pl.col("fixture") != 4).write_parquet(path)
+
+    checks = data_health.validate_data_root(tmp_path)
+
+    assert any(
+        not check.ok
+        and "Completed gameweek fixture(s) have contradictory unfinished status: 4"
+        in check.message
+        for check in checks
+    )
+
+
+def test_validate_data_root_rejects_red_card_credit_without_starts_column(
+    tmp_path: Path,
+) -> None:
+    season_dir = _write_complete_live_archive(tmp_path)
+    for name in ("player_gw_history.parquet", "enriched.parquet"):
+        path = season_dir / name
+        pl.read_parquet(path).drop("starts").with_columns(
+            pl.when((pl.col("fixture") == 4) & (pl.col("element") == 212))
+            .then(pl.lit(12))
+            .otherwise(pl.col("minutes"))
+            .alias("minutes"),
+            pl.when((pl.col("fixture") == 4) & (pl.col("element") == 212))
+            .then(pl.lit(1))
+            .otherwise(pl.col("red_cards"))
+            .alias("red_cards"),
+        ).filter(
+            ~((pl.col("fixture") == 4) & (pl.col("element") == 201))
+        ).write_parquet(path)
+
+    checks = data_health.validate_data_root(tmp_path)
+
+    assert any(
+        not check.ok
+        and "Implausibly low team minutes (minimum 950)" in check.message
+        and "fixture 4 (home: 912m)" in check.message
         for check in checks
     )
 
