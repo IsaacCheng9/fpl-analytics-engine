@@ -11,6 +11,7 @@ class ApiMeta(BaseModel):
     latest_gw: int
     data_status: str
     next_deadline: str | None
+    next_gw: int | None = None
 
 
 class UpcomingFixture(BaseModel):

@@ -8,6 +8,7 @@ export interface Meta {
 	latest_gw: number;
 	data_status: "preseason" | "ready";
 	next_deadline: string | null;
+	next_gw?: number | null;
 }
 
 export interface UpcomingFixture {

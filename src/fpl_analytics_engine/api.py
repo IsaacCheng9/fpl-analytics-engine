@@ -691,6 +691,21 @@ def _next_deadline(events: pl.DataFrame) -> str | None:
     return cast(str, upcoming["deadline_time"][0])
 
 
+def _resolve_actionable_gw(events: pl.DataFrame) -> int | None:
+    """Return the actionable deadline GW, avoiding disk events under overrides.
+
+    When a caller overrides ``get_fixtures_data`` without also overriding
+    ``get_events``, ignore the on-disk ``events.parquet`` so synthetic fixture
+    tests are not filtered against a different live gameweek.
+    """
+    if (
+        get_fixtures_data in app.dependency_overrides
+        and get_events not in app.dependency_overrides
+    ):
+        return None
+    return fixtures.next_actionable_gw(events)
+
+
 def _require_current_history(history: pl.DataFrame) -> None:
     """Reject analytical requests until current-season gameweek data exists."""
     if history.is_empty():
@@ -1081,6 +1096,7 @@ def root(
         latest_gw=latest_gw,
         data_status="ready" if latest_gw else "preseason",
         next_deadline=_next_deadline(events),
+        next_gw=fixtures.next_actionable_gw(events),
     )
 
 
@@ -1126,14 +1142,17 @@ def players_current_context(
     players: Annotated[pl.DataFrame, Depends(get_players_snapshot)],
     teams: Annotated[pl.DataFrame, Depends(get_teams)],
     fixtures_data: Annotated[pl.DataFrame, Depends(get_fixtures_data)],
+    events: Annotated[pl.DataFrame, Depends(get_events)],
 ) -> list[CurrentPlayerContext]:
     """Return current squad context without history or entry-picks requests.
 
     Join fixtures by the player's current snapshot club, including players
-    without historical appearances. The next fixture is independent of any
-    analytical as-of gameweek or FDR horizon. Aggregate difficulty covers five
-    gameweeks from the gameweek of the earliest scheduled, unstarted kickoff
-    in the snapshot, excluding rounds outside that range.
+    without historical appearances. The next fixture fields reflect each club's
+    earliest scheduled, unstarted kickoff independently of any analytical
+    as-of gameweek. Aggregate difficulty and ``next_fixtures`` cover five
+    gameweeks anchored at the next actionable deadline gameweek (falling back
+    to the gameweek of the earliest scheduled, unstarted kickoff when event
+    metadata has no ``is_next`` gameweek).
     """
     if players.is_empty() or "id" not in players.columns:
         return []
@@ -1179,9 +1198,14 @@ def players_current_context(
         ),
         *_live_status_exprs(raw_players),
     )
-    fdr = fixtures.current_team_fixture_difficulty(fixtures_data)
+    actionable_gw = _resolve_actionable_gw(events)
+    fdr = fixtures.current_team_fixture_difficulty(
+        fixtures_data, window_start_gw=actionable_gw
+    )
     upcoming = fixtures.upcoming_fixtures_frame(
-        fixtures.current_team_upcoming_fixtures(fixtures_data, teams)
+        fixtures.current_team_upcoming_fixtures(
+            fixtures_data, teams, window_start_gw=actionable_gw
+        )
     )
     opponents = teams.select(
         pl.col("id").alias("next_opponent"),

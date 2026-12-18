@@ -163,6 +163,34 @@ def upcoming_fixtures_frame(fixtures_by_team: dict[int, list[dict]]) -> pl.DataF
     return pl.DataFrame(rows, schema=_UPCOMING_FRAME_SCHEMA)
 
 
+def next_actionable_gw(events: pl.DataFrame) -> int | None:
+    """Return the next actionable FPL deadline gameweek from event metadata.
+
+    Select the event flagged with ``is_next == True`` (taking the smallest
+    ``id`` if multiple rows are flagged). Return ``None`` when ``events`` is
+    empty, lacks ``id`` or ``is_next``, or has no flagged upcoming event.
+
+    Args:
+        events: Current gameweek metadata from ``events.parquet``.
+
+    Returns:
+        The next actionable gameweek number, or ``None`` if unavailable.
+    """
+    required = {"id", "is_next"}
+    if events.is_empty() or not required.issubset(events.columns):
+        return None
+    upcoming = events.filter(
+        pl.col("is_next").cast(pl.Boolean).fill_null(False),
+        pl.col("id").is_not_null(),
+    )
+    if upcoming.is_empty():
+        return None
+    min_id = upcoming["id"].cast(pl.Int64).min()
+    if isinstance(min_id, int) and not isinstance(min_id, bool):
+        return min_id
+    return None
+
+
 def _filter_current_unstarted(fixtures: pl.DataFrame) -> pl.DataFrame:
     """Return scheduled, unstarted fixture rows from the current snapshot."""
     required = {
@@ -252,16 +280,22 @@ def current_team_upcoming_fixtures(
     fixtures: pl.DataFrame,
     teams: pl.DataFrame,
     horizon: int = DEFAULT_HORIZON,
+    *,
+    window_start_gw: int | None = None,
 ) -> dict[int, list[dict]]:
     """Build current unstarted fixtures for the next ``horizon`` GWs.
 
-    Only fixtures in ``[first_gw, first_gw + horizon)`` are included.
+    Anchor the ``[start_gw, start_gw + horizon)`` window at ``window_start_gw``
+    when provided (e.g. the next actionable deadline gameweek), or fall back to
+    the gameweek of the earliest scheduled, unstarted kickoff in the snapshot.
 
     Args:
         fixtures: Current archived fixture records, including status flags.
         teams: Team metadata with ``id``, ``name``, and optional
             ``short_name``.
         horizon: Number of upcoming gameweeks to include.
+        window_start_gw: Optional gameweek anchoring the start of the
+            ``horizon``-gameweek planning window.
 
     Returns:
         Mapping from team id to ordered upcoming fixture dictionaries.
@@ -270,9 +304,13 @@ def current_team_upcoming_fixtures(
     if scheduled.is_empty():
         return {}
     upcoming = _explode_to_team_rows(scheduled)
-    first_gw = upcoming.sort("kickoff_time", "fixture_order", "team")["event"][0]
+    start_gw = (
+        window_start_gw
+        if window_start_gw is not None
+        else upcoming.sort("kickoff_time", "fixture_order", "team")["event"][0]
+    )
     in_window = upcoming.filter(
-        pl.col("event").is_between(first_gw, first_gw + horizon, closed="left")
+        pl.col("event").is_between(start_gw, start_gw + horizon, closed="left")
     )
     return _upcoming_fixtures_map(in_window, teams)
 
@@ -376,12 +414,17 @@ def team_fixture_difficulty(
 
 
 def current_team_fixture_difficulty(
-    fixtures: pl.DataFrame, horizon: int = DEFAULT_HORIZON
+    fixtures: pl.DataFrame,
+    horizon: int = DEFAULT_HORIZON,
+    *,
+    window_start_gw: int | None = None,
 ) -> pl.DataFrame:
     """Summarise scheduled, unstarted fixtures from the current snapshot.
 
     Use kickoff order for the next fixture, independently of the FDR horizon
-    and analytical history. Start the aggregate gameweek range at the gameweek
+    and analytical history. Anchor the aggregate gameweek range
+    ``[start_gw, start_gw + horizon)`` at ``window_start_gw`` when provided
+    (e.g. the next actionable deadline gameweek), or fall back to the gameweek
     of the earliest scheduled, unstarted kickoff anywhere in the snapshot.
     Exclude gameweeks outside that range, including rearranged earlier rounds.
     Require an assigned gameweek and kickoff so postponements without a
@@ -392,6 +435,8 @@ def current_team_fixture_difficulty(
     Args:
         fixtures: Current archived fixture records, including status flags.
         horizon: Number of gameweeks to include in the difficulty aggregate.
+        window_start_gw: Optional gameweek anchoring the start of the
+            ``horizon``-gameweek aggregate window.
 
     Returns:
         One row per team with a scheduled, unstarted fixture. The next fixture
@@ -402,10 +447,14 @@ def current_team_fixture_difficulty(
         return pl.DataFrame(schema=_SUMMARY_SCHEMA)
 
     upcoming = _explode_to_team_rows(scheduled)
-    first_gw = upcoming.sort("kickoff_time", "fixture_order", "team")["event"][0]
+    start_gw = (
+        window_start_gw
+        if window_start_gw is not None
+        else upcoming.sort("kickoff_time", "fixture_order", "team")["event"][0]
+    )
     summary = (
         upcoming.filter(
-            pl.col("event").is_between(first_gw, first_gw + horizon, closed="left")
+            pl.col("event").is_between(start_gw, start_gw + horizon, closed="left")
         )
         .group_by("team")
         .agg(

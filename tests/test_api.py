@@ -102,6 +102,7 @@ def test_root_reports_preseason_status(client: TestClient) -> None:
     api.app.dependency_overrides[api.get_history] = pl.DataFrame
     api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
         {
+            "id": [1],
             "deadline_time": ["2026-08-21T17:30:00Z"],
             "is_next": [True],
         }
@@ -116,7 +117,40 @@ def test_root_reports_preseason_status(client: TestClient) -> None:
         "latest_gw": 0,
         "data_status": "preseason",
         "next_deadline": "2026-08-21T17:30:00Z",
+        "next_gw": 1,
     }
+
+
+def test_root_reports_next_gw_mid_gameweek_and_missing_events(
+    client: TestClient,
+) -> None:
+    api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
+        {
+            "id": [4, 5, 6],
+            "deadline_time": [
+                "2026-09-12T10:00:00Z",
+                "2026-09-19T10:00:00Z",
+                "2026-09-26T10:00:00Z",
+            ],
+            "is_current": [False, True, False],
+            "is_next": [False, False, True],
+            "finished": [True, False, False],
+        }
+    )
+    mid_gw = client.get("/").json()
+    assert mid_gw["next_gw"] == 6
+    assert mid_gw["next_deadline"] == "2026-09-26T10:00:00Z"
+
+    # Missing id column or post-GW38 events degrade to next_gw = None.
+    api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
+        {"deadline_time": ["2026-09-26T10:00:00Z"], "is_next": [True]}
+    )
+    assert client.get("/").json()["next_gw"] is None
+
+    api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
+        {"id": [38], "deadline_time": ["2027-05-23T14:00:00Z"], "is_next": [False]}
+    )
+    assert client.get("/").json()["next_gw"] is None
 
 
 def test_analytics_return_conflict_before_gw1(client: TestClient) -> None:
@@ -433,6 +467,118 @@ def test_current_context_preserves_players_with_unknown_metadata(
         for key, value in row.items()
         if key not in {"element", "next_fixtures"}
     )
+
+
+def test_current_context_anchors_window_to_actionable_gw_during_live_round(
+    client: TestClient,
+) -> None:
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame(
+        {
+            "id": [1, 2],
+            "web_name": ["Saka", "Haaland"],
+            "element_type": [3, 4],
+            "team": [10, 30],
+            "now_cost": [100, 150],
+            "selected_by_percent": ["35.0", "65.0"],
+        }
+    )
+    api.app.dependency_overrides[api.get_teams] = lambda: pl.DataFrame(
+        {
+            "id": [10, 20, 30, 40],
+            "name": ["Arsenal", "Chelsea", "Man City", "Everton"],
+            "short_name": ["ARS", "CHE", "MCI", "EVE"],
+        }
+    )
+    api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
+        {
+            "id": [5, 6],
+            "deadline_time": [
+                "2026-09-19T10:00:00Z",
+                "2026-09-26T10:00:00Z",
+            ],
+            "is_current": [True, False],
+            "is_next": [False, True],
+            "finished": [False, False],
+        }
+    )
+    fixture_rows = [
+        # GW5 started for Arsenal vs Chelsea; unstarted for Man City vs Everton.
+        {
+            "id": 1,
+            "event": 5,
+            "kickoff_time": "2026-09-19T12:30:00Z",
+            "finished": False,
+            "started": True,
+            "team_h": 10,
+            "team_a": 20,
+            "team_h_difficulty": 4,
+            "team_a_difficulty": 4,
+        },
+        {
+            "id": 2,
+            "event": 5,
+            "kickoff_time": "2026-09-20T16:30:00Z",
+            "finished": False,
+            "started": False,
+            "team_h": 30,
+            "team_a": 40,
+            "team_h_difficulty": 5,
+            "team_a_difficulty": 5,
+        },
+        *[
+            {
+                "id": 10 + gw,
+                "event": gw,
+                "kickoff_time": f"2026-10-{gw:02d}T14:00:00Z",
+                "finished": False,
+                "started": None,
+                "team_h": 10,
+                "team_a": 30,
+                "team_h_difficulty": 2,
+                "team_a_difficulty": 2,
+            }
+            for gw in range(6, 11)
+        ],
+    ]
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: pl.DataFrame(
+        fixture_rows
+    )
+
+    response = client.get("/players/current-context")
+
+    assert response.status_code == 200
+    by_name = {row["web_name"]: row for row in response.json()}
+
+    # Both players share the full 5-GW actionable window GW6..GW10 and avg_fdr 2.0.
+    assert by_name["Saka"]["upcoming_fixtures"] == 5
+    assert by_name["Saka"]["avg_fdr"] == pytest.approx(2.0)
+    assert [f["gw"] for f in by_name["Saka"]["next_fixtures"]] == [6, 7, 8, 9, 10]
+    assert by_name["Haaland"]["upcoming_fixtures"] == 5
+    assert by_name["Haaland"]["avg_fdr"] == pytest.approx(2.0)
+    assert [f["gw"] for f in by_name["Haaland"]["next_fixtures"]] == [6, 7, 8, 9, 10]
+
+    # Earliest unstarted kickoff stays distinct: Saka at GW6, Haaland at GW5.
+    assert by_name["Saka"]["next_fixture_gw"] == 6
+    assert by_name["Saka"]["next_fdr"] == 2
+    assert by_name["Haaland"]["next_fixture_gw"] == 5
+    assert by_name["Haaland"]["next_opponent_name"] == "Everton"
+    assert by_name["Haaland"]["next_fdr"] == 5
+
+
+def test_current_context_does_not_leak_disk_events_when_fixtures_overridden(
+    current_context_client: TestClient,
+) -> None:
+    # Remove the get_events override so FastAPI calls the real get_events()
+    # reading disk events.parquet (whose is_next GW differs from synthetic GW5).
+    api.app.dependency_overrides.pop(api.get_events, None)
+
+    response = current_context_client.get("/players/current-context")
+
+    assert response.status_code == 200
+    row = response.json()[0]
+    assert row["upcoming_fixtures"] == 1
+    assert row["next_fixture_gw"] == 5
+    assert [f["gw"] for f in row["next_fixtures"]] == [5]
 
 
 def test_form_endpoint_ranks_every_player_by_projection(client: TestClient) -> None:

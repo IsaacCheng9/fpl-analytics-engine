@@ -557,3 +557,144 @@ def test_fixtures_as_of_falls_back_when_snapshot_absent(
     resolved = fixtures.fixtures_as_of(current, snapshots, as_of_gw=1)
 
     assert resolved.equals(current)
+
+
+def test_next_actionable_gw_selects_is_next_and_handles_edge_cases() -> None:
+    # Mid-GW5: GW5 is live/unfinished while GW6 is the next actionable deadline.
+    mid_gw = pl.DataFrame(
+        {
+            "id": [4, 5, 6],
+            "is_current": [False, True, False],
+            "is_next": [False, False, True],
+            "finished": [True, False, False],
+        }
+    )
+    assert fixtures.next_actionable_gw(mid_gw) == 6
+
+    # Normal between-GWs: GW15 finished, GW16 is next.
+    between_gws = pl.DataFrame(
+        {
+            "id": [15, 16],
+            "is_current": [True, False],
+            "is_next": [False, True],
+            "finished": [True, False],
+        }
+    )
+    assert fixtures.next_actionable_gw(between_gws) == 16
+
+    # Preseason: GW1 is next.
+    preseason = pl.DataFrame({"id": [1, 2], "is_next": [True, False]})
+    assert fixtures.next_actionable_gw(preseason) == 1
+
+    # Multiple rows flagged is_next: take the smallest id.
+    duplicate_next = pl.DataFrame({"id": [7, 6], "is_next": [True, True]})
+    assert fixtures.next_actionable_gw(duplicate_next) == 6
+
+    # Post-GW38 (none is_next), empty, null, or missing required columns.
+    post_season = pl.DataFrame({"id": [38], "is_next": [False]})
+    assert fixtures.next_actionable_gw(post_season) is None
+    assert fixtures.next_actionable_gw(pl.DataFrame()) is None
+    assert fixtures.next_actionable_gw(pl.DataFrame({"is_next": [True]})) is None
+    assert fixtures.next_actionable_gw(pl.DataFrame({"id": [1]})) is None
+    assert (
+        fixtures.next_actionable_gw(pl.DataFrame({"id": [1], "is_next": [None]}))
+        is None
+    )
+    assert (
+        fixtures.next_actionable_gw(pl.DataFrame({"id": [None], "is_next": [True]}))
+        is None
+    )
+
+
+def test_current_fixtures_anchor_window_to_actionable_gw_during_live_round() -> None:
+    teams = pl.DataFrame(
+        {
+            "id": [10, 20, 30, 40],
+            "name": ["Arsenal", "Chelsea", "Man City", "Everton"],
+            "short_name": ["ARS", "CHE", "MCI", "EVE"],
+        }
+    )
+    # GW5 is live: Arsenal vs Chelsea already started, Man City vs Everton has not.
+    feed = pl.DataFrame(
+        [
+            _scheduled_fixture(
+                5,
+                id=1,
+                team_h=10,
+                team_a=20,
+                team_h_difficulty=4,
+                team_a_difficulty=4,
+                kickoff_time="2026-09-19T12:30:00Z",
+                finished=False,
+                started=True,
+            ),
+            _scheduled_fixture(
+                5,
+                id=2,
+                team_h=30,
+                team_a=40,
+                team_h_difficulty=5,
+                team_a_difficulty=5,
+                kickoff_time="2026-09-20T16:30:00Z",
+                finished=False,
+                started=False,
+            ),
+            # GW6..GW10 scheduled for all four clubs (easy FDR 2 for all).
+            *[
+                _scheduled_fixture(
+                    gw,
+                    id=10 + gw,
+                    team_h=10,
+                    team_a=30,
+                    team_h_difficulty=2,
+                    team_a_difficulty=2,
+                    kickoff_time=f"2026-10-{gw:02d}T14:00:00Z",
+                )
+                for gw in range(6, 11)
+            ],
+            *[
+                _scheduled_fixture(
+                    gw,
+                    id=30 + gw,
+                    team_h=20,
+                    team_a=40,
+                    team_h_difficulty=3,
+                    team_a_difficulty=3,
+                    kickoff_time=f"2026-10-{gw:02d}T16:00:00Z",
+                )
+                for gw in range(6, 11)
+            ],
+            # GW11 falls outside [6, 11) and must be excluded.
+            _scheduled_fixture(
+                11,
+                id=99,
+                team_h=10,
+                team_a=20,
+                team_h_difficulty=5,
+                team_a_difficulty=5,
+                kickoff_time="2026-11-01T14:00:00Z",
+            ),
+        ]
+    )
+
+    fdr = fixtures.current_team_fixture_difficulty(feed, horizon=5, window_start_gw=6)
+    by_team = {row["team"]: row for row in fdr.to_dicts()}
+    strips = fixtures.current_team_upcoming_fixtures(
+        feed, teams, horizon=5, window_start_gw=6
+    )
+
+    # Every club gets the same 5-GW actionable planning window [GW6..GW10].
+    for team_id in (10, 20, 30, 40):
+        assert by_team[team_id]["n_fixtures"] == 5
+        assert [item["gw"] for item in strips[team_id]] == [6, 7, 8, 9, 10]
+
+    # GW5's FDR 5 does not skew Man City's GW6..GW10 aggregate average (2.0).
+    assert by_team[10]["avg_difficulty"] == pytest.approx(2.0)
+    assert by_team[30]["avg_difficulty"] == pytest.approx(2.0)
+
+    # Earliest unstarted kickoff remains separate from the actionable deadline.
+    assert by_team[10]["next_fixture_gw"] == 6
+    assert by_team[10]["next_fdr"] == 2
+    assert by_team[30]["next_fixture_gw"] == 5
+    assert by_team[30]["next_opponent"] == 40
+    assert by_team[30]["next_fdr"] == 5
