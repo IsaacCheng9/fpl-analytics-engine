@@ -1137,6 +1137,7 @@ export default function App() {
 							window={windowSize}
 							asOfGw={asOfGw}
 							latestGw={latestGw}
+							nextGw={meta.data.next_gw ?? null}
 							importedBank={importedTeamBank}
 							bankOverride={squadBank}
 							onBankOverrideChange={setSquadBank}

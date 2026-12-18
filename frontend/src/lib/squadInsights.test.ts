@@ -952,4 +952,150 @@ describe("findStartSitCues", () => {
 			bench: { webName: "DoubtfulHigh", isDoubtful: true },
 		});
 	});
+
+	test("anchors mid-GW recommendations to actionable nextGw without false BGWs", () => {
+		const gw6To10Fixtures = (
+			opponent: string,
+			shortName: string,
+			fdr: number,
+		) =>
+			[6, 7, 8, 9, 10].map((gw) => ({
+				gw,
+				opponent_name: opponent,
+				opponent_short_name: shortName,
+				was_home: gw % 2 === 0,
+				fdr,
+			}));
+
+		// Reproduce live GW5 where GW6 is is_next:
+		// - Saka and Palmer already played GW5 (next_fixture_gw = 6).
+		// - Haaland and bench players still have unplayed GW5 (next_fixture_gw = 5)
+		//   while next_fixtures covers the actionable GW6..GW10 window.
+		const xi: SquadInsightRow[] = [
+			makeRow({
+				element: 1,
+				webName: "Raya",
+				position: "GK",
+				squadPosition: 1,
+				projectedXgi: null,
+				nextFixtureGw: 6,
+				nextFixtures: gw6To10Fixtures("Bournemouth", "BOU", 2),
+			}),
+			makeRow({
+				element: 2,
+				webName: "Gabriel",
+				position: "DEF",
+				squadPosition: 2,
+				projectedXgi: 0.3,
+				nextFixtureGw: 6,
+				nextFixtures: gw6To10Fixtures("Bournemouth", "BOU", 2),
+			}),
+			makeRow({
+				element: 3,
+				webName: "Gvardiol",
+				position: "DEF",
+				squadPosition: 3,
+				projectedXgi: 0.3,
+				nextFixtureGw: 5,
+				nextOpponentName: "LockedGW5Opp",
+				nextFdr: 5,
+				nextFixtures: gw6To10Fixtures("Everton", "EVE", 2),
+			}),
+			makeRow({
+				element: 4,
+				webName: "Colwill",
+				position: "DEF",
+				squadPosition: 4,
+				projectedXgi: 0.3,
+				nextFixtureGw: 6,
+				nextFixtures: gw6To10Fixtures("Fulham", "FUL", 2),
+			}),
+			makeRow({
+				element: 5,
+				webName: "Saka",
+				position: "MID",
+				squadPosition: 5,
+				isCaptain: true,
+				projectedXgi: 0.78,
+				nextFixtureGw: 6,
+				nextOpponentName: "Bournemouth",
+				nextFdr: 2,
+				nextFixtures: gw6To10Fixtures("Bournemouth", "BOU", 2),
+			}),
+			makeRow({
+				element: 6,
+				webName: "Palmer",
+				position: "MID",
+				squadPosition: 6,
+				projectedXgi: 0.72,
+				nextFixtureGw: 6,
+				nextOpponentName: "Fulham",
+				nextFdr: 2,
+				nextFixtures: gw6To10Fixtures("Fulham", "FUL", 2),
+			}),
+			makeRow({
+				element: 7,
+				webName: "Haaland",
+				position: "FWD",
+				squadPosition: 7,
+				projectedXgi: 0.91,
+				nextFixtureGw: 5,
+				nextOpponentName: "Liverpool",
+				nextWasHome: false,
+				nextFdr: 5,
+				nextFixtures: gw6To10Fixtures("Everton", "EVE", 2),
+			}),
+		];
+
+		const bench: SquadInsightRow[] = [
+			makeRow({
+				element: 12,
+				webName: "Rogers",
+				position: "MID",
+				squadPosition: 12,
+				isStarting: false,
+				projectedXgi: 0.35,
+				nextFixtureGw: 5,
+				nextOpponentName: "Arsenal",
+				nextFdr: 4,
+				nextFixtures: gw6To10Fixtures("Wolves", "WOL", 2),
+			}),
+		];
+
+		for (const row of [...xi, ...bench]) {
+			expect(hasBlankNextGw(row, 6)).toBe(false);
+		}
+
+		// When next_fixtures is empty, next_fixture_gw = 5 blanks for GW6, while 6 does not.
+		const onlyGw5 = makeRow({
+			element: 30,
+			webName: "OnlyGw5",
+			nextFixtures: [],
+			nextFixtureGw: 5,
+		});
+		const onlyGw6 = makeRow({
+			element: 31,
+			webName: "OnlyGw6",
+			nextFixtures: [],
+			nextFixtureGw: 6,
+		});
+		expect(hasBlankNextGw(onlyGw5, 6)).toBe(true);
+		expect(hasBlankNextGw(onlyGw6, 6)).toBe(false);
+
+		const captains = rankCaptainCandidates(xi, 3, { nextGw: 6 });
+		expect(captains.map((c) => c.webName)).toEqual([
+			"Haaland",
+			"Saka",
+			"Palmer",
+		]);
+		// Haaland's summary uses actionable GW6 (EVE (H), FDR 2), not locked GW5 (Liverpool, FDR 5).
+		expect(captains[0]).toMatchObject({
+			webName: "Haaland",
+			nextFixtureLabel: "EVE (H)",
+			nextFdr: 2,
+		});
+
+		// Zero false BGW benching cues for Saka, Palmer, or any other GW5-played starter.
+		expect(findStartSitCues(xi, bench, { nextGw: 6 })).toEqual([]);
+	});
 });
