@@ -199,7 +199,7 @@ endpoint also accepts 2023-24 and 2024-25.
 
 | Season | xGI90 Swing Persists (95% Interval) | Minutes Swing Persists | Rank Correlation – Projected / Season / Delta | Top 20 Next-4 Points – Projected / Season / Delta |
 | --- | --- | --- | --- | --- |
-| 2023-24 | 0.0% (-6.2% to +5.1%) | 46.2% | 0.565 / 0.505 / 0.026 | 16.7 / 15.2 / 9.8 |
+| 2023-24 | 0.0% (-6.2% to +5.1%) | 46.2% | 0.565 / 0.505 / 0.026 | 16.8 / 15.2 / 9.8 |
 | 2024-25 | -1.1% (-7.9% to +5.4%) | 49.1% | 0.619 / 0.556 / 0.030 | 17.3 / 15.5 / 11.5 |
 | 2025-26 | +2.8% (-3.0% to +8.7%) | 40.5% | 0.565 / 0.489 / 0.032 | 14.8 / 13.0 / 10.6 |
 
@@ -208,7 +208,7 @@ change does, so the window earns its place through playing time rather than
 rate. Ranking by the delta picks players who score far fewer points than ranking
 by season rate. Most of the projection's lead comes from minutes: building it on
 the season rate instead of the estimated rate lowers its rank correlation by
-only 0.006–0.013, or 0.015–0.035 over GW6–12, when last season weighs most. The
+only 0.007–0.013, or 0.019–0.035 over GW6–12, when last season weighs most. The
 estimated rate's own top-20 picks score slightly fewer points than the season
 rate's, so its value is in ordering the whole field rather than in picking the
 very top.

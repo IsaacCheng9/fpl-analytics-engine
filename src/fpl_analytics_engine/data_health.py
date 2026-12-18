@@ -9,12 +9,15 @@ from pathlib import Path
 
 import polars as pl
 
-from fpl_analytics_engine import data
+from fpl_analytics_engine import backfill, data
 
 BASE_EXPECTED_SEASONS = ("2022-23", "2023-24", "2024-25", "2025-26")
 DEFCON_START_SEASON = "2025-26"
 PARTIAL_EXPECTED_STAT_SEASON = "2022-23"
 PARTIAL_EXPECTED_STAT_START_GW = 16
+# Re-export the shared xGI rounding tolerance used by backfill repair.
+XGI_RECONCILIATION_TOLERANCE = backfill.XGI_RECONCILIATION_TOLERANCE
+_XGI_FLOAT_EPSILON = backfill.XGI_FLOAT_EPSILON
 REQUIRED_COLUMNS = (
     "element",
     "code",
@@ -322,6 +325,26 @@ def _check_frame(frame: pl.DataFrame, season: str) -> list[HealthCheck]:
                         f"{null_expected_stats} expected rows have null {column}.",
                     )
                 )
+        xgi_mismatches = expected_rows.filter(
+            (
+                pl.col("expected_goal_involvements").cast(pl.Float64)
+                - (
+                    pl.col("expected_goals").cast(pl.Float64)
+                    + pl.col("expected_assists").cast(pl.Float64)
+                )
+            ).abs()
+            > XGI_RECONCILIATION_TOLERANCE + _XGI_FLOAT_EPSILON
+        ).height
+        if xgi_mismatches:
+            checks.append(
+                _fail(
+                    subject,
+                    f"{xgi_mismatches} expected rows have "
+                    "expected_goal_involvements outside "
+                    f"+/-{XGI_RECONCILIATION_TOLERANCE:.2f} tolerance of "
+                    "expected_goals + expected_assists.",
+                )
+            )
 
     if not _has_defcon(season):
         for column in ("defcon_hit", "defcon_threshold", "defensive_contribution"):

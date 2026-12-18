@@ -14,6 +14,8 @@ def _row(
     round_: int = 1,
     code: int | None = 1,
     expected_goals: float | None = 0.1,
+    expected_assists: float | None = 0.1,
+    expected_goal_involvements: float | None = 0.2,
     defcon_hit: bool | None = None,
     defcon_threshold: int | None = None,
     defensive_contribution: int | None = None,
@@ -33,8 +35,8 @@ def _row(
         "defcon_threshold": defcon_threshold,
         "defensive_contribution": defensive_contribution,
         "expected_goals": expected_goals,
-        "expected_assists": 0.1,
-        "expected_goal_involvements": 0.2,
+        "expected_assists": expected_assists,
+        "expected_goal_involvements": expected_goal_involvements,
         "expected_goals_conceded": 1.0,
     }
 
@@ -696,3 +698,66 @@ def test_validate_data_root_accepts_untyped_null_preseason_flags(
     ).write_parquet(path)
 
     assert all(check.ok for check in data_health.validate_data_root(tmp_path))
+
+
+@pytest.mark.parametrize(
+    ("expected_goals", "expected_assists", "expected_goal_involvements"),
+    [(0.84, 0.63, 0.0), (0.02, 0.0, 0.0), (0.2, 0.1, float("nan"))],
+)
+def test_validate_data_root_rejects_mismatched_xgi(
+    tmp_path: Path,
+    expected_goals: float,
+    expected_assists: float,
+    expected_goal_involvements: float,
+) -> None:
+    _write_enriched(
+        tmp_path,
+        "2022-23",
+        [
+            _row(
+                "2022-23",
+                round_=29,
+                expected_goals=expected_goals,
+                expected_assists=expected_assists,
+                expected_goal_involvements=expected_goal_involvements,
+            )
+        ],
+    )
+
+    checks = data_health.validate_data_root(tmp_path, seasons=("2022-23",))
+
+    assert any(
+        not check.ok
+        and "expected_goal_involvements outside +/-0.01 tolerance" in check.message
+        for check in checks
+    )
+
+
+@pytest.mark.parametrize(
+    ("expected_goals", "expected_assists", "expected_goal_involvements"),
+    [(0.14, 0.14, 0.29), (0.02, 0.0, 0.01)],
+)
+def test_validate_data_root_accepts_xgi_two_decimal_rounding(
+    tmp_path: Path,
+    expected_goals: float,
+    expected_assists: float,
+    expected_goal_involvements: float,
+) -> None:
+    _write_enriched(
+        tmp_path,
+        "2023-24",
+        [
+            _row(
+                "2023-24",
+                round_=1,
+                expected_goals=expected_goals,
+                expected_assists=expected_assists,
+                expected_goal_involvements=expected_goal_involvements,
+            )
+        ],
+    )
+
+    checks = data_health.validate_data_root(tmp_path, seasons=("2023-24",))
+
+    assert checks
+    assert all(check.ok for check in checks)

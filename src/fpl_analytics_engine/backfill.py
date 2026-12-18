@@ -42,6 +42,10 @@ VAASTAV_POSITION_MAP = {
     "MNG": "MNG",
 }
 POSITION_DTYPE = pl.Enum(["GK", "DEF", "MID", "FWD", "MNG"])
+# FPL rounds xG, xA, and xGI independently to two decimal places, so valid
+# rows can legitimately differ by up to 0.01.
+XGI_RECONCILIATION_TOLERANCE = 0.01
+XGI_FLOAT_EPSILON = 1e-9
 CANONICAL_COLUMNS = [
     "element",
     "code",
@@ -62,6 +66,56 @@ CANONICAL_COLUMNS = [
     "defensive_contribution",
     "season",
 ]
+
+
+def repair_corrupt_xgi(frame: pl.DataFrame) -> pl.DataFrame:
+    """Reconstruct corrupt expected_goal_involvements from xG and xA.
+
+    Upstream vaastav snapshots occasionally record zero or mismatched xGI
+    values (for example every 2022-23 GW29 row has xGI == 0.0 despite valid
+    xG and xA). Rows whose xGI is null, differs from ``xG + xA`` by more than
+    the 0.01 two-decimal rounding tolerance, or belongs to a gameweek whose
+    xGI column was entirely zeroed out are reconstructed as
+    ``(expected_goals + expected_assists).round(2)``. Legitimate FPL values
+    within the rounding tolerance are preserved untouched.
+
+    Args:
+        frame: Per-gameweek frame containing ``round``, ``expected_goals``,
+            ``expected_assists``, and ``expected_goal_involvements``.
+
+    Returns:
+        Frame with corrupt ``expected_goal_involvements`` values repaired.
+    """
+    xg = pl.col("expected_goals")
+    xa = pl.col("expected_assists")
+    xgi = pl.col("expected_goal_involvements")
+    expected_sum = xg + xa
+    reconstructed = expected_sum.round(2)
+    finite_components = xg.is_finite().fill_null(False) & xa.is_finite().fill_null(
+        False
+    )
+    out_of_tolerance = finite_components & (
+        (xgi - expected_sum).abs() > XGI_RECONCILIATION_TOLERANCE + XGI_FLOAT_EPSILON
+    ).fill_null(False)
+    # Only repair within-tolerance 0.01 rows in an all-zero round when the
+    # round also contains at least one unequivocal xGI mismatch (like GW29).
+    round_xgi_zeroed = (
+        (xgi.fill_null(0.0).abs().sum().over("round") == 0.0)
+        & out_of_tolerance.any().over("round")
+        & (reconstructed > 0.0)
+    )
+    needs_repair = finite_components & (
+        xgi.is_null()
+        | (~xgi.is_finite()).fill_null(False)
+        | out_of_tolerance
+        | round_xgi_zeroed
+    )
+    return frame.with_columns(
+        pl.when(needs_repair)
+        .then(reconstructed)
+        .otherwise(xgi)
+        .alias("expected_goal_involvements")
+    )
 
 
 def adapt_vaastav_season(
@@ -102,6 +156,7 @@ def adapt_vaastav_season(
             .alias("position"),
             pl.col("team").cast(pl.String).alias("team_name"),
         )
+        .pipe(repair_corrupt_xgi)
         # Stable code and FPL web_name come from players_raw, not merged_gw
         # (whose `name` is the full name and does not match the current season).
         .join(player_meta, on="element", how="left")
