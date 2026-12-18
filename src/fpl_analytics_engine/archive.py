@@ -223,6 +223,10 @@ REQUIRED_FIXTURE_SNAPSHOT_COLUMNS = (
     "team_h_difficulty",
     "team_a_difficulty",
 )
+REQUIRED_FIXTURE_SNAPSHOT_SCHEMA_COLUMNS = (
+    *REQUIRED_FIXTURE_SNAPSHOT_COLUMNS,
+    "event",
+)
 
 
 def _build_fixture_snapshot(
@@ -233,7 +237,7 @@ def _build_fixture_snapshot(
         return pl.DataFrame(schema=data.FIXTURE_SNAPSHOT_SCHEMA)
     missing = [
         column
-        for column in REQUIRED_FIXTURE_SNAPSHOT_COLUMNS
+        for column in REQUIRED_FIXTURE_SNAPSHOT_SCHEMA_COLUMNS
         if column not in fixtures.columns
     ]
     if missing:
@@ -261,10 +265,12 @@ def _build_fixture_snapshot(
             "Fixtures snapshot contains nulls in required columns: "
             + ", ".join(null_required)
         )
+    if projected["event"].null_count() == projected.height:
+        raise ValueError("Fixtures snapshot has no scheduled gameweek events")
     duplicates = projected["id"].is_duplicated().sum()
     if duplicates:
         raise ValueError(
-            f"Fixtures snapshot contains {duplicates} duplicate fixture ids"
+            f"Fixtures snapshot contains {duplicates} duplicate fixture id rows"
         )
     return projected
 
@@ -300,6 +306,18 @@ def _write_fixture_snapshots(
     if existing.is_empty():
         combined = observed
     else:
+        previous_ids = set(existing["id"].cast(pl.Int64).drop_nulls().to_list())
+        observed_ids = set(observed["id"].cast(pl.Int64).drop_nulls().to_list())
+        missing_ids = sorted(previous_ids - observed_ids)
+        if missing_ids:
+            sample = ", ".join(str(fid) for fid in missing_ids[:10])
+            suffix = (
+                f" (+{len(missing_ids) - 10} more)" if len(missing_ids) > 10 else ""
+            )
+            raise ValueError(
+                f"Fixtures snapshot missing {len(missing_ids)} previously "
+                f"archived fixture id(s): {sample}{suffix}"
+            )
         existing_aligned = existing.select(
             [
                 pl.col(column).cast(dtype).alias(column)

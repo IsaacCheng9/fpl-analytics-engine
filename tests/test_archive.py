@@ -52,10 +52,11 @@ def _history_row(round_: int, defcon: int) -> dict:
 
 
 def _fixtures() -> list[dict]:
-    """Build the fixture metadata needed for historical club and FDR snapshots."""
+    """Build fixture metadata needed for historical club and FDR snapshots."""
     return [
         {
             "id": 1,
+            "event": 1,
             "team_h": 10,
             "team_a": 20,
             "team_h_difficulty": 3,
@@ -490,13 +491,49 @@ def test_archive_rejects_incomplete_or_duplicate_fixture_snapshots(
     bootstrap = _enrichable_bootstrap()
     monkeypatch.setattr(app, "get_player_history", lambda _eid: [_history_row(1, 12)])
 
-    # Missing required difficulty column must fail rather than poison snapshots.
+    # Missing required difficulty or event column must fail before writing.
     monkeypatch.setattr(
         app,
         "get_fixtures",
         lambda: [{"id": 1, "event": 1, "team_h": 10, "team_a": 20}],
     )
     with pytest.raises(ValueError, match="missing required columns"):
+        archive.archive_season(tmp_path, bootstrap=bootstrap)
+    assert not (tmp_path / "fixture_snapshots.parquet").exists()
+
+    monkeypatch.setattr(
+        app,
+        "get_fixtures",
+        lambda: [
+            {
+                "id": 1,
+                "team_h": 10,
+                "team_a": 20,
+                "team_h_difficulty": 2,
+                "team_a_difficulty": 3,
+            }
+        ],
+    )
+    with pytest.raises(ValueError, match="missing required columns: event"):
+        archive.archive_season(tmp_path, bootstrap=bootstrap)
+    assert not (tmp_path / "fixture_snapshots.parquet").exists()
+
+    # All-null event schedules must fail, while single postponed rows pass.
+    monkeypatch.setattr(
+        app,
+        "get_fixtures",
+        lambda: [
+            {
+                "id": 1,
+                "event": None,
+                "team_h": 10,
+                "team_a": 20,
+                "team_h_difficulty": 2,
+                "team_a_difficulty": 3,
+            }
+        ],
+    )
+    with pytest.raises(ValueError, match="no scheduled gameweek events"):
         archive.archive_season(tmp_path, bootstrap=bootstrap)
     assert not (tmp_path / "fixture_snapshots.parquet").exists()
 
@@ -542,6 +579,73 @@ def test_archive_rejects_incomplete_or_duplicate_fixture_snapshots(
             },
         ],
     )
-    with pytest.raises(ValueError, match="duplicate fixture ids"):
+    with pytest.raises(ValueError, match="duplicate fixture id rows"):
         archive.archive_season(tmp_path, bootstrap=bootstrap)
     assert not (tmp_path / "fixture_snapshots.parquet").exists()
+
+
+def test_archive_rejects_truncated_fixture_feed_against_prior_snapshot(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    bootstrap = _enrichable_bootstrap()
+    bootstrap["events"].append(
+        {
+            "id": 2,
+            "finished": False,
+            "data_checked": False,
+            "deadline_time": "2025-08-22T17:30:00Z",
+        }
+    )
+    full_fixtures = [
+        {
+            "id": 1,
+            "event": 1,
+            "team_h": 10,
+            "team_a": 20,
+            "team_h_difficulty": 2,
+            "team_a_difficulty": 3,
+        },
+        {
+            "id": 2,
+            "event": 2,
+            "team_h": 10,
+            "team_a": 20,
+            "team_h_difficulty": 3,
+            "team_a_difficulty": 4,
+        },
+        # Postponed fixture with null event is allowed alongside scheduled ones.
+        {
+            "id": 3,
+            "event": None,
+            "team_h": 20,
+            "team_a": 10,
+            "team_h_difficulty": 3,
+            "team_a_difficulty": 3,
+        },
+    ]
+    monkeypatch.setattr(app, "get_fixtures", lambda: full_fixtures)
+    monkeypatch.setattr(app, "get_player_history", lambda _eid: [_history_row(1, 12)])
+    monkeypatch.setattr(archive.time, "sleep", lambda _seconds: None)
+    archive.archive_season(tmp_path, bootstrap=bootstrap)
+    before = data.load_fixture_snapshots(tmp_path)
+    assert before["id"].sort().to_list() == [1, 2, 3]
+
+    # GW2 feed dropping fixture 2 must fail and leave GW1 snapshot intact.
+    bootstrap_gw2 = {
+        **bootstrap,
+        "events": [
+            bootstrap["events"][0],
+            {**bootstrap["events"][1], "finished": True, "data_checked": True},
+        ],
+    }
+    monkeypatch.setattr(
+        app, "get_fixtures", lambda: [full_fixtures[0], full_fixtures[2]]
+    )
+    monkeypatch.setattr(
+        app,
+        "get_player_history",
+        lambda _eid: [_history_row(1, 12), _history_row(2, 10)],
+    )
+    with pytest.raises(ValueError, match="missing 1 previously archived fixture"):
+        archive.archive_season(tmp_path, bootstrap=bootstrap_gw2)
+    assert data.load_fixture_snapshots(tmp_path).equals(before)
