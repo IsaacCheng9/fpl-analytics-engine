@@ -197,9 +197,7 @@ def next_actionable_event(events: pl.DataFrame) -> tuple[int | None, str | None]
 
     gw_val = upcoming["id"].cast(pl.Int64)[0] if has_id else None
     next_gw = (
-        int(gw_val)
-        if isinstance(gw_val, int) and not isinstance(gw_val, bool)
-        else None
+        gw_val if isinstance(gw_val, int) and not isinstance(gw_val, bool) else None
     )
     deadline_val = (
         upcoming["deadline_time"][0] if "deadline_time" in upcoming.columns else None
@@ -444,7 +442,7 @@ def team_fixture_difficulty(
 
 _CURRENT_SUMMARY_SCHEMA = {
     **_SUMMARY_SCHEMA,
-    "has_actionable_fixture": pl.Boolean,
+    "scheduled_fixture_gws": pl.List(pl.Int64),
 }
 
 
@@ -463,9 +461,8 @@ def current_team_fixture_difficulty(
     of the earliest scheduled, unstarted kickoff anywhere in the snapshot.
     Exclude gameweeks outside that range, including rearranged earlier rounds.
     Require an assigned gameweek and kickoff so postponements without a
-    schedule cannot be next. When ``window_start_gw`` is provided, record
-    ``has_actionable_fixture`` per club independently of FDR or opponent
-    completeness.
+    schedule cannot be next. Preserve ``scheduled_fixture_gws`` across the
+    window independently of FDR or opponent completeness.
     Null ``started`` is normal for future FPL fixtures; unknown ``finished``
     or missing status columns cannot establish that a fixture is unplayed.
 
@@ -477,7 +474,7 @@ def current_team_fixture_difficulty(
 
     Returns:
         One row per team with a scheduled, unstarted fixture, plus
-        ``has_actionable_fixture``. The next fixture can lie outside the
+        ``scheduled_fixture_gws``. The next fixture can lie outside the
         aggregate window. Empty if none are known.
     """
     scheduled = _filter_current_unstarted(fixtures)
@@ -499,12 +496,12 @@ def current_team_fixture_difficulty(
             pl.len().alias("n_fixtures"),
             pl.col("difficulty").mean().alias("avg_difficulty"),
             pl.col("difficulty").sum().alias("total_difficulty"),
+            pl.col("event")
+            .cast(pl.Int64)
+            .unique()
+            .sort()
+            .alias("scheduled_fixture_gws"),
         )
-    )
-    has_actionable_expr = (
-        (pl.col("event") == window_start_gw).any().alias("has_actionable_fixture")
-        if window_start_gw is not None
-        else pl.lit(None, dtype=pl.Boolean).alias("has_actionable_fixture")
     )
     next_fixture = (
         upcoming.sort("team", "kickoff_time", "fixture_order", "opponent")
@@ -514,12 +511,12 @@ def current_team_fixture_difficulty(
             pl.col("opponent").first().alias("next_opponent"),
             pl.col("was_home").first().alias("next_was_home"),
             pl.col("difficulty").first().alias("next_fdr"),
-            has_actionable_expr,
         )
     )
     return next_fixture.join(summary, on="team", how="left").with_columns(
         pl.col("n_fixtures").fill_null(0),
         pl.col("total_difficulty").fill_null(0),
+        pl.col("scheduled_fixture_gws").fill_null(pl.lit([], dtype=pl.List(pl.Int64))),
     )
 
 

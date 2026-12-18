@@ -680,11 +680,6 @@ def _latest_gw(history: pl.DataFrame) -> int:
     return cast(int, history["round"].max())
 
 
-def _next_deadline(events: pl.DataFrame) -> str | None:
-    """Return the earliest next gameweek deadline from the event snapshot."""
-    return fixtures.next_actionable_event(events)[1]
-
-
 def _resolve_actionable_gw(events: pl.DataFrame) -> int | None:
     """Return the actionable deadline GW, avoiding disk events under overrides.
 
@@ -1206,13 +1201,17 @@ def players_current_context(
         pl.col("id").alias("next_opponent"),
         pl.col("name").alias("next_opponent_name"),
     )
-    has_actionable_col = (
+    scheduled_gws_col = (
         pl.when(pl.col("team").is_not_null())
-        .then(pl.col("has_actionable_fixture").fill_null(False))
+        .then(
+            pl.col("scheduled_fixture_gws").fill_null(
+                pl.lit([], dtype=pl.List(pl.Int64))
+            )
+        )
         .otherwise(None)
-        .alias("has_actionable_fixture")
-        if actionable_gw is not None and not fdr.is_empty()
-        else pl.col("has_actionable_fixture")
+        .alias("scheduled_fixture_gws")
+        if not fdr.is_empty()
+        else pl.col("scheduled_fixture_gws")
     )
     context = (
         metadata.join(snapshot, on="element", how="left")
@@ -1223,7 +1222,7 @@ def players_current_context(
             pl.col("next_fixtures").fill_null(
                 pl.lit([], dtype=fixtures.UPCOMING_FIXTURE_DTYPE)
             ),
-            has_actionable_col,
+            scheduled_gws_col,
         )
         .rename({"n_fixtures": "upcoming_fixtures", "avg_difficulty": "avg_fdr"})
         .select(list(CurrentPlayerContext.model_fields))

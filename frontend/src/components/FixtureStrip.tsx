@@ -46,6 +46,7 @@ export function FixtureStrip({
 	startGw,
 	horizon = DEFAULT_FIXTURE_HORIZON,
 	maxGw = MAX_GAMEWEEK,
+	scheduledGws = null,
 	scheduledFallbackGw = null,
 	scheduledFallbackLabel = null,
 }: {
@@ -53,17 +54,19 @@ export function FixtureStrip({
 	startGw?: number | null;
 	horizon?: number;
 	maxGw?: number;
+	scheduledGws?: readonly number[] | null;
 	scheduledFallbackGw?: number | null;
 	scheduledFallbackLabel?: string | null;
 }) {
-	if (fixtures.length === 0 && scheduledFallbackGw == null) {
+	const scheduledSet = new Set<number>(scheduledGws ?? []);
+	if (scheduledFallbackGw != null) {
+		scheduledSet.add(scheduledFallbackGw);
+	}
+	if (fixtures.length === 0 && scheduledSet.size === 0) {
 		return <span className="text-zinc-400 dark:text-zinc-500">-</span>;
 	}
 
-	const knownGws = [
-		...fixtures.map((fixture) => fixture.gw),
-		...(scheduledFallbackGw != null ? [scheduledFallbackGw] : []),
-	];
+	const knownGws = [...fixtures.map((fixture) => fixture.gw), ...scheduledSet];
 	const firstGw = startGw != null ? startGw : Math.min(...knownGws);
 	const maxFixtureGw = Math.max(...knownGws);
 	const upperBound = Math.max(maxGw, maxFixtureGw);
@@ -86,7 +89,7 @@ export function FixtureStrip({
 		{ length: endGw - firstGw + 1 },
 		(_, index) => firstGw + index,
 	);
-	if (!slots.some((gw) => byGw.has(gw) || gw === scheduledFallbackGw)) {
+	if (!slots.some((gw) => byGw.has(gw) || scheduledSet.has(gw))) {
 		return <span className="text-zinc-400 dark:text-zinc-500">-</span>;
 	}
 
@@ -101,10 +104,11 @@ export function FixtureStrip({
 			{slots.map((gw) => {
 				const slotFixtures = byGw.get(gw) ?? [];
 				if (slotFixtures.length === 0) {
-					if (gw === scheduledFallbackGw) {
-						const fallbackTitle = scheduledFallbackLabel
-							? `GW${gw}: ${scheduledFallbackLabel} (FDR unavailable)`
-							: `GW${gw}: Scheduled fixture (details unavailable)`;
+					if (scheduledSet.has(gw)) {
+						const fallbackTitle =
+							gw === scheduledFallbackGw && scheduledFallbackLabel
+								? `GW${gw}: ${scheduledFallbackLabel} (FDR unavailable)`
+								: `GW${gw}: Scheduled fixture (details unavailable)`;
 						return (
 							<li key={gw} aria-label={fallbackTitle}>
 								<span

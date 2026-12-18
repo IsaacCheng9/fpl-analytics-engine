@@ -15,7 +15,6 @@ import {
 import {
 	type CaptainCandidate,
 	findNextGwFromContexts,
-	findSquadNextGw,
 	findStartSitCues,
 	hasBlankNextGw,
 	rankCaptainCandidates,
@@ -229,6 +228,14 @@ function currentWindowEndGw(
 			}
 			if (latest === null || fixture.gw > latest) {
 				latest = fixture.gw;
+			}
+		}
+		for (const gw of player.scheduled_fixture_gws ?? []) {
+			if (earliest === null || gw < earliest) {
+				earliest = gw;
+			}
+			if (latest === null || gw > latest) {
+				latest = gw;
 			}
 		}
 	}
@@ -793,10 +800,9 @@ function SquadSectionBody({
 								fixtures={current?.next_fixtures ?? []}
 								startGw={stripStartGw}
 								maxGw={stripEndGw}
+								scheduledGws={current?.scheduled_fixture_gws}
 								scheduledFallbackGw={
-									nextGw !== null &&
-									(current?.has_actionable_fixture === true ||
-										current?.next_fixture_gw === nextGw)
+									nextGw !== null && current?.next_fixture_gw === nextGw
 										? nextGw
 										: null
 								}
@@ -1020,6 +1026,14 @@ export function SquadInspection({
 	const defconByElement = indexByElement(defconPlayers);
 	const stripStartGw = nextGw ?? undefined;
 	const stripEndGw = currentWindowEndGw(currentPlayers, nextGw);
+	const squadCurrentContexts = picks.map((pick) =>
+		currentByElement.get(pick.element),
+	);
+	const inferredNextGw =
+		findNextGwFromContexts(currentPlayers) ??
+		findNextGwFromContexts(squadCurrentContexts);
+	const effectiveNextGw =
+		inferredNextGw !== null ? (nextGw ?? inferredNextGw) : null;
 	const allRows: SquadInspectionRow[] = picks.map((pick) => {
 		const baseRow = {
 			pick,
@@ -1029,7 +1043,7 @@ export function SquadInspection({
 		};
 		return {
 			...baseRow,
-			flags: squadFlags(baseRow, nextGw),
+			flags: squadFlags(baseRow, effectiveNextGw),
 		};
 	});
 	const startingRows = allRows
@@ -1039,10 +1053,6 @@ export function SquadInspection({
 		.filter((row) => !row.pick.is_starting)
 		.sort(compareBenchRows);
 	const summary = summarizeSquad(startingRows, benchRows, nextGw);
-	const inferredNextGw =
-		findNextGwFromContexts(currentPlayers) ?? findSquadNextGw(allRows);
-	const effectiveNextGw =
-		inferredNextGw !== null ? (nextGw ?? inferredNextGw) : null;
 	const captainCandidates = rankCaptainCandidates(startingRows, 3, {
 		nextGw: effectiveNextGw,
 	});

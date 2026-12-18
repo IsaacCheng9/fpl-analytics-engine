@@ -692,10 +692,11 @@ including players without appearances. Unlike historical analytical FDR
 anchored to `as_of_gw`, it selects the earliest scheduled, unstarted fixture by
 kickoff time for the player's snapshot club, excluding finished or started
 matches. The next fixture is not horizon-limited; aggregate FDR and the fixture
-strip cover five gameweeks starting at the gameweek of the earliest scheduled,
-unstarted kickoff in the snapshot. Rounds outside that range are excluded,
-including rearranged earlier rounds. Historical analytical endpoints retain
-their existing semantics.
+strip cover five gameweeks starting at the next actionable deadline gameweek
+(`next_gw` from `events.parquet`), falling back to the gameweek of the earliest
+scheduled, unstarted kickoff when no upcoming event is flagged. Rounds outside
+that range are excluded, including rearranged earlier rounds. Historical
+analytical endpoints retain their existing semantics.
 
 This route reads archived snapshots only and makes no live FPL requests. Club,
 schedule, and match-status changes since the last snapshot refresh are not

@@ -1164,8 +1164,8 @@ describe("findStartSitCues", () => {
 		).toEqual([]);
 
 		// Mid-GW5 starter with unplayed GW5 (next_fixture_gw = 5), incomplete
-		// GW6 metadata (has_actionable_fixture = true), and complete GW7..10
-		// must stay eligible without leaking locked GW5 opponent or FDR.
+		// GW6 metadata (scheduled_fixture_gws includes 6), and complete
+		// GW7..10 stays eligible without leaking locked GW5 opponent or FDR.
 		const midGw5IncompleteGw6 = makeRow({
 			element: 3,
 			webName: "Haaland",
@@ -1179,7 +1179,7 @@ describe("findStartSitCues", () => {
 			nextFixtures: gw7To10,
 		});
 		if (midGw5IncompleteGw6.current) {
-			midGw5IncompleteGw6.current.has_actionable_fixture = true;
+			midGw5IncompleteGw6.current.scheduled_fixture_gws = [6, 7, 8, 9, 10];
 		}
 		expect(hasBlankNextGw(midGw5IncompleteGw6, 6)).toBe(false);
 		const midGwCaptains = rankCaptainCandidates([midGw5IncompleteGw6], 3, {

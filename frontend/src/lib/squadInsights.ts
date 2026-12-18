@@ -133,13 +133,19 @@ export function findNextGwFromContexts(
 	let earliest: number | null = null;
 	for (const context of contexts) {
 		const fixtures = context?.next_fixtures ?? [];
-		if (fixtures.length > 0) {
+		const scheduledGws = context?.scheduled_fixture_gws ?? [];
+		if (fixtures.length > 0 || scheduledGws.length > 0) {
 			for (const fixture of fixtures) {
 				if (
 					isFiniteNumber(fixture.gw) &&
 					(earliest === null || fixture.gw < earliest)
 				) {
 					earliest = fixture.gw;
+				}
+			}
+			for (const gw of scheduledGws) {
+				if (isFiniteNumber(gw) && (earliest === null || gw < earliest)) {
+					earliest = gw;
 				}
 			}
 			continue;
@@ -171,8 +177,8 @@ export function hasBlankNextGw(
 	if (nextGw === null || !row.current) {
 		return false;
 	}
-	if (typeof row.current.has_actionable_fixture === "boolean") {
-		return !row.current.has_actionable_fixture;
+	if (Array.isArray(row.current.scheduled_fixture_gws)) {
+		return !row.current.scheduled_fixture_gws.includes(nextGw);
 	}
 	// A matching next_fixture_gw confirms a scheduled match even if incomplete
 	// metadata (e.g. null FDR or opponent) omitted it from next_fixtures.
@@ -216,7 +222,8 @@ function getNextFixtureSummary(
 	// actionable GW is scheduled but omitted from next_fixtures.
 	if (
 		nextGw !== null &&
-		row.current?.has_actionable_fixture === true &&
+		Array.isArray(row.current?.scheduled_fixture_gws) &&
+		row.current.scheduled_fixture_gws.includes(nextGw) &&
 		row.current.next_fixture_gw !== nextGw
 	) {
 		return { nextFixtureLabel: "TBD", nextFdr: null };

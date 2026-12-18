@@ -46,7 +46,7 @@ export interface CurrentPlayerContext extends FixtureContext {
 	position: string | null;
 	team_name: string | null;
 	price: number | null;
-	has_actionable_fixture?: boolean | null;
+	scheduled_fixture_gws?: number[] | null;
 }
 
 // Adds point-in-time value efficiency and playing time, for the form tables.

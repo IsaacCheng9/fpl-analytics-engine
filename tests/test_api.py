@@ -341,7 +341,7 @@ def test_current_context_uses_snapshot_club_and_includes_new_signings(
         "penalties_order": None,
         "corners_order": None,
         "direct_freekicks_order": None,
-        "has_actionable_fixture": None,
+        "scheduled_fixture_gws": [5],
     }
     assert rows[1]["next_opponent_name"] == "Opponent"
 
@@ -561,14 +561,14 @@ def test_current_context_anchors_window_to_actionable_gw_during_live_round(
     # Earliest unstarted kickoff stays distinct: Saka at GW6, Haaland at GW5.
     assert by_name["Saka"]["next_fixture_gw"] == 6
     assert by_name["Saka"]["next_fdr"] == 2
-    assert by_name["Saka"]["has_actionable_fixture"] is True
+    assert by_name["Saka"]["scheduled_fixture_gws"] == [6, 7, 8, 9, 10]
     assert by_name["Haaland"]["next_fixture_gw"] == 5
     assert by_name["Haaland"]["next_opponent_name"] == "Everton"
     assert by_name["Haaland"]["next_fdr"] == 5
-    assert by_name["Haaland"]["has_actionable_fixture"] is True
+    assert by_name["Haaland"]["scheduled_fixture_gws"] == [6, 7, 8, 9, 10]
 
 
-def test_current_context_marks_has_actionable_fixture_even_with_null_fdr(
+def test_current_context_marks_scheduled_fixture_gws_even_with_null_fdr(
     client: TestClient,
 ) -> None:
     api.app.dependency_overrides[api.get_teams] = lambda: pl.DataFrame(
@@ -595,9 +595,9 @@ def test_current_context_marks_has_actionable_fixture_even_with_null_fdr(
             "is_next": [False, True],
         }
     )
-    # Man City has an unplayed GW5 match, a scheduled GW6 match with null FDR
-    # (dropped from next_fixtures), and a complete GW7 match. Arsenal blanks
-    # in GW6 and plays GW7.
+    # Man City has an unplayed GW5 match, consecutive GW6 and GW7 matches
+    # with null FDR (dropped from next_fixtures), and a complete GW8 match.
+    # Arsenal blanks in GW6 and GW7 and plays GW8.
     api.app.dependency_overrides[api.get_fixtures_data] = lambda: pl.DataFrame(
         [
             {
@@ -629,6 +629,17 @@ def test_current_context_marks_has_actionable_fixture_even_with_null_fdr(
                 "finished": False,
                 "started": None,
                 "team_h": 30,
+                "team_a": 20,
+                "team_h_difficulty": None,
+                "team_a_difficulty": None,
+            },
+            {
+                "id": 4,
+                "event": 8,
+                "kickoff_time": "2026-10-11T14:00:00Z",
+                "finished": False,
+                "started": None,
+                "team_h": 30,
                 "team_a": 10,
                 "team_h_difficulty": 3,
                 "team_a_difficulty": 4,
@@ -641,11 +652,11 @@ def test_current_context_marks_has_actionable_fixture_even_with_null_fdr(
     by_name = {row["web_name"]: row for row in response.json()}
 
     assert by_name["Haaland"]["next_fixture_gw"] == 5
-    assert [f["gw"] for f in by_name["Haaland"]["next_fixtures"]] == [7]
-    assert by_name["Haaland"]["has_actionable_fixture"] is True
-    assert by_name["Saka"]["next_fixture_gw"] == 7
-    assert [f["gw"] for f in by_name["Saka"]["next_fixtures"]] == [7]
-    assert by_name["Saka"]["has_actionable_fixture"] is False
+    assert [f["gw"] for f in by_name["Haaland"]["next_fixtures"]] == [8]
+    assert by_name["Haaland"]["scheduled_fixture_gws"] == [6, 7, 8]
+    assert by_name["Saka"]["next_fixture_gw"] == 8
+    assert [f["gw"] for f in by_name["Saka"]["next_fixtures"]] == [8]
+    assert by_name["Saka"]["scheduled_fixture_gws"] == [8]
 
 
 def test_current_context_does_not_leak_disk_events_when_fixtures_overridden(

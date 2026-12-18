@@ -2127,21 +2127,30 @@ describe("SquadInspection", () => {
 			}),
 		];
 
-		// Lewis-Skelly has an unplayed GW5 match and a scheduled GW6 match
-		// whose FDR is null (has_actionable_fixture = true, next_fixtures =
-		// GW7..10). Palmer genuinely blanks in GW6 despite strong form.
+		// Lewis-Skelly has an unplayed GW5 match and consecutive GW6 and GW7
+		// matches with null FDR (scheduled_fixture_gws = [6..10],
+		// next_fixtures = [8..10]). Raya has all five matches missing FDR.
+		// Palmer genuinely blanks in GW6 despite strong form.
+		const gw8To10 = (opponent: string, shortName: string, fdr: number) =>
+			[8, 9, 10].map((gw) => ({
+				gw,
+				opponent_name: opponent,
+				opponent_short_name: shortName,
+				was_home: gw % 2 === 0,
+				fdr,
+			}));
 		const currentPlayers: CurrentPlayerContext[] = [
 			makeCurrent({
 				element: 1,
 				web_name: "Raya",
 				position: "GK",
 				team_name: "Arsenal",
-				avg_fdr: 2.0,
+				avg_fdr: null,
 				next_fixture_gw: 6,
 				next_opponent_name: "Leeds",
 				next_fdr: null,
-				has_actionable_fixture: true,
-				next_fixtures: gw7To10("Fulham", "FUL", 2),
+				scheduled_fixture_gws: [6, 7, 8, 9, 10],
+				next_fixtures: [],
 			}),
 			makeCurrent({
 				element: 2,
@@ -2153,8 +2162,8 @@ describe("SquadInspection", () => {
 				next_opponent_name: "LockedGW5Opp",
 				next_was_home: true,
 				next_fdr: 5,
-				has_actionable_fixture: true,
-				next_fixtures: gw7To10("Fulham", "FUL", 2),
+				scheduled_fixture_gws: [6, 7, 8, 9, 10],
+				next_fixtures: gw8To10("Fulham", "FUL", 2),
 			}),
 			makeCurrent({
 				element: 3,
@@ -2291,8 +2300,16 @@ describe("SquadInspection", () => {
 				.getByRole("button", { name: "Lewis-Skelly" })
 				.closest("tr") as HTMLElement,
 		);
-		expect(lewisRow.getByText("TBD")).toBeInTheDocument();
+		// Consecutive GW6 and GW7 missing FDR render two TBD pills, zero BGW.
+		expect(lewisRow.getAllByText("TBD")).toHaveLength(2);
 		expect(lewisRow.queryByText("BGW")).not.toBeInTheDocument();
+
+		// All five GW6..10 missing FDR render five TBD pills, zero BGW.
+		const rayaRow = within(
+			screen.getByRole("button", { name: "Raya" }).closest("tr") as HTMLElement,
+		);
+		expect(rayaRow.getAllByText("TBD")).toHaveLength(5);
+		expect(rayaRow.queryByText("BGW")).not.toBeInTheDocument();
 
 		// Palmer blanks in GW6: leading BGW pill, "-" FDR, BGW cover cue,
 		// and no Good Hold badge.
