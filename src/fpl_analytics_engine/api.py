@@ -351,7 +351,7 @@ def get_fixtures_data() -> pl.DataFrame:
 
 
 def get_fixture_snapshots() -> pl.DataFrame:
-    """Return point-in-time fixture snapshots (dependency; overridden in tests)."""
+    """Return archived per-GW fixture snapshots (dependency; overridable)."""
     if (
         get_fixtures_data in app.dependency_overrides
         and get_fixture_snapshots not in app.dependency_overrides
@@ -891,12 +891,7 @@ def _resolve_fixtures_as_of(
     fixture_snapshots: pl.DataFrame,
     gw: int,
 ) -> pl.DataFrame:
-    """Return point-in-time fixtures for ``gw``, respecting test overrides."""
-    if (
-        get_fixtures_data in app.dependency_overrides
-        and get_fixture_snapshots not in app.dependency_overrides
-    ):
-        return fixtures_data
+    """Return point-in-time fixtures for ``gw``."""
     return fixtures.fixtures_as_of(fixtures_data, fixture_snapshots, gw)
 
 

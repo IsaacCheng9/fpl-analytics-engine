@@ -2907,6 +2907,9 @@ def test_overriding_fixtures_data_alone_ignores_disk_fixture_snapshots(
 def test_real_2026_27_historical_fdr_uses_point_in_time_snapshots() -> None:
     data_dir = Path("data/2026-27")
     players_on_disk = data.load_players(data_dir)
+    teams_on_disk = data.load_teams(data_dir)
+    fixtures_on_disk = data.load_fixtures(data_dir)
+    snapshots_on_disk = data.load_fixture_snapshots(data_dir)
     history = data.load_enriched(data_dir)
     gw1_chelsea = set(
         history.filter((pl.col("team_name") == "Chelsea") & (pl.col("round") == 1))[
@@ -2921,43 +2924,54 @@ def test_real_2026_27_historical_fdr_uses_point_in_time_snapshots() -> None:
     chelsea_element = min(gw1_chelsea & gw15_chelsea)
 
     api.app.dependency_overrides.clear()
+    api.app.dependency_overrides[api.get_current_season] = lambda: "2026-27"
+    api.app.dependency_overrides[api.get_history] = lambda: history
+    api.app.dependency_overrides[api.get_all_seasons] = lambda: history
+    api.app.dependency_overrides[api.get_teams] = lambda: teams_on_disk
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: fixtures_on_disk
+    api.app.dependency_overrides[api.get_fixture_snapshots] = lambda: snapshots_on_disk
     api.app.dependency_overrides[api.get_players_snapshot] = lambda: players_on_disk
     try:
-        real_client = TestClient(api.app)
+        with TestClient(api.app) as real_client:
+            clubs_gw1 = real_client.get("/clubs/form", params={"as_of_gw": 1}).json()
+            chelsea_gw1 = next(
+                row for row in clubs_gw1 if row["team_name"] == "Chelsea"
+            )
+            assert chelsea_gw1["avg_fdr"] == pytest.approx(3.0)
+            assert chelsea_gw1["next_fixtures"][0]["gw"] == 2
+            assert chelsea_gw1["next_fixtures"][0]["fdr"] == 2
 
-        clubs_gw1 = real_client.get("/clubs/form", params={"as_of_gw": 1}).json()
-        chelsea_gw1 = next(row for row in clubs_gw1 if row["team_name"] == "Chelsea")
-        assert chelsea_gw1["avg_fdr"] == pytest.approx(3.0)
-        assert chelsea_gw1["next_fixtures"][0]["gw"] == 2
-        assert chelsea_gw1["next_fixtures"][0]["fdr"] == 2
+            clubs_gw15 = real_client.get("/clubs/form", params={"as_of_gw": 15}).json()
+            chelsea_gw15 = next(
+                row for row in clubs_gw15 if row["team_name"] == "Chelsea"
+            )
+            assert chelsea_gw15["avg_fdr"] == pytest.approx(2.4)
+            assert chelsea_gw15["next_fixtures"][0]["gw"] == 16
+            assert chelsea_gw15["next_fixtures"][0]["fdr"] == 3
 
-        clubs_gw15 = real_client.get("/clubs/form", params={"as_of_gw": 15}).json()
-        chelsea_gw15 = next(row for row in clubs_gw15 if row["team_name"] == "Chelsea")
-        assert chelsea_gw15["avg_fdr"] == pytest.approx(2.4)
-        assert chelsea_gw15["next_fixtures"][0]["gw"] == 16
-        assert chelsea_gw15["next_fixtures"][0]["fdr"] == 3
+            for path in (
+                "/players/form",
+                "/players/defcon",
+                "/players/defcon-probability",
+            ):
+                rows = real_client.get(path, params={"as_of_gw": 1}).json()
+                chelsea_player = next(
+                    row for row in rows if row["team_name"] == "Chelsea"
+                )
+                assert chelsea_player["avg_fdr"] == pytest.approx(3.0), path
+                assert chelsea_player["next_fdr"] == 2, path
 
-        for path in (
-            "/players/form",
-            "/players/defcon",
-            "/players/defcon-probability",
-        ):
-            rows = real_client.get(path, params={"as_of_gw": 1}).json()
-            chelsea_player = next(row for row in rows if row["team_name"] == "Chelsea")
-            assert chelsea_player["avg_fdr"] == pytest.approx(3.0), path
-            assert chelsea_player["next_fdr"] == 2, path
+            detail_gw1 = real_client.get(
+                f"/players/{chelsea_element}", params={"as_of_gw": 1}
+            ).json()
+            assert detail_gw1["next_fixtures"][0]["gw"] == 2
+            assert detail_gw1["next_fixtures"][0]["fdr"] == 2
 
-        detail_gw1 = real_client.get(
-            f"/players/{chelsea_element}", params={"as_of_gw": 1}
-        ).json()
-        assert detail_gw1["next_fixtures"][0]["gw"] == 2
-        assert detail_gw1["next_fixtures"][0]["fdr"] == 2
-
-        detail_gw15 = real_client.get(
-            f"/players/{chelsea_element}", params={"as_of_gw": 15}
-        ).json()
-        assert detail_gw15["next_fixtures"][0]["gw"] == 16
-        assert detail_gw15["next_fixtures"][0]["fdr"] == 3
+            detail_gw15 = real_client.get(
+                f"/players/{chelsea_element}", params={"as_of_gw": 15}
+            ).json()
+            assert detail_gw15["next_fixtures"][0]["gw"] == 16
+            assert detail_gw15["next_fixtures"][0]["fdr"] == 3
     finally:
         api.app.dependency_overrides.clear()
         api._clear_live_bootstrap_cache()

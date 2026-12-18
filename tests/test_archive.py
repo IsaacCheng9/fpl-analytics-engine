@@ -52,8 +52,16 @@ def _history_row(round_: int, defcon: int) -> dict:
 
 
 def _fixtures() -> list[dict]:
-    """Build the fixture metadata needed for historical club attribution."""
-    return [{"id": 1, "team_h": 10, "team_a": 20}]
+    """Build the fixture metadata needed for historical club and FDR snapshots."""
+    return [
+        {
+            "id": 1,
+            "team_h": 10,
+            "team_a": 20,
+            "team_h_difficulty": 3,
+            "team_a_difficulty": 3,
+        }
+    ]
 
 
 def test_refresh_without_backfill_builds_valid_current_season(
@@ -474,3 +482,66 @@ def test_preseason_archive_preserves_existing_fixture_snapshots(
 
     assert paths["fixture_snapshots"] == tmp_path / "fixture_snapshots.parquet"
     assert data.load_fixture_snapshots(tmp_path).equals(existing)
+
+
+def test_archive_rejects_incomplete_or_duplicate_fixture_snapshots(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    bootstrap = _enrichable_bootstrap()
+    monkeypatch.setattr(app, "get_player_history", lambda _eid: [_history_row(1, 12)])
+
+    # Missing required difficulty column must fail rather than poison snapshots.
+    monkeypatch.setattr(
+        app,
+        "get_fixtures",
+        lambda: [{"id": 1, "event": 1, "team_h": 10, "team_a": 20}],
+    )
+    with pytest.raises(ValueError, match="missing required columns"):
+        archive.archive_season(tmp_path, bootstrap=bootstrap)
+    assert not (tmp_path / "fixture_snapshots.parquet").exists()
+
+    # Null required difficulty must fail.
+    monkeypatch.setattr(
+        app,
+        "get_fixtures",
+        lambda: [
+            {
+                "id": 1,
+                "event": 1,
+                "team_h": 10,
+                "team_a": 20,
+                "team_h_difficulty": None,
+                "team_a_difficulty": 3,
+            }
+        ],
+    )
+    with pytest.raises(ValueError, match="nulls in required columns"):
+        archive.archive_season(tmp_path, bootstrap=bootstrap)
+    assert not (tmp_path / "fixture_snapshots.parquet").exists()
+
+    # Duplicate fixture ids must fail.
+    monkeypatch.setattr(
+        app,
+        "get_fixtures",
+        lambda: [
+            {
+                "id": 1,
+                "event": 1,
+                "team_h": 10,
+                "team_a": 20,
+                "team_h_difficulty": 2,
+                "team_a_difficulty": 3,
+            },
+            {
+                "id": 1,
+                "event": 2,
+                "team_h": 10,
+                "team_a": 20,
+                "team_h_difficulty": 4,
+                "team_a_difficulty": 4,
+            },
+        ],
+    )
+    with pytest.raises(ValueError, match="duplicate fixture ids"):
+        archive.archive_season(tmp_path, bootstrap=bootstrap)
+    assert not (tmp_path / "fixture_snapshots.parquet").exists()

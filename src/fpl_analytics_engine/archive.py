@@ -144,7 +144,8 @@ def archive_season(
 
     Returns:
         A mapping of dataset name to the Parquet file path written. Includes
-        ``enriched`` only when the snapshot was built.
+        ``enriched`` when history exists and ``fixture_snapshots`` when
+        preserved or updated.
     """
     if bootstrap is None:
         bootstrap = app.get_fpl_data()
@@ -215,12 +216,30 @@ def archive_season(
     return {name: output_dir / path.name for name, path in paths.items()}
 
 
+REQUIRED_FIXTURE_SNAPSHOT_COLUMNS = (
+    "id",
+    "team_h",
+    "team_a",
+    "team_h_difficulty",
+    "team_a_difficulty",
+)
+
+
 def _build_fixture_snapshot(
     fixtures: pl.DataFrame, observation_gw: int
 ) -> pl.DataFrame:
-    """Project fixture rows onto the point-in-time snapshot schema."""
+    """Project and validate fixture rows onto the point-in-time schema."""
     if fixtures.is_empty():
         return pl.DataFrame(schema=data.FIXTURE_SNAPSHOT_SCHEMA)
+    missing = [
+        column
+        for column in REQUIRED_FIXTURE_SNAPSHOT_COLUMNS
+        if column not in fixtures.columns
+    ]
+    if missing:
+        raise ValueError(
+            "Fixtures snapshot missing required columns: " + ", ".join(missing)
+        )
     expressions: list[pl.Expr] = [
         pl.lit(observation_gw, dtype=pl.Int64).alias("as_of_gw")
     ]
@@ -231,7 +250,23 @@ def _build_fixture_snapshot(
             expressions.append(pl.col(column).cast(dtype).alias(column))
         else:
             expressions.append(pl.lit(None, dtype=dtype).alias(column))
-    return fixtures.select(expressions)
+    projected = fixtures.select(expressions)
+    null_required = [
+        column
+        for column in REQUIRED_FIXTURE_SNAPSHOT_COLUMNS
+        if projected[column].null_count() > 0
+    ]
+    if null_required:
+        raise ValueError(
+            "Fixtures snapshot contains nulls in required columns: "
+            + ", ".join(null_required)
+        )
+    duplicates = projected["id"].is_duplicated().sum()
+    if duplicates:
+        raise ValueError(
+            f"Fixtures snapshot contains {duplicates} duplicate fixture ids"
+        )
+    return projected
 
 
 def _write_fixture_snapshots(
