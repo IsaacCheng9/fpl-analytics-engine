@@ -68,10 +68,63 @@ def _fixtures() -> list[dict]:
 def test_refresh_without_backfill_builds_valid_current_season(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    bootstrap = _enrichable_bootstrap()
+    elements = [
+        {"id": 1, "code": 101, "web_name": "Saliba", "element_type": 2, "team": 10},
+        {"id": 2, "code": 102, "web_name": "Saka", "element_type": 3, "team": 10},
+        *[
+            {
+                "id": slot,
+                "code": 100 + slot,
+                "web_name": f"Arsenal{slot}",
+                "element_type": 3,
+                "team": 10,
+            }
+            for slot in range(3, 12)
+        ],
+        *[
+            {
+                "id": 20 + slot,
+                "code": 200 + slot,
+                "web_name": f"Chelsea{slot}",
+                "element_type": 3,
+                "team": 20,
+            }
+            for slot in range(1, 12)
+        ],
+    ]
+    bootstrap = {
+        "elements": elements,
+        "teams": [
+            {"id": 10, "name": "Arsenal"},
+            {"id": 20, "name": "Chelsea"},
+        ],
+        "events": _enrichable_bootstrap()["events"],
+    }
+    complete_fixtures = [
+        {
+            "id": 1,
+            "event": 1,
+            "finished": True,
+            "team_h": 10,
+            "team_a": 20,
+            "team_h_difficulty": 3,
+            "team_a_difficulty": 3,
+        }
+    ]
     monkeypatch.setattr(app, "get_fpl_data", lambda: bootstrap)
-    monkeypatch.setattr(app, "get_fixtures", _fixtures)
-    monkeypatch.setattr(app, "get_player_history", lambda _id: [_history_row(1, 12)])
+    monkeypatch.setattr(app, "get_fixtures", lambda: complete_fixtures)
+    monkeypatch.setattr(
+        app,
+        "get_player_history",
+        lambda eid: [
+            {
+                **_history_row(1, 12),
+                "was_home": eid < 20,
+                "starts": 1,
+                "red_cards": 0,
+            }
+        ],
+    )
 
     def unexpected_backfill(*_args: object, **_kwargs: object) -> dict:
         raise AssertionError("Backfill should not run")
