@@ -344,5 +344,133 @@ def test_preseason_archive_removes_stale_served_history(
     paths = archive.archive_season(tmp_path, bootstrap=bootstrap, enrich=enrich)
 
     assert "enriched" not in paths
+    assert "fixture_snapshots" not in paths
     assert not (tmp_path / "enriched.parquet").exists()
+    assert not (tmp_path / "fixture_snapshots.parquet").exists()
     assert pl.read_parquet(paths["player_gw_history"]).is_empty()
+
+
+def test_archive_season_records_immutable_per_gw_fixture_snapshots(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    bootstrap = _enrichable_bootstrap()
+    gw1_fixtures = [
+        {
+            "id": 1,
+            "event": 1,
+            "kickoff_time": "2025-08-15T19:00:00Z",
+            "team_h": 10,
+            "team_a": 20,
+            "team_h_difficulty": 2,
+            "team_a_difficulty": 4,
+            "finished": True,
+            "started": True,
+        },
+        {
+            "id": 2,
+            "event": 2,
+            "kickoff_time": "2025-08-22T14:00:00Z",
+            "team_h": 10,
+            "team_a": 20,
+            "team_h_difficulty": 2,
+            "team_a_difficulty": 4,
+            "finished": False,
+            "started": False,
+        },
+    ]
+    revised_gw1_fixtures = [
+        gw1_fixtures[0],
+        {**gw1_fixtures[1], "team_h_difficulty": 5, "team_a_difficulty": 5},
+    ]
+    gw2_fixtures = [
+        gw1_fixtures[0],
+        {
+            **gw1_fixtures[1],
+            "team_h_difficulty": 4,
+            "team_a_difficulty": 3,
+            "finished": True,
+            "started": True,
+        },
+    ]
+
+    monkeypatch.setattr(app, "get_fixtures", lambda: gw1_fixtures)
+    monkeypatch.setattr(app, "get_player_history", lambda _id: [_history_row(1, 12)])
+    monkeypatch.setattr(archive.time, "sleep", lambda _seconds: None)
+
+    paths_gw1 = archive.archive_season(tmp_path, bootstrap=bootstrap)
+    assert "fixture_snapshots" in paths_gw1
+    snap_after_gw1 = data.load_fixture_snapshots(tmp_path)
+    assert snap_after_gw1["as_of_gw"].unique().to_list() == [1]
+    gw1_f2 = snap_after_gw1.filter((pl.col("as_of_gw") == 1) & (pl.col("id") == 2)).row(
+        0, named=True
+    )
+    assert gw1_f2["team_h_difficulty"] == 2
+
+    # Re-running the refresh while GW1 is still the latest completed GW must
+    # update fixtures.parquet without overwriting the captured GW1 snapshot.
+    monkeypatch.setattr(app, "get_fixtures", lambda: revised_gw1_fixtures)
+    paths_midweek = archive.archive_season(tmp_path, bootstrap=bootstrap)
+    assert "fixture_snapshots" in paths_midweek
+    current_fixtures = data.load_fixtures(tmp_path)
+    assert current_fixtures.filter(pl.col("id") == 2)[
+        "team_h_difficulty"
+    ].to_list() == [5]
+    snap_after_midweek = data.load_fixture_snapshots(tmp_path)
+    assert snap_after_midweek.equals(snap_after_gw1)
+
+    # Archiving GW2 preserves GW1 and appends the GW2 observation.
+    bootstrap_gw2 = {
+        **bootstrap,
+        "events": [
+            bootstrap["events"][0],
+            {**bootstrap["events"][1], "finished": True, "data_checked": True},
+        ],
+    }
+    monkeypatch.setattr(app, "get_fixtures", lambda: gw2_fixtures)
+    monkeypatch.setattr(
+        app,
+        "get_player_history",
+        lambda _id: [_history_row(1, 12), _history_row(2, 10)],
+    )
+    archive.archive_season(tmp_path, bootstrap=bootstrap_gw2)
+
+    snap_after_gw2 = data.load_fixture_snapshots(tmp_path)
+    assert snap_after_gw2["as_of_gw"].unique().sort().to_list() == [1, 2]
+    gw1_preserved = snap_after_gw2.filter(
+        (pl.col("as_of_gw") == 1) & (pl.col("id") == 2)
+    ).row(0, named=True)
+    gw2_added = snap_after_gw2.filter(
+        (pl.col("as_of_gw") == 2) & (pl.col("id") == 2)
+    ).row(0, named=True)
+    assert gw1_preserved["team_h_difficulty"] == 2
+    assert gw2_added["team_h_difficulty"] == 4
+
+
+def test_preseason_archive_preserves_existing_fixture_snapshots(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    existing = pl.DataFrame(
+        {
+            "as_of_gw": [1],
+            "id": [1],
+            "event": [2],
+            "kickoff_time": ["2025-08-22T14:00:00Z"],
+            "team_h": [10],
+            "team_a": [20],
+            "team_h_difficulty": [2],
+            "team_a_difficulty": [4],
+            "finished": [False],
+            "started": [False],
+        }
+    )
+    existing.write_parquet(tmp_path / "fixture_snapshots.parquet")
+
+    bootstrap = _enrichable_bootstrap()
+    for event in bootstrap["events"]:
+        event["finished"] = False
+    monkeypatch.setattr(app, "get_fixtures", _fixtures)
+
+    paths = archive.archive_season(tmp_path, bootstrap=bootstrap)
+
+    assert paths["fixture_snapshots"] == tmp_path / "fixture_snapshots.parquet"
+    assert data.load_fixture_snapshots(tmp_path).equals(existing)

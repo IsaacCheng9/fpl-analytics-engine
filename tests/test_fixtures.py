@@ -518,3 +518,42 @@ def test_current_fixtures_ignore_frames_missing_team_or_fdr_columns() -> None:
 
     assert fixtures.current_team_fixture_difficulty(partial).is_empty()
     assert fixtures.current_team_upcoming_fixtures(partial, teams) == {}
+
+
+def test_fixtures_as_of_selects_matching_snapshot() -> None:
+    current = pl.DataFrame(
+        [
+            _fixture(2, home=10, away=20, h_diff=5, a_diff=5),
+        ]
+    )
+    snapshots = pl.DataFrame(
+        [
+            {"as_of_gw": 1, **_fixture(2, home=10, away=20, h_diff=2, a_diff=4)},
+            {"as_of_gw": 2, **_fixture(3, home=10, away=20, h_diff=3, a_diff=3)},
+        ]
+    )
+
+    resolved = fixtures.fixtures_as_of(current, snapshots, as_of_gw=1)
+
+    assert "as_of_gw" not in resolved.columns
+    assert resolved.to_dicts() == [_fixture(2, home=10, away=20, h_diff=2, a_diff=4)]
+
+
+@pytest.mark.parametrize(
+    "snapshots",
+    [
+        pl.DataFrame(),
+        pl.DataFrame([_fixture(2, home=10, away=20, h_diff=2, a_diff=4)]),
+        pl.DataFrame(
+            [{"as_of_gw": 2, **_fixture(3, home=10, away=20, h_diff=2, a_diff=4)}]
+        ),
+    ],
+)
+def test_fixtures_as_of_falls_back_when_snapshot_absent(
+    snapshots: pl.DataFrame,
+) -> None:
+    current = pl.DataFrame([_fixture(2, home=10, away=20, h_diff=5, a_diff=4)])
+
+    resolved = fixtures.fixtures_as_of(current, snapshots, as_of_gw=1)
+
+    assert resolved.equals(current)

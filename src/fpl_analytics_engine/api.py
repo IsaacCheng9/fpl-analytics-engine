@@ -292,6 +292,12 @@ def _load_fixtures() -> pl.DataFrame:
 
 
 @lru_cache
+def _load_fixture_snapshots() -> pl.DataFrame:
+    """Load and cache historical fixture snapshots (empty if not captured)."""
+    return data.load_fixture_snapshots(_current_data_dir())
+
+
+@lru_cache
 def _load_teams() -> pl.DataFrame:
     """Load and cache the team metadata for the fixture-id-to-name bridge."""
     return data.load_teams(_current_data_dir())
@@ -342,6 +348,16 @@ def get_current_season() -> str:
 def get_fixtures_data() -> pl.DataFrame:
     """Return the archived fixtures (dependency; overridden in tests)."""
     return _load_fixtures()
+
+
+def get_fixture_snapshots() -> pl.DataFrame:
+    """Return point-in-time fixture snapshots (dependency; overridden in tests)."""
+    if (
+        get_fixtures_data in app.dependency_overrides
+        and get_fixture_snapshots not in app.dependency_overrides
+    ):
+        return pl.DataFrame(schema=data.FIXTURE_SNAPSHOT_SCHEMA)
+    return _load_fixture_snapshots()
 
 
 def get_teams() -> pl.DataFrame:
@@ -870,30 +886,56 @@ def _attach_overlay(table: pl.DataFrame, players: pl.DataFrame) -> pl.DataFrame:
     return table.join(overlay, on="element", how="left")
 
 
+def _resolve_fixtures_as_of(
+    fixtures_data: pl.DataFrame,
+    fixture_snapshots: pl.DataFrame,
+    gw: int,
+) -> pl.DataFrame:
+    """Return point-in-time fixtures for ``gw``, respecting test overrides."""
+    if (
+        get_fixtures_data in app.dependency_overrides
+        and get_fixture_snapshots not in app.dependency_overrides
+    ):
+        return fixtures_data
+    return fixtures.fixtures_as_of(fixtures_data, fixture_snapshots, gw)
+
+
 def _attach_context(
     table: pl.DataFrame,
     fixtures_data: pl.DataFrame,
+    fixture_snapshots: pl.DataFrame,
     teams: pl.DataFrame,
     players: pl.DataFrame,
     gw: int,
     horizon: int,
 ) -> pl.DataFrame:
     """Attach fixture difficulty and the live-snapshot overlay to a table."""
-    with_fdr = fixtures.attach_team_fdr(table, fixtures_data, teams, gw, horizon)
+    point_in_time_fixtures = _resolve_fixtures_as_of(
+        fixtures_data, fixture_snapshots, gw
+    )
+    with_fdr = fixtures.attach_team_fdr(
+        table, point_in_time_fixtures, teams, gw, horizon
+    )
     return _attach_overlay(with_fdr, players)
 
 
 def _attach_club_fdr(
     table: pl.DataFrame,
     fixtures_data: pl.DataFrame,
+    fixture_snapshots: pl.DataFrame,
     teams: pl.DataFrame,
     gw: int,
     horizon: int,
 ) -> pl.DataFrame:
     """Attach upcoming fixture difficulty and fixture strip to a club table."""
-    fdr = fixtures.team_fixture_difficulty(fixtures_data.to_dicts(), gw, horizon)
+    point_in_time_fixtures = _resolve_fixtures_as_of(
+        fixtures_data, fixture_snapshots, gw
+    )
+    fdr = fixtures.team_fixture_difficulty(
+        point_in_time_fixtures.to_dicts(), gw, horizon
+    )
     upcoming = fixtures.upcoming_fixtures_frame(
-        fixtures.team_upcoming_fixtures(fixtures_data, teams, gw, horizon)
+        fixtures.team_upcoming_fixtures(point_in_time_fixtures, teams, gw, horizon)
     )
     context = fdr.select(
         "team",
@@ -1171,6 +1213,7 @@ def players_current_context(
 def players_form(
     history: Annotated[pl.DataFrame, Depends(get_history)],
     fixtures_data: Annotated[pl.DataFrame, Depends(get_fixtures_data)],
+    fixture_snapshots: Annotated[pl.DataFrame, Depends(get_fixture_snapshots)],
     teams: Annotated[pl.DataFrame, Depends(get_teams)],
     players: Annotated[pl.DataFrame, Depends(get_players_snapshot)],
     prior: Annotated[pl.DataFrame | None, Depends(get_prior_rates)],
@@ -1203,7 +1246,9 @@ def players_form(
     )
     if as_of_gw is None:
         flagged = _overlay_live_prices(flagged, players)
-    flagged = _attach_context(flagged, fixtures_data, teams, players, gw, fdr_horizon)
+    flagged = _attach_context(
+        flagged, fixtures_data, fixture_snapshots, teams, players, gw, fdr_horizon
+    )
     return [FormPlayer(**row) for row in flagged.select(FORM_COLUMNS).to_dicts()]
 
 
@@ -1268,6 +1313,7 @@ def players_form_validation(
 def players_defcon(
     history: Annotated[pl.DataFrame, Depends(get_history)],
     fixtures_data: Annotated[pl.DataFrame, Depends(get_fixtures_data)],
+    fixture_snapshots: Annotated[pl.DataFrame, Depends(get_fixture_snapshots)],
     teams: Annotated[pl.DataFrame, Depends(get_teams)],
     players: Annotated[pl.DataFrame, Depends(get_players_snapshot)],
     window: int = Query(form.DEFAULT_WINDOW, ge=1, le=20),
@@ -1295,7 +1341,9 @@ def players_defcon(
     )
     if as_of_gw is None:
         flagged = _overlay_live_prices(flagged, players)
-    flagged = _attach_context(flagged, fixtures_data, teams, players, gw, fdr_horizon)
+    flagged = _attach_context(
+        flagged, fixtures_data, fixture_snapshots, teams, players, gw, fdr_horizon
+    )
     return [DefconPlayer(**row) for row in flagged.select(DEFCON_COLUMNS).to_dicts()]
 
 
@@ -1303,6 +1351,7 @@ def players_defcon(
 def players_defcon_probability(
     history: Annotated[pl.DataFrame, Depends(get_history)],
     fixtures_data: Annotated[pl.DataFrame, Depends(get_fixtures_data)],
+    fixture_snapshots: Annotated[pl.DataFrame, Depends(get_fixture_snapshots)],
     teams: Annotated[pl.DataFrame, Depends(get_teams)],
     players: Annotated[pl.DataFrame, Depends(get_players_snapshot)],
     all_seasons: Annotated[pl.DataFrame, Depends(get_all_seasons)],
@@ -1347,7 +1396,9 @@ def players_defcon_probability(
         context_table = _overlay_live_prices(context_table, players)
     context = context_table.select(PROBABILITY_CONTEXT_COLUMNS)
     ranked = ranked.join(context, on="element", how="left")
-    ranked = _attach_context(ranked, fixtures_data, teams, players, gw, fdr_horizon)
+    ranked = _attach_context(
+        ranked, fixtures_data, fixture_snapshots, teams, players, gw, fdr_horizon
+    )
     return [
         DefconProbabilityPlayer(**row)
         for row in ranked.select(DEFCON_PROBABILITY_COLUMNS).to_dicts()
@@ -1475,6 +1526,7 @@ def players_defcon_probability_validation(
 def clubs_form(
     history: Annotated[pl.DataFrame, Depends(get_history)],
     fixtures_data: Annotated[pl.DataFrame, Depends(get_fixtures_data)],
+    fixture_snapshots: Annotated[pl.DataFrame, Depends(get_fixture_snapshots)],
     teams: Annotated[pl.DataFrame, Depends(get_teams)],
     window: int = Query(club.DEFAULT_WINDOW, ge=1, le=20),
     top_k: int | None = Query(None, ge=1),
@@ -1491,7 +1543,9 @@ def clubs_form(
     table = club.compute_club_form_table(history, gw, window)
     if top_k is not None:
         table = table.head(top_k)
-    table = _attach_club_fdr(table, fixtures_data, teams, gw, fdr_horizon)
+    table = _attach_club_fdr(
+        table, fixtures_data, fixture_snapshots, teams, gw, fdr_horizon
+    )
     return [ClubForm(**row) for row in table.select(CLUB_FORM_COLUMNS).to_dicts()]
 
 
@@ -1594,6 +1648,7 @@ def player_detail(
     current_season: Annotated[str, Depends(get_current_season)],
     players: Annotated[pl.DataFrame, Depends(get_players_snapshot)],
     fixtures_data: Annotated[pl.DataFrame, Depends(get_fixtures_data)],
+    fixture_snapshots: Annotated[pl.DataFrame, Depends(get_fixture_snapshots)],
     teams: Annotated[pl.DataFrame, Depends(get_teams)],
     load_season_teams: Annotated[SeasonTeamsLoader, Depends(get_season_teams_loader)],
     window: int = Query(player.DEFAULT_ROLLING_WINDOW, ge=1, le=20),
@@ -1674,8 +1729,11 @@ def player_detail(
     if selected_season == current_season:
         team_id = _resolve_team_id(latest, teams)
         if team_id is not None:
+            point_in_time_fixtures = _resolve_fixtures_as_of(
+                fixtures_data, fixture_snapshots, gw
+            )
             upcoming_by_team = fixtures.team_upcoming_fixtures(
-                fixtures_data, teams, gw, DEFAULT_FDR_HORIZON
+                point_in_time_fixtures, teams, gw, DEFAULT_FDR_HORIZON
             )
             next_fixtures = [
                 UpcomingFixture(**item) for item in upcoming_by_team.get(team_id, [])

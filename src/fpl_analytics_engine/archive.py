@@ -199,12 +199,83 @@ def archive_season(
             ):
                 raise ValueError("Refresh would discard previously archived history")
 
+    observation_gw = max(completed_gameweeks) if completed_gameweeks else None
     with snapshots.stage_snapshot(output_dir) as staged:
         paths = _write_snapshot(
-            staged, players, teams, events, fixtures, history, enrich
+            staged,
+            players,
+            teams,
+            events,
+            fixtures,
+            history,
+            enrich,
+            observation_gw=observation_gw,
         )
         snapshots.publish_snapshot(staged, output_dir)
     return {name: output_dir / path.name for name, path in paths.items()}
+
+
+def _build_fixture_snapshot(
+    fixtures: pl.DataFrame, observation_gw: int
+) -> pl.DataFrame:
+    """Project fixture rows onto the point-in-time snapshot schema."""
+    if fixtures.is_empty():
+        return pl.DataFrame(schema=data.FIXTURE_SNAPSHOT_SCHEMA)
+    expressions: list[pl.Expr] = [
+        pl.lit(observation_gw, dtype=pl.Int64).alias("as_of_gw")
+    ]
+    for column, dtype in data.FIXTURE_SNAPSHOT_SCHEMA.items():
+        if column == "as_of_gw":
+            continue
+        if column in fixtures.columns:
+            expressions.append(pl.col(column).cast(dtype).alias(column))
+        else:
+            expressions.append(pl.lit(None, dtype=dtype).alias(column))
+    return fixtures.select(expressions)
+
+
+def _write_fixture_snapshots(
+    output_dir: Path,
+    fixtures: pl.DataFrame,
+    observation_gw: int | None,
+) -> Path | None:
+    """Preserve prior fixture snapshots and append ``observation_gw`` if new.
+
+    Existing ``as_of_gw`` observations are never overwritten so a mid-week
+    refresh cannot leak later FDR revisions or schedule changes into an already
+    archived gameweek. Preseason refreshes (``observation_gw is None``) leave
+    any existing file untouched and skip creating a new file when absent.
+    """
+    path = output_dir / "fixture_snapshots.parquet"
+    if observation_gw is None:
+        return path if path.exists() else None
+
+    existing = data.load_fixture_snapshots(output_dir)
+    if (
+        not existing.is_empty()
+        and "as_of_gw" in existing.columns
+        and existing.filter(pl.col("as_of_gw") == observation_gw).height > 0
+    ):
+        return path
+
+    observed = _build_fixture_snapshot(fixtures, observation_gw)
+    if observed.is_empty():
+        return path if path.exists() else None
+
+    if existing.is_empty():
+        combined = observed
+    else:
+        existing_aligned = existing.select(
+            [
+                pl.col(column).cast(dtype).alias(column)
+                if column in existing.columns
+                else pl.lit(None, dtype=dtype).alias(column)
+                for column, dtype in data.FIXTURE_SNAPSHOT_SCHEMA.items()
+            ]
+        )
+        combined = pl.concat([existing_aligned, observed], how="vertical")
+    combined.sort("as_of_gw", "id", nulls_last=True).write_parquet(path)
+    return path
 
 
 def _write_snapshot(
@@ -215,6 +286,8 @@ def _write_snapshot(
     fixtures: pl.DataFrame,
     history: pl.DataFrame,
     enrich: bool,
+    *,
+    observation_gw: int | None = None,
 ) -> dict[str, Path]:
     """Write raw and served data into the unpublished snapshot directory."""
     paths = {
@@ -229,6 +302,12 @@ def _write_snapshot(
     events.write_parquet(paths["events"])
     fixtures.write_parquet(paths["fixtures"])
     history.write_parquet(paths["player_gw_history"])
+
+    fixture_snapshots_path = _write_fixture_snapshots(
+        output_dir, fixtures, observation_gw
+    )
+    if fixture_snapshots_path is not None:
+        paths["fixture_snapshots"] = fixture_snapshots_path
 
     enriched_path = _build_enriched(output_dir) if enrich else None
     if enriched_path is not None:
