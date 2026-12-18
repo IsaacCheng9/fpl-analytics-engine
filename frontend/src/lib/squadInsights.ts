@@ -171,6 +171,9 @@ export function hasBlankNextGw(
 	if (nextGw === null || !row.current) {
 		return false;
 	}
+	if (typeof row.current.has_actionable_fixture === "boolean") {
+		return !row.current.has_actionable_fixture;
+	}
 	// A matching next_fixture_gw confirms a scheduled match even if incomplete
 	// metadata (e.g. null FDR or opponent) omitted it from next_fixtures.
 	if (row.current.next_fixture_gw === nextGw) {
@@ -207,6 +210,16 @@ function getNextFixtureSummary(
 				nextFdr: avgFdr,
 			};
 		}
+	}
+
+	// Avoid falling back to an earlier locked GW's opponent or FDR when the
+	// actionable GW is scheduled but omitted from next_fixtures.
+	if (
+		nextGw !== null &&
+		row.current?.has_actionable_fixture === true &&
+		row.current.next_fixture_gw !== nextGw
+	) {
+		return { nextFixtureLabel: "TBD", nextFdr: null };
 	}
 
 	const opponent = row.current?.next_opponent_name;

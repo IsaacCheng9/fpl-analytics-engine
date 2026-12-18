@@ -1073,7 +1073,7 @@ describe("findStartSitCues", () => {
 			expect(hasBlankNextGw(row, 6)).toBe(false);
 		}
 
-		// When next_fixtures is empty, next_fixture_gw = 5 blanks for GW6, while 6 does not.
+		// When next_fixtures is empty, GW5 blanks for GW6 while GW6 does not.
 		const onlyGw5 = makeRow({
 			element: 30,
 			webName: "OnlyGw5",
@@ -1095,14 +1095,14 @@ describe("findStartSitCues", () => {
 			"Saka",
 			"Palmer",
 		]);
-		// Haaland's summary uses actionable GW6 (EVE (H), FDR 2), not locked GW5 (Liverpool, FDR 5).
+		// Haaland's summary uses GW6 (EVE (H), FDR 2), not locked GW5 (FDR 5).
 		expect(captains[0]).toMatchObject({
 			webName: "Haaland",
 			nextFixtureLabel: "EVE (H)",
 			nextFdr: 2,
 		});
 
-		// Zero false BGW benching cues for Saka, Palmer, or any other GW5-played starter.
+		// Zero false BGW benching cues for starters who already played GW5.
 		expect(findStartSitCues(xi, bench, { nextGw: 6 })).toEqual([]);
 	});
 
@@ -1122,8 +1122,8 @@ describe("findStartSitCues", () => {
 			fdr: 2,
 		}));
 
-		// Starter has a scheduled GW6 match whose metadata (e.g. FDR) was incomplete
-		// so next_fixtures only carries GW7..GW10.
+		// Starter has a scheduled GW6 match whose metadata (e.g. FDR) was
+		// incomplete so next_fixtures only carries GW7..GW10.
 		const incompleteGw6Starter = makeRow({
 			element: 2,
 			webName: "Lewis-Skelly",
@@ -1161,6 +1161,38 @@ describe("findStartSitCues", () => {
 		});
 		expect(
 			findStartSitCues([incompleteGw6Starter], [benchCover], { nextGw: 6 }),
+		).toEqual([]);
+
+		// Mid-GW5 starter with unplayed GW5 (next_fixture_gw = 5), incomplete
+		// GW6 metadata (has_actionable_fixture = true), and complete GW7..10
+		// must stay eligible without leaking locked GW5 opponent or FDR.
+		const midGw5IncompleteGw6 = makeRow({
+			element: 3,
+			webName: "Haaland",
+			position: "FWD",
+			squadPosition: 3,
+			projectedXgi: 0.92,
+			nextFixtureGw: 5,
+			nextOpponentName: "Liverpool",
+			nextWasHome: false,
+			nextFdr: 5,
+			nextFixtures: gw7To10,
+		});
+		if (midGw5IncompleteGw6.current) {
+			midGw5IncompleteGw6.current.has_actionable_fixture = true;
+		}
+		expect(hasBlankNextGw(midGw5IncompleteGw6, 6)).toBe(false);
+		const midGwCaptains = rankCaptainCandidates([midGw5IncompleteGw6], 3, {
+			nextGw: 6,
+		});
+		expect(midGwCaptains).toHaveLength(1);
+		expect(midGwCaptains[0]).toMatchObject({
+			webName: "Haaland",
+			nextFixtureLabel: "TBD",
+			nextFdr: null,
+		});
+		expect(
+			findStartSitCues([midGw5IncompleteGw6], [benchCover], { nextGw: 6 }),
 		).toEqual([]);
 	});
 });

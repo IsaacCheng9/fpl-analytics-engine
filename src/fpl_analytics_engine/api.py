@@ -682,20 +682,7 @@ def _latest_gw(history: pl.DataFrame) -> int:
 
 def _next_deadline(events: pl.DataFrame) -> str | None:
     """Return the earliest next gameweek deadline from the event snapshot."""
-    required = {"deadline_time", "is_next"}
-    if events.is_empty() or not required.issubset(events.columns):
-        return None
-    if events.schema["is_next"] not in (pl.Boolean, pl.Null):
-        return None
-    upcoming = events.filter(
-        pl.col("is_next").cast(pl.Boolean).fill_null(False),
-        pl.col("deadline_time").is_not_null(),
-    )
-    if upcoming.is_empty():
-        return None
-    if "id" in upcoming.columns and upcoming.schema["id"].is_integer():
-        upcoming = upcoming.sort("id", nulls_last=True)
-    return cast(str, upcoming["deadline_time"][0])
+    return fixtures.next_actionable_event(events)[1]
 
 
 def _resolve_actionable_gw(events: pl.DataFrame) -> int | None:
@@ -1097,13 +1084,14 @@ def root(
 ) -> ApiMeta:
     """Report basic service metadata."""
     latest_gw = _latest_gw(history)
+    next_gw, next_deadline = fixtures.next_actionable_event(events)
     return ApiMeta(
         name="fpl-analytics-engine",
         season=season,
         latest_gw=latest_gw,
         data_status="ready" if latest_gw else "preseason",
-        next_deadline=_next_deadline(events),
-        next_gw=fixtures.next_actionable_gw(events),
+        next_deadline=next_deadline,
+        next_gw=next_gw,
     )
 
 
@@ -1218,6 +1206,14 @@ def players_current_context(
         pl.col("id").alias("next_opponent"),
         pl.col("name").alias("next_opponent_name"),
     )
+    has_actionable_col = (
+        pl.when(pl.col("team").is_not_null())
+        .then(pl.col("has_actionable_fixture").fill_null(False))
+        .otherwise(None)
+        .alias("has_actionable_fixture")
+        if actionable_gw is not None and not fdr.is_empty()
+        else pl.col("has_actionable_fixture")
+    )
     context = (
         metadata.join(snapshot, on="element", how="left")
         .join(fdr, on="team", how="left")
@@ -1226,7 +1222,8 @@ def players_current_context(
         .with_columns(
             pl.col("next_fixtures").fill_null(
                 pl.lit([], dtype=fixtures.UPCOMING_FIXTURE_DTYPE)
-            )
+            ),
+            has_actionable_col,
         )
         .rename({"n_fixtures": "upcoming_fixtures", "avg_difficulty": "avg_fdr"})
         .select(list(CurrentPlayerContext.model_fields))

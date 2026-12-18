@@ -794,11 +794,14 @@ function SquadSectionBody({
 								startGw={stripStartGw}
 								maxGw={stripEndGw}
 								scheduledFallbackGw={
-									nextGw !== null && current?.next_fixture_gw === nextGw
+									nextGw !== null &&
+									(current?.has_actionable_fixture === true ||
+										current?.next_fixture_gw === nextGw)
 										? nextGw
 										: null
 								}
 								scheduledFallbackLabel={
+									current?.next_fixture_gw === nextGw &&
 									current?.next_opponent_name
 										? typeof current.next_was_home === "boolean"
 											? `${current.next_opponent_name} (${current.next_was_home ? "H" : "A"})`

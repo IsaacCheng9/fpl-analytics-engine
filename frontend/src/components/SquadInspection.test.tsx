@@ -1837,9 +1837,9 @@ describe("SquadInspection", () => {
 			}),
 		];
 
-		// Saka/Palmer already played GW5 (next_fixture_gw = 6); Haaland/Gvardiol/Rogers
-		// still have an unplayed GW5 fixture (next_fixture_gw = 5, FDR 5) while their
-		// actionable planning window covers GW6..GW10.
+		// Saka and Palmer played GW5 (next_fixture_gw = 6); Haaland, Gvardiol,
+		// and Rogers still have unplayed GW5 (FDR 5) while their actionable
+		// planning window covers GW6..GW10.
 		const currentPlayers: CurrentPlayerContext[] = [
 			makeCurrent({
 				element: 1,
@@ -2002,8 +2002,8 @@ describe("SquadInspection", () => {
 			/>,
 		);
 
-		// Captaincy Shortlist keeps Saka and Palmer eligible alongside Haaland,
-		// and summarises Haaland's GW6 match (EVE (H) FDR 2) rather than locked GW5.
+		// Captaincy Shortlist keeps Saka and Palmer eligible alongside Haaland
+		// and summarises GW6 (EVE (H) FDR 2) rather than locked GW5.
 		const captaincyPanel = screen.getByRole("region", {
 			name: "Captaincy Shortlist",
 		});
@@ -2024,7 +2024,7 @@ describe("SquadInspection", () => {
 			),
 		).toBeInTheDocument();
 
-		// Haaland's row shows GW6..GW10 strip, GW6 FDR 2, and Good Hold (not Fixture Risk from locked GW5).
+		// Haaland's row shows GW6..GW10 strip, GW6 FDR 2, and Good Hold.
 		const haalandRow = within(
 			screen
 				.getByRole("button", { name: "Haaland" })
@@ -2127,9 +2127,9 @@ describe("SquadInspection", () => {
 			}),
 		];
 
-		// Lewis-Skelly has a scheduled GW6 match whose FDR metadata is missing,
-		// so next_fixtures only carries GW7..GW10. Palmer genuinely blanks in GW6
-		// (next_fixture_gw = 7) despite strong underlying form.
+		// Lewis-Skelly has an unplayed GW5 match and a scheduled GW6 match
+		// whose FDR is null (has_actionable_fixture = true, next_fixtures =
+		// GW7..10). Palmer genuinely blanks in GW6 despite strong form.
 		const currentPlayers: CurrentPlayerContext[] = [
 			makeCurrent({
 				element: 1,
@@ -2140,6 +2140,7 @@ describe("SquadInspection", () => {
 				next_fixture_gw: 6,
 				next_opponent_name: "Leeds",
 				next_fdr: null,
+				has_actionable_fixture: true,
 				next_fixtures: gw7To10("Fulham", "FUL", 2),
 			}),
 			makeCurrent({
@@ -2148,10 +2149,11 @@ describe("SquadInspection", () => {
 				position: "DEF",
 				team_name: "Arsenal",
 				avg_fdr: 2.0,
-				next_fixture_gw: 6,
-				next_opponent_name: "Leeds",
+				next_fixture_gw: 5,
+				next_opponent_name: "LockedGW5Opp",
 				next_was_home: true,
-				next_fdr: null,
+				next_fdr: 5,
+				has_actionable_fixture: true,
 				next_fixtures: gw7To10("Fulham", "FUL", 2),
 			}),
 			makeCurrent({
@@ -2273,7 +2275,7 @@ describe("SquadInspection", () => {
 			/>,
 		);
 
-		// Lewis-Skelly stays captaincy-eligible and renders a neutral TBD pill (not BGW).
+		// Lewis-Skelly stays captaincy-eligible with a neutral TBD pill.
 		const captaincyPanel = screen.getByRole("region", {
 			name: "Captaincy Shortlist",
 		});
@@ -2292,7 +2294,8 @@ describe("SquadInspection", () => {
 		expect(lewisRow.getByText("TBD")).toBeInTheDocument();
 		expect(lewisRow.queryByText("BGW")).not.toBeInTheDocument();
 
-		// Palmer genuinely blanks in GW6: leading BGW pill, "-" FDR, BGW cover cue, no Good Hold.
+		// Palmer blanks in GW6: leading BGW pill, "-" FDR, BGW cover cue,
+		// and no Good Hold badge.
 		const palmerRow = within(
 			screen
 				.getByRole("button", { name: "Palmer" })
@@ -2312,7 +2315,7 @@ describe("SquadInspection", () => {
 			within(startSitPanel).queryByText(/Lewis-Skelly/),
 		).not.toBeInTheDocument();
 
-		// Avg Next FDR (XI) averages only the three starters with valid GW6 FDR (2.0).
+		// Avg Next FDR (XI) averages the three starters with valid GW6 FDR.
 		expect(screen.getByText("Avg Next FDR (XI)")).toBeInTheDocument();
 		expect(screen.getByText("2.0")).toBeInTheDocument();
 	});

@@ -101,6 +101,7 @@ class CurrentPlayerContext(FixtureContext):
     position: str | None
     team_name: str | None
     price: float | None
+    has_actionable_fixture: bool | None = None
 
 
 class PlayerContext(FixtureContext):
