@@ -15,8 +15,8 @@ import {
 import {
 	type CaptainCandidate,
 	findNextGwFromContexts,
-	findSquadNextGw,
 	findStartSitCues,
+	hasBlankNextGw,
 	rankCaptainCandidates,
 	type StartSitCue,
 } from "../lib/squadInsights";
@@ -144,9 +144,37 @@ function buildReplacementRequest(
 	return request;
 }
 
+function actionableNextFdr(
+	current: CurrentPlayerContext | undefined,
+	nextGw: number | null,
+): number | null {
+	if (!current) {
+		return null;
+	}
+	if (nextGw !== null) {
+		const nextGwFixtures = (current.next_fixtures ?? []).filter(
+			(fixture) => fixture.gw === nextGw && Number.isFinite(fixture.fdr),
+		);
+		if (nextGwFixtures.length > 0) {
+			return (
+				nextGwFixtures.reduce((sum, fixture) => sum + fixture.fdr, 0) /
+				nextGwFixtures.length
+			);
+		}
+		if (current.next_fixture_gw !== nextGw) {
+			return null;
+		}
+	}
+	return typeof current.next_fdr === "number" &&
+		Number.isFinite(current.next_fdr)
+		? current.next_fdr
+		: null;
+}
+
 function summarizeSquad(
 	startingRows: SquadInspectionRow[],
 	benchRows: SquadInspectionRow[],
+	nextGw: number | null,
 ): SquadSummary {
 	let projectedXgiSum = 0;
 	let projectedXgiCount = 0;
@@ -158,8 +186,8 @@ function summarizeSquad(
 			projectedXgiSum += projectedXgi;
 			projectedXgiCount += 1;
 		}
-		const nextFdr = row.current?.next_fdr;
-		if (typeof nextFdr === "number" && Number.isFinite(nextFdr)) {
+		const nextFdr = actionableNextFdr(row.current, nextGw);
+		if (nextFdr !== null) {
 			fdrSum += nextFdr;
 			fdrCount += 1;
 		}
@@ -189,6 +217,7 @@ function summarizeSquad(
 
 function currentWindowEndGw(
 	players: readonly CurrentPlayerContext[],
+	nextGw: number | null = null,
 ): number | undefined {
 	let earliest: number | null = null;
 	let latest: number | null = null;
@@ -201,14 +230,22 @@ function currentWindowEndGw(
 				latest = fixture.gw;
 			}
 		}
+		for (const gw of player.scheduled_fixture_gws ?? []) {
+			if (earliest === null || gw < earliest) {
+				earliest = gw;
+			}
+			if (latest === null || gw > latest) {
+				latest = gw;
+			}
+		}
 	}
-	if (earliest === null || latest === null) {
+	const startGw = nextGw ?? earliest;
+	if (startGw === null) {
 		return undefined;
 	}
-	return Math.min(
-		earliest + DEFAULT_FIXTURE_HORIZON - 1,
-		Math.max(MAX_GAMEWEEK, latest),
-	);
+	const upperBound =
+		latest !== null ? Math.max(MAX_GAMEWEEK, latest) : MAX_GAMEWEEK;
+	return Math.min(startGw + DEFAULT_FIXTURE_HORIZON - 1, upperBound);
 }
 
 function fixtureClass(fdr: number | null | undefined): string {
@@ -226,6 +263,7 @@ function fixtureClass(fdr: number | null | undefined): string {
 
 function squadFlags(
 	row: Pick<SquadInspectionRow, "pick" | "form" | "current" | "defcon">,
+	nextGw: number | null,
 ): SquadFlag[] {
 	const { form, defcon, current } = row;
 	const live = current ?? form;
@@ -235,7 +273,7 @@ function squadFlags(
 	// The estimated rate is the best per-90 predictor in the form backtest;
 	// playing time is judged separately by the minutes flags.
 	const estXgi = form?.est_xgi90;
-	const nextFdr = current?.next_fdr;
+	const nextFdr = actionableNextFdr(current, nextGw);
 	const avgFdr = current?.avg_fdr;
 	const flags: SquadFlag[] = [];
 
@@ -299,7 +337,7 @@ function squadFlags(
 			(typeof startRate === "number" && startRate >= 0.8) ||
 			(typeof minsPerApp === "number" && minsPerApp >= 75);
 		flags.push(
-			stableMinutes
+			stableMinutes && !hasBlankNextGw(row, nextGw)
 				? { label: "Good Hold", tone: "good" }
 				: { label: "Review", tone: "neutral" },
 		);
@@ -642,6 +680,8 @@ function SquadSectionBody({
 	rows,
 	isBench,
 	bank,
+	nextGw,
+	stripStartGw,
 	stripEndGw,
 	onPlayerClick,
 	onFindReplacement,
@@ -650,6 +690,8 @@ function SquadSectionBody({
 	rows: SquadInspectionRow[];
 	isBench: boolean;
 	bank: number;
+	nextGw: number | null;
+	stripStartGw: number | undefined;
 	stripEndGw: number | undefined;
 	onPlayerClick: (element: number) => void;
 	onFindReplacement: (request: ReplacementRequest) => void;
@@ -683,6 +725,7 @@ function SquadSectionBody({
 			{rows.map((row, index) => {
 				const { form, current, flags } = row;
 				const name = playerName(row);
+				const nextFdr = actionableNextFdr(current, nextGw);
 				// Derive bench slot from FPL's 12-15 squad_position so partial benches
 				// preserve true auto-sub slots; fall back to display index otherwise.
 				const benchSlot =
@@ -755,13 +798,28 @@ function SquadSectionBody({
 						<td className="px-3 py-2">
 							<FixtureStrip
 								fixtures={current?.next_fixtures ?? []}
+								startGw={stripStartGw}
 								maxGw={stripEndGw}
+								scheduledGws={current?.scheduled_fixture_gws}
+								scheduledFallbackGw={
+									nextGw !== null && current?.next_fixture_gw === nextGw
+										? nextGw
+										: null
+								}
+								scheduledFallbackLabel={
+									current?.next_fixture_gw === nextGw &&
+									current?.next_opponent_name
+										? typeof current.next_was_home === "boolean"
+											? `${current.next_opponent_name} (${current.next_was_home ? "H" : "A"})`
+											: current.next_opponent_name
+										: null
+								}
 							/>
 						</td>
 						<td
-							className={`px-3 py-2 text-right tabular-nums ${fixtureClass(current?.next_fdr)}`}
+							className={`px-3 py-2 text-right tabular-nums ${fixtureClass(nextFdr)}`}
 						>
-							{fmtNum(current?.next_fdr ?? null, 0)}
+							{nextFdr == null ? "-" : formatFdrValue(nextFdr)}
 						</td>
 						<td className="px-3 py-2">{fmtNum(form?.projected_xgi ?? null)}</td>
 						<td className="px-3 py-2">{fmtNum(form?.est_xgi90 ?? null)}</td>
@@ -816,6 +874,8 @@ function SquadTable({
 	startingRows,
 	benchRows,
 	bank,
+	nextGw,
+	stripStartGw,
 	stripEndGw,
 	onPlayerClick,
 	onFindReplacement,
@@ -823,6 +883,8 @@ function SquadTable({
 	startingRows: SquadInspectionRow[];
 	benchRows: SquadInspectionRow[];
 	bank: number;
+	nextGw: number | null;
+	stripStartGw: number | undefined;
 	stripEndGw: number | undefined;
 	onPlayerClick: (element: number) => void;
 	onFindReplacement: (request: ReplacementRequest) => void;
@@ -861,6 +923,8 @@ function SquadTable({
 					rows={startingRows}
 					isBench={false}
 					bank={bank}
+					nextGw={nextGw}
+					stripStartGw={stripStartGw}
 					stripEndGw={stripEndGw}
 					onPlayerClick={onPlayerClick}
 					onFindReplacement={onFindReplacement}
@@ -870,6 +934,8 @@ function SquadTable({
 					rows={benchRows}
 					isBench={true}
 					bank={bank}
+					nextGw={nextGw}
+					stripStartGw={stripStartGw}
 					stripEndGw={stripEndGw}
 					onPlayerClick={onPlayerClick}
 					onFindReplacement={onFindReplacement}
@@ -887,6 +953,7 @@ export function SquadInspection({
 	window,
 	asOfGw,
 	latestGw,
+	nextGw = null,
 	importedBank = null,
 	bankOverride = null,
 	onBankOverrideChange,
@@ -903,6 +970,7 @@ export function SquadInspection({
 	window: number;
 	asOfGw: number | null;
 	latestGw: number;
+	nextGw?: number | null;
 	importedBank?: number | null;
 	bankOverride?: number | null;
 	onBankOverrideChange?: (value: number | null) => void;
@@ -956,7 +1024,16 @@ export function SquadInspection({
 	const formByElement = indexByElement(formPlayers);
 	const currentByElement = indexByElement(currentPlayers);
 	const defconByElement = indexByElement(defconPlayers);
-	const stripEndGw = currentWindowEndGw(currentPlayers);
+	const stripStartGw = nextGw ?? undefined;
+	const stripEndGw = currentWindowEndGw(currentPlayers, nextGw);
+	const squadCurrentContexts = picks.map((pick) =>
+		currentByElement.get(pick.element),
+	);
+	const inferredNextGw =
+		findNextGwFromContexts(currentPlayers) ??
+		findNextGwFromContexts(squadCurrentContexts);
+	const effectiveNextGw =
+		inferredNextGw !== null ? (nextGw ?? inferredNextGw) : null;
 	const allRows: SquadInspectionRow[] = picks.map((pick) => {
 		const baseRow = {
 			pick,
@@ -966,7 +1043,7 @@ export function SquadInspection({
 		};
 		return {
 			...baseRow,
-			flags: squadFlags(baseRow),
+			flags: squadFlags(baseRow, effectiveNextGw),
 		};
 	});
 	const startingRows = allRows
@@ -975,11 +1052,13 @@ export function SquadInspection({
 	const benchRows = allRows
 		.filter((row) => !row.pick.is_starting)
 		.sort(compareBenchRows);
-	const summary = summarizeSquad(startingRows, benchRows);
-	const nextGw =
-		findNextGwFromContexts(currentPlayers) ?? findSquadNextGw(allRows);
-	const captainCandidates = rankCaptainCandidates(startingRows, 3, { nextGw });
-	const startSitCues = findStartSitCues(startingRows, benchRows, { nextGw });
+	const summary = summarizeSquad(startingRows, benchRows, nextGw);
+	const captainCandidates = rankCaptainCandidates(startingRows, 3, {
+		nextGw: effectiveNextGw,
+	});
+	const startSitCues = findStartSitCues(startingRows, benchRows, {
+		nextGw: effectiveNextGw,
+	});
 
 	function handleBankInputChange(value: string) {
 		setBankInput(value);
@@ -1110,6 +1189,8 @@ export function SquadInspection({
 						startingRows={startingRows}
 						benchRows={benchRows}
 						bank={bank}
+						nextGw={nextGw}
+						stripStartGw={stripStartGw}
 						stripEndGw={stripEndGw}
 						onPlayerClick={onPlayerClick}
 						onFindReplacement={onFindReplacement}

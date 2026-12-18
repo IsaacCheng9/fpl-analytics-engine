@@ -11,6 +11,7 @@ class ApiMeta(BaseModel):
     latest_gw: int
     data_status: str
     next_deadline: str | None
+    next_gw: int | None = None
 
 
 class UpcomingFixture(BaseModel):
@@ -100,6 +101,7 @@ class CurrentPlayerContext(FixtureContext):
     position: str | None
     team_name: str | None
     price: float | None
+    scheduled_fixture_gws: list[int] | None = None
 
 
 class PlayerContext(FixtureContext):

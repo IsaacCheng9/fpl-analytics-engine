@@ -3680,3 +3680,170 @@ test("keeps an outgoing squad player without form history selected in Compare-fr
 	expect(params.get("compare_a")).toBe("99");
 	expect(params.get("compare_b")).toBe("1");
 });
+
+test("passes meta.next_gw to SquadInspection so mid-GW snapshots avoid false BGW cues", async () => {
+	const midGwMeta = {
+		name: "fpl-analytics-engine",
+		season: "2026-27",
+		latest_gw: 4,
+		data_status: "ready",
+		next_deadline: "2026-09-26T10:00:00Z",
+		next_gw: 6,
+	};
+	const midGwTeam = {
+		entry_id: 123,
+		as_of_gw: 4,
+		bank: 0.5,
+		owned_elements: [1, 2, 3],
+		picks: [
+			{
+				element: 2,
+				web_name: "Saka",
+				position: "MID",
+				team_name: "Arsenal",
+				squad_position: 1,
+				multiplier: 2,
+				is_captain: true,
+				is_vice_captain: false,
+				is_starting: true,
+			},
+			{
+				element: 3,
+				web_name: "Haaland",
+				position: "FWD",
+				team_name: "Man City",
+				squad_position: 2,
+				multiplier: 1,
+				is_captain: false,
+				is_vice_captain: true,
+				is_starting: true,
+			},
+			{
+				element: 1,
+				web_name: "Mbeumo",
+				position: "MID",
+				team_name: "Man Utd",
+				squad_position: 12,
+				multiplier: 0,
+				is_captain: false,
+				is_vice_captain: false,
+				is_starting: false,
+			},
+		],
+	};
+	const gw6To10 = (opponent: string, shortName: string, fdr: number) =>
+		[6, 7, 8, 9, 10].map((gw) => ({
+			gw,
+			opponent_name: opponent,
+			opponent_short_name: shortName,
+			was_home: gw % 2 === 0,
+			fdr,
+		}));
+	const midGwContexts: CurrentPlayerContext[] = [
+		// Mbeumo (bench) still has unplayed GW5; even if GW5 appeared in context,
+		// meta.next_gw = 6 keeps Saka (already played GW5) eligible and un-benched.
+		{
+			...currentPlayerContexts[0],
+			element: 1,
+			web_name: "Mbeumo",
+			next_fixture_gw: 5,
+			next_opponent_name: "Liverpool",
+			next_was_home: false,
+			next_fdr: 5,
+			next_fixtures: [
+				{
+					gw: 5,
+					opponent_name: "Liverpool",
+					opponent_short_name: "LIV",
+					was_home: false,
+					fdr: 5,
+				},
+				...gw6To10("Everton", "EVE", 2),
+			],
+		},
+		{
+			...currentPlayerContexts[1],
+			element: 2,
+			web_name: "Saka",
+			next_fixture_gw: 6,
+			next_opponent_name: "Bournemouth",
+			next_was_home: true,
+			next_fdr: 2,
+			next_fixtures: gw6To10("Bournemouth", "BOU", 2),
+		},
+		{
+			...currentPlayerContexts[2],
+			element: 3,
+			web_name: "Haaland",
+			next_fixture_gw: 5,
+			next_opponent_name: "Chelsea",
+			next_was_home: false,
+			next_fdr: 4,
+			next_fixtures: gw6To10("Brighton", "BHA", 3),
+		},
+	];
+	const midGwFormRows = broadFormRows.map((row) =>
+		row.element === 1
+			? { ...row, projected_xgi: 0.4, as_of_gw: 4 }
+			: { ...row, as_of_gw: 4 },
+	);
+
+	vi.mocked(fetch).mockImplementation((input) => {
+		const url = String(input);
+		if (url === "/api/") {
+			return Promise.resolve(
+				new Response(JSON.stringify(midGwMeta), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+		}
+		if (url.includes("/fpl-team/123")) {
+			return Promise.resolve(
+				new Response(JSON.stringify(midGwTeam), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+		}
+		if (url.includes("/players/current-context")) {
+			return Promise.resolve(
+				new Response(JSON.stringify(midGwContexts), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+		}
+		if (url.includes("/players/form")) {
+			return Promise.resolve(
+				new Response(JSON.stringify(midGwFormRows), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+		}
+		return mockApiFetch(input);
+	});
+
+	window.history.replaceState(null, "", "/?fpl_team=123&squad_view=1");
+	render(withProviders(<App />));
+
+	await screen.findByText("Next-GW Squad Inspection");
+	const captaincyPanel = await screen.findByRole("region", {
+		name: "Captaincy Shortlist",
+	});
+	await waitFor(() => {
+		expect(captaincyPanel).toHaveTextContent("1. Haaland");
+		expect(captaincyPanel).toHaveTextContent("BHA (H) (FDR 3)");
+		expect(captaincyPanel).toHaveTextContent("2. Saka");
+		expect(captaincyPanel).toHaveTextContent("BOU (H) (FDR 2)");
+	});
+
+	const startSitPanel = screen.getByRole("region", {
+		name: "Start / Sit Watch",
+	});
+	expect(startSitPanel).toHaveTextContent(
+		"Starting XI aligns with current projections and availability.",
+	);
+	expect(startSitPanel).not.toHaveTextContent("BGW");
+});

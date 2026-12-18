@@ -102,6 +102,7 @@ def test_root_reports_preseason_status(client: TestClient) -> None:
     api.app.dependency_overrides[api.get_history] = pl.DataFrame
     api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
         {
+            "id": [1],
             "deadline_time": ["2026-08-21T17:30:00Z"],
             "is_next": [True],
         }
@@ -116,7 +117,40 @@ def test_root_reports_preseason_status(client: TestClient) -> None:
         "latest_gw": 0,
         "data_status": "preseason",
         "next_deadline": "2026-08-21T17:30:00Z",
+        "next_gw": 1,
     }
+
+
+def test_root_reports_next_gw_mid_gameweek_and_missing_events(
+    client: TestClient,
+) -> None:
+    api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
+        {
+            "id": [4, 5, 6],
+            "deadline_time": [
+                "2026-09-12T10:00:00Z",
+                "2026-09-19T10:00:00Z",
+                "2026-09-26T10:00:00Z",
+            ],
+            "is_current": [False, True, False],
+            "is_next": [False, False, True],
+            "finished": [True, False, False],
+        }
+    )
+    mid_gw = client.get("/").json()
+    assert mid_gw["next_gw"] == 6
+    assert mid_gw["next_deadline"] == "2026-09-26T10:00:00Z"
+
+    # Missing id column or post-GW38 events degrade to next_gw = None.
+    api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
+        {"deadline_time": ["2026-09-26T10:00:00Z"], "is_next": [True]}
+    )
+    assert client.get("/").json()["next_gw"] is None
+
+    api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
+        {"id": [38], "deadline_time": ["2027-05-23T14:00:00Z"], "is_next": [False]}
+    )
+    assert client.get("/").json()["next_gw"] is None
 
 
 def test_analytics_return_conflict_before_gw1(client: TestClient) -> None:
@@ -307,6 +341,7 @@ def test_current_context_uses_snapshot_club_and_includes_new_signings(
         "penalties_order": None,
         "corners_order": None,
         "direct_freekicks_order": None,
+        "scheduled_fixture_gws": [5],
     }
     assert rows[1]["next_opponent_name"] == "Opponent"
 
@@ -433,6 +468,271 @@ def test_current_context_preserves_players_with_unknown_metadata(
         for key, value in row.items()
         if key not in {"element", "next_fixtures"}
     )
+
+
+def test_current_context_anchors_window_to_actionable_gw_during_live_round(
+    client: TestClient,
+) -> None:
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame(
+        {
+            "id": [1, 2],
+            "web_name": ["Saka", "Haaland"],
+            "element_type": [3, 4],
+            "team": [10, 30],
+            "now_cost": [100, 150],
+            "selected_by_percent": ["35.0", "65.0"],
+        }
+    )
+    api.app.dependency_overrides[api.get_teams] = lambda: pl.DataFrame(
+        {
+            "id": [10, 20, 30, 40],
+            "name": ["Arsenal", "Chelsea", "Man City", "Everton"],
+            "short_name": ["ARS", "CHE", "MCI", "EVE"],
+        }
+    )
+    api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
+        {
+            "id": [5, 6],
+            "deadline_time": [
+                "2026-09-19T10:00:00Z",
+                "2026-09-26T10:00:00Z",
+            ],
+            "is_current": [True, False],
+            "is_next": [False, True],
+            "finished": [False, False],
+        }
+    )
+    fixture_rows = [
+        # GW5 started for Arsenal/Chelsea; unstarted for Man City/Everton.
+        {
+            "id": 1,
+            "event": 5,
+            "kickoff_time": "2026-09-19T12:30:00Z",
+            "finished": False,
+            "started": True,
+            "team_h": 10,
+            "team_a": 20,
+            "team_h_difficulty": 4,
+            "team_a_difficulty": 4,
+        },
+        {
+            "id": 2,
+            "event": 5,
+            "kickoff_time": "2026-09-20T16:30:00Z",
+            "finished": False,
+            "started": False,
+            "team_h": 30,
+            "team_a": 40,
+            "team_h_difficulty": 5,
+            "team_a_difficulty": 5,
+        },
+        *[
+            {
+                "id": 10 + gw,
+                "event": gw,
+                "kickoff_time": f"2026-10-{gw:02d}T14:00:00Z",
+                "finished": False,
+                "started": None,
+                "team_h": 10,
+                "team_a": 30,
+                "team_h_difficulty": 2,
+                "team_a_difficulty": 2,
+            }
+            for gw in range(6, 11)
+        ],
+    ]
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: pl.DataFrame(
+        fixture_rows
+    )
+
+    response = client.get("/players/current-context")
+
+    assert response.status_code == 200
+    by_name = {row["web_name"]: row for row in response.json()}
+
+    # Both players share the 5-GW actionable window GW6..GW10 and avg_fdr 2.0.
+    assert by_name["Saka"]["upcoming_fixtures"] == 5
+    assert by_name["Saka"]["avg_fdr"] == pytest.approx(2.0)
+    assert [f["gw"] for f in by_name["Saka"]["next_fixtures"]] == [6, 7, 8, 9, 10]
+    assert by_name["Haaland"]["upcoming_fixtures"] == 5
+    assert by_name["Haaland"]["avg_fdr"] == pytest.approx(2.0)
+    assert [f["gw"] for f in by_name["Haaland"]["next_fixtures"]] == [6, 7, 8, 9, 10]
+
+    # Earliest unstarted kickoff stays distinct: Saka at GW6, Haaland at GW5.
+    assert by_name["Saka"]["next_fixture_gw"] == 6
+    assert by_name["Saka"]["next_fdr"] == 2
+    assert by_name["Saka"]["scheduled_fixture_gws"] == [6, 7, 8, 9, 10]
+    assert by_name["Haaland"]["next_fixture_gw"] == 5
+    assert by_name["Haaland"]["next_opponent_name"] == "Everton"
+    assert by_name["Haaland"]["next_fdr"] == 5
+    assert by_name["Haaland"]["scheduled_fixture_gws"] == [6, 7, 8, 9, 10]
+
+
+def test_current_context_marks_scheduled_fixture_gws_even_with_null_fdr(
+    client: TestClient,
+) -> None:
+    api.app.dependency_overrides[api.get_teams] = lambda: pl.DataFrame(
+        {
+            "id": [10, 20, 30],
+            "name": ["Arsenal", "Chelsea", "Man City"],
+            "short_name": ["ARS", "CHE", "MCI"],
+        }
+    )
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame(
+        {
+            "id": [1, 2],
+            "web_name": ["Haaland", "Saka"],
+            "element_type": [4, 3],
+            "team": [30, 10],
+            "now_cost": [150, 100],
+            "selected_by_percent": [60.0, 40.0],
+        }
+    )
+    api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
+        {
+            "id": [5, 6],
+            "deadline_time": ["2026-09-19T10:00:00Z", "2026-09-26T10:00:00Z"],
+            "is_next": [False, True],
+        }
+    )
+    # Man City has an unplayed GW5 match, consecutive GW6 and GW7 matches
+    # with null FDR (dropped from next_fixtures), and a complete GW8 match.
+    # Arsenal blanks in GW6 and GW7 and plays GW8.
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: pl.DataFrame(
+        [
+            {
+                "id": 1,
+                "event": 5,
+                "kickoff_time": "2026-09-20T16:30:00Z",
+                "finished": False,
+                "started": False,
+                "team_h": 30,
+                "team_a": 20,
+                "team_h_difficulty": 4,
+                "team_a_difficulty": 4,
+            },
+            {
+                "id": 2,
+                "event": 6,
+                "kickoff_time": "2026-09-27T14:00:00Z",
+                "finished": False,
+                "started": None,
+                "team_h": 30,
+                "team_a": 20,
+                "team_h_difficulty": None,
+                "team_a_difficulty": None,
+            },
+            {
+                "id": 3,
+                "event": 7,
+                "kickoff_time": "2026-10-04T14:00:00Z",
+                "finished": False,
+                "started": None,
+                "team_h": 30,
+                "team_a": 20,
+                "team_h_difficulty": None,
+                "team_a_difficulty": None,
+            },
+            {
+                "id": 4,
+                "event": 8,
+                "kickoff_time": "2026-10-11T14:00:00Z",
+                "finished": False,
+                "started": None,
+                "team_h": 30,
+                "team_a": 10,
+                "team_h_difficulty": 3,
+                "team_a_difficulty": 4,
+            },
+        ]
+    )
+
+    response = client.get("/players/current-context")
+    assert response.status_code == 200
+    by_name = {row["web_name"]: row for row in response.json()}
+
+    assert by_name["Haaland"]["next_fixture_gw"] == 5
+    assert [f["gw"] for f in by_name["Haaland"]["next_fixtures"]] == [8]
+    assert by_name["Haaland"]["scheduled_fixture_gws"] == [6, 7, 8]
+    assert by_name["Saka"]["next_fixture_gw"] == 8
+    assert [f["gw"] for f in by_name["Saka"]["next_fixtures"]] == [8]
+    assert by_name["Saka"]["scheduled_fixture_gws"] == [8]
+
+
+def test_current_context_does_not_leak_disk_events_when_fixtures_overridden(
+    current_context_client: TestClient,
+) -> None:
+    # Remove the get_events override so FastAPI reads disk events.parquet
+    # (whose is_next GW differs from synthetic GW5).
+    api.app.dependency_overrides.pop(api.get_events, None)
+
+    response = current_context_client.get("/players/current-context")
+
+    assert response.status_code == 200
+    row = response.json()[0]
+    assert row["upcoming_fixtures"] == 1
+    assert row["next_fixture_gw"] == 5
+    assert [f["gw"] for f in row["next_fixtures"]] == [5]
+
+
+def test_root_handles_null_is_next_and_selects_consistent_earliest_deadline(
+    client: TestClient,
+) -> None:
+    api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
+        {
+            "id": [6],
+            "deadline_time": ["2026-09-26T10:00:00Z"],
+            "is_next": [None],
+        }
+    )
+    null_resp = client.get("/")
+    assert null_resp.status_code == 200
+    assert null_resp.json()["next_gw"] is None
+    assert null_resp.json()["next_deadline"] is None
+
+    # Multiple flagged rows in descending order select the same earliest GW
+    # for both next_gw and next_deadline.
+    api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
+        {
+            "id": [7, 6],
+            "deadline_time": [
+                "2026-10-03T10:00:00Z",
+                "2026-09-26T10:00:00Z",
+            ],
+            "is_next": [True, True],
+        }
+    )
+    multi_resp = client.get("/")
+    assert multi_resp.status_code == 200
+    assert multi_resp.json()["next_gw"] == 6
+    assert multi_resp.json()["next_deadline"] == "2026-09-26T10:00:00Z"
+
+    # When earliest flagged GW has a null deadline, keep next_deadline null
+    # rather than pulling GW7's deadline alongside next_gw = 6.
+    api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
+        {
+            "id": [6, 7],
+            "deadline_time": [None, "2026-10-03T10:00:00Z"],
+            "is_next": [True, True],
+        }
+    )
+    null_deadline_resp = client.get("/")
+    assert null_deadline_resp.status_code == 200
+    assert null_deadline_resp.json()["next_gw"] == 6
+    assert null_deadline_resp.json()["next_deadline"] is None
+
+    # String-valued is_next degrades to null metadata rather than HTTP 500.
+    api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
+        {
+            "id": [6],
+            "deadline_time": ["2026-09-26T10:00:00Z"],
+            "is_next": ["true"],
+        }
+    )
+    str_flag_resp = client.get("/")
+    assert str_flag_resp.status_code == 200
+    assert str_flag_resp.json()["next_gw"] is None
+    assert str_flag_resp.json()["next_deadline"] is None
 
 
 def test_form_endpoint_ranks_every_player_by_projection(client: TestClient) -> None:

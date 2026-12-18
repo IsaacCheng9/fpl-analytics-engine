@@ -46,21 +46,29 @@ export function FixtureStrip({
 	startGw,
 	horizon = DEFAULT_FIXTURE_HORIZON,
 	maxGw = MAX_GAMEWEEK,
+	scheduledGws = null,
+	scheduledFallbackGw = null,
+	scheduledFallbackLabel = null,
 }: {
 	fixtures: readonly UpcomingFixture[];
 	startGw?: number | null;
 	horizon?: number;
 	maxGw?: number;
+	scheduledGws?: readonly number[] | null;
+	scheduledFallbackGw?: number | null;
+	scheduledFallbackLabel?: string | null;
 }) {
-	if (fixtures.length === 0) {
+	const scheduledSet = new Set<number>(scheduledGws ?? []);
+	if (scheduledFallbackGw != null) {
+		scheduledSet.add(scheduledFallbackGw);
+	}
+	if (fixtures.length === 0 && scheduledSet.size === 0) {
 		return <span className="text-zinc-400 dark:text-zinc-500">-</span>;
 	}
 
-	const firstGw =
-		startGw != null
-			? startGw
-			: Math.min(...fixtures.map((fixture) => fixture.gw));
-	const maxFixtureGw = Math.max(...fixtures.map((fixture) => fixture.gw));
+	const knownGws = [...fixtures.map((fixture) => fixture.gw), ...scheduledSet];
+	const firstGw = startGw != null ? startGw : Math.min(...knownGws);
+	const maxFixtureGw = Math.max(...knownGws);
 	const upperBound = Math.max(maxGw, maxFixtureGw);
 	const endGw = Math.min(firstGw + horizon - 1, upperBound);
 	if (endGw < firstGw) {
@@ -81,7 +89,7 @@ export function FixtureStrip({
 		{ length: endGw - firstGw + 1 },
 		(_, index) => firstGw + index,
 	);
-	if (!slots.some((gw) => byGw.has(gw))) {
+	if (!slots.some((gw) => byGw.has(gw) || scheduledSet.has(gw))) {
 		return <span className="text-zinc-400 dark:text-zinc-500">-</span>;
 	}
 
@@ -96,6 +104,22 @@ export function FixtureStrip({
 			{slots.map((gw) => {
 				const slotFixtures = byGw.get(gw) ?? [];
 				if (slotFixtures.length === 0) {
+					if (scheduledSet.has(gw)) {
+						const fallbackTitle =
+							gw === scheduledFallbackGw && scheduledFallbackLabel
+								? `GW${gw}: ${scheduledFallbackLabel} (FDR unavailable)`
+								: `GW${gw}: Scheduled fixture (details unavailable)`;
+						return (
+							<li key={gw} aria-label={fallbackTitle}>
+								<span
+									title={fallbackTitle}
+									className="inline-flex min-w-[3.75rem] items-center justify-center whitespace-nowrap rounded border border-zinc-300 bg-zinc-100 px-1.5 py-0.5 font-medium text-[11px] leading-tight text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+								>
+									TBD
+								</span>
+							</li>
+						);
+					}
 					const blankTitle = `GW${gw}: Blank gameweek`;
 					return (
 						<li key={gw} aria-label={blankTitle}>

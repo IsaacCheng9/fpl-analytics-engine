@@ -8,6 +8,7 @@ export interface Meta {
 	latest_gw: number;
 	data_status: "preseason" | "ready";
 	next_deadline: string | null;
+	next_gw?: number | null;
 }
 
 export interface UpcomingFixture {
@@ -45,6 +46,7 @@ export interface CurrentPlayerContext extends FixtureContext {
 	position: string | null;
 	team_name: string | null;
 	price: number | null;
+	scheduled_fixture_gws?: number[] | null;
 }
 
 // Adds point-in-time value efficiency and playing time, for the form tables.

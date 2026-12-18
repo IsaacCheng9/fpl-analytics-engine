@@ -1756,4 +1756,584 @@ describe("SquadInspection", () => {
 		fireEvent.change(bankInput, { target: { value: "1.5" } });
 		expect(onBankOverrideChange).toHaveBeenLastCalledWith(null);
 	});
+
+	test("anchors mid-GW5 squad recommendations, strips, and FDR to actionable nextGw 6", () => {
+		const gw6To10 = (opponent: string, shortName: string, fdr: number) =>
+			[6, 7, 8, 9, 10].map((gw) => ({
+				gw,
+				opponent_name: opponent,
+				opponent_short_name: shortName,
+				was_home: gw % 2 === 0,
+				fdr,
+			}));
+
+		const squadPicks: FplTeamPick[] = [
+			makePick({
+				element: 1,
+				web_name: "Raya",
+				position: "GK",
+				team_name: "Arsenal",
+				squad_position: 1,
+				is_starting: true,
+			}),
+			makePick({
+				element: 2,
+				web_name: "Gabriel",
+				position: "DEF",
+				team_name: "Arsenal",
+				squad_position: 2,
+				is_starting: true,
+			}),
+			makePick({
+				element: 3,
+				web_name: "Gvardiol",
+				position: "DEF",
+				team_name: "Man City",
+				squad_position: 3,
+				is_starting: true,
+			}),
+			makePick({
+				element: 4,
+				web_name: "Colwill",
+				position: "DEF",
+				team_name: "Chelsea",
+				squad_position: 4,
+				is_starting: true,
+			}),
+			makePick({
+				element: 5,
+				web_name: "Saka",
+				position: "MID",
+				team_name: "Arsenal",
+				squad_position: 5,
+				is_captain: true,
+				multiplier: 2,
+				is_starting: true,
+			}),
+			makePick({
+				element: 6,
+				web_name: "Palmer",
+				position: "MID",
+				team_name: "Chelsea",
+				squad_position: 6,
+				is_starting: true,
+			}),
+			makePick({
+				element: 7,
+				web_name: "Haaland",
+				position: "FWD",
+				team_name: "Man City",
+				squad_position: 7,
+				is_starting: true,
+			}),
+			makePick({
+				element: 12,
+				web_name: "Rogers",
+				position: "MID",
+				team_name: "Aston Villa",
+				squad_position: 12,
+				multiplier: 0,
+				is_starting: false,
+			}),
+		];
+
+		// Saka and Palmer played GW5 (next_fixture_gw = 6); Haaland, Gvardiol,
+		// and Rogers still have unplayed GW5 (FDR 5) while their actionable
+		// planning window covers GW6..GW10.
+		const currentPlayers: CurrentPlayerContext[] = [
+			makeCurrent({
+				element: 1,
+				web_name: "Raya",
+				position: "GK",
+				team_name: "Arsenal",
+				avg_fdr: 2.0,
+				next_fixture_gw: 6,
+				next_opponent_name: "Bournemouth",
+				next_fdr: 2,
+				next_fixtures: gw6To10("Bournemouth", "BOU", 2),
+			}),
+			makeCurrent({
+				element: 2,
+				web_name: "Gabriel",
+				position: "DEF",
+				team_name: "Arsenal",
+				avg_fdr: 2.0,
+				next_fixture_gw: 6,
+				next_opponent_name: "Bournemouth",
+				next_fdr: 2,
+				next_fixtures: gw6To10("Bournemouth", "BOU", 2),
+			}),
+			makeCurrent({
+				element: 3,
+				web_name: "Gvardiol",
+				position: "DEF",
+				team_name: "Man City",
+				avg_fdr: 2.0,
+				next_fixture_gw: 5,
+				next_opponent_name: "Liverpool",
+				next_was_home: false,
+				next_fdr: 5,
+				next_fixtures: gw6To10("Everton", "EVE", 2),
+			}),
+			makeCurrent({
+				element: 4,
+				web_name: "Colwill",
+				position: "DEF",
+				team_name: "Chelsea",
+				avg_fdr: 2.0,
+				next_fixture_gw: 6,
+				next_opponent_name: "Fulham",
+				next_fdr: 2,
+				next_fixtures: gw6To10("Fulham", "FUL", 2),
+			}),
+			makeCurrent({
+				element: 5,
+				web_name: "Saka",
+				position: "MID",
+				team_name: "Arsenal",
+				avg_fdr: 2.0,
+				next_fixture_gw: 6,
+				next_opponent_name: "Bournemouth",
+				next_fdr: 2,
+				next_fixtures: gw6To10("Bournemouth", "BOU", 2),
+			}),
+			makeCurrent({
+				element: 6,
+				web_name: "Palmer",
+				position: "MID",
+				team_name: "Chelsea",
+				avg_fdr: 2.0,
+				next_fixture_gw: 6,
+				next_opponent_name: "Fulham",
+				next_fdr: 2,
+				next_fixtures: gw6To10("Fulham", "FUL", 2),
+			}),
+			makeCurrent({
+				element: 7,
+				web_name: "Haaland",
+				position: "FWD",
+				team_name: "Man City",
+				avg_fdr: 2.0,
+				next_fixture_gw: 5,
+				next_opponent_name: "Liverpool",
+				next_was_home: false,
+				next_fdr: 5,
+				next_fixtures: gw6To10("Everton", "EVE", 2),
+			}),
+			makeCurrent({
+				element: 12,
+				web_name: "Rogers",
+				position: "MID",
+				team_name: "Aston Villa",
+				avg_fdr: 2.0,
+				next_fixture_gw: 5,
+				next_opponent_name: "Arsenal",
+				next_was_home: false,
+				next_fdr: 4,
+				next_fixtures: gw6To10("Wolves", "WOL", 2),
+			}),
+		];
+
+		const formPlayers: FormPlayer[] = [
+			makeForm({
+				element: 1,
+				web_name: "Raya",
+				position: "GK",
+				projected_xgi: null,
+			}),
+			makeForm({
+				element: 2,
+				web_name: "Gabriel",
+				position: "DEF",
+				projected_xgi: 0.35,
+			}),
+			makeForm({
+				element: 3,
+				web_name: "Gvardiol",
+				position: "DEF",
+				projected_xgi: 0.35,
+			}),
+			makeForm({
+				element: 4,
+				web_name: "Colwill",
+				position: "DEF",
+				projected_xgi: 0.35,
+			}),
+			makeForm({
+				element: 5,
+				web_name: "Saka",
+				position: "MID",
+				projected_xgi: 0.78,
+			}),
+			makeForm({
+				element: 6,
+				web_name: "Palmer",
+				position: "MID",
+				projected_xgi: 0.72,
+			}),
+			makeForm({
+				element: 7,
+				web_name: "Haaland",
+				position: "FWD",
+				projected_xgi: 0.91,
+			}),
+			makeForm({
+				element: 12,
+				web_name: "Rogers",
+				position: "MID",
+				projected_xgi: 0.3,
+			}),
+		];
+
+		render(
+			<SquadInspection
+				picks={squadPicks}
+				formPlayers={formPlayers}
+				currentPlayers={currentPlayers}
+				defconPlayers={[]}
+				window={5}
+				asOfGw={4}
+				latestGw={4}
+				nextGw={6}
+				loading={false}
+				error={false}
+				onPlayerClick={() => {}}
+				onFindReplacement={() => {}}
+			/>,
+		);
+
+		// Captaincy Shortlist keeps Saka and Palmer eligible alongside Haaland
+		// and summarises GW6 (EVE (H) FDR 2) rather than locked GW5.
+		const captaincyPanel = screen.getByRole("region", {
+			name: "Captaincy Shortlist",
+		});
+		const captainItems = within(captaincyPanel).getAllByRole("listitem");
+		expect(captainItems).toHaveLength(3);
+		expect(captainItems[0]).toHaveTextContent("1. Haaland");
+		expect(captainItems[0]).toHaveTextContent("EVE (H) (FDR 2)");
+		expect(captainItems[1]).toHaveTextContent("2. Saka");
+		expect(captainItems[2]).toHaveTextContent("3. Palmer");
+
+		// Zero false BGW benching recommendations.
+		const startSitPanel = screen.getByRole("region", {
+			name: "Start / Sit Watch",
+		});
+		expect(
+			within(startSitPanel).getByText(
+				"Starting XI aligns with current projections and availability.",
+			),
+		).toBeInTheDocument();
+
+		// Haaland's row shows GW6..GW10 strip, GW6 FDR 2, and Good Hold.
+		const haalandRow = within(
+			screen
+				.getByRole("button", { name: "Haaland" })
+				.closest("tr") as HTMLElement,
+		);
+		expect(haalandRow.getAllByRole("listitem")).toHaveLength(5);
+		expect(haalandRow.getAllByRole("cell")[5]).toHaveTextContent("2");
+		expect(haalandRow.getByText("Good Hold")).toBeInTheDocument();
+		expect(haalandRow.queryByText("Fixture Risk")).not.toBeInTheDocument();
+
+		// Saka's row also shows full GW6..GW10 strip with no BGW pills.
+		const sakaRow = within(
+			screen.getByRole("button", { name: "Saka" }).closest("tr") as HTMLElement,
+		);
+		expect(sakaRow.getAllByRole("listitem")).toHaveLength(5);
+		expect(sakaRow.queryByText("BGW")).not.toBeInTheDocument();
+
+		// Avg Next FDR (XI) reflects GW6 FDR (2.0), not locked GW5 FDR 5.
+		expect(screen.getByText("Avg Next FDR (XI)")).toBeInTheDocument();
+		expect(screen.getByText("2.0")).toBeInTheDocument();
+	});
+
+	test("distinguishes incomplete GW6 fixture metadata from genuine GW6 blanks", () => {
+		const gw7To10 = (opponent: string, shortName: string, fdr: number) =>
+			[7, 8, 9, 10].map((gw) => ({
+				gw,
+				opponent_name: opponent,
+				opponent_short_name: shortName,
+				was_home: gw % 2 === 0,
+				fdr,
+			}));
+		const gw6To10 = (opponent: string, shortName: string, fdr: number) =>
+			[6, 7, 8, 9, 10].map((gw) => ({
+				gw,
+				opponent_name: opponent,
+				opponent_short_name: shortName,
+				was_home: gw % 2 === 0,
+				fdr,
+			}));
+
+		const squadPicks: FplTeamPick[] = [
+			makePick({
+				element: 1,
+				web_name: "Raya",
+				position: "GK",
+				team_name: "Arsenal",
+				squad_position: 1,
+				is_starting: true,
+			}),
+			makePick({
+				element: 2,
+				web_name: "Lewis-Skelly",
+				position: "DEF",
+				team_name: "Arsenal",
+				squad_position: 2,
+				is_starting: true,
+			}),
+			makePick({
+				element: 3,
+				web_name: "Gvardiol",
+				position: "DEF",
+				team_name: "Man City",
+				squad_position: 3,
+				is_starting: true,
+			}),
+			makePick({
+				element: 4,
+				web_name: "Colwill",
+				position: "DEF",
+				team_name: "Chelsea",
+				squad_position: 4,
+				is_starting: true,
+			}),
+			makePick({
+				element: 5,
+				web_name: "Palmer",
+				position: "MID",
+				team_name: "Chelsea",
+				squad_position: 5,
+				is_captain: true,
+				multiplier: 2,
+				is_starting: true,
+			}),
+			makePick({
+				element: 6,
+				web_name: "Haaland",
+				position: "FWD",
+				team_name: "Man City",
+				squad_position: 6,
+				is_starting: true,
+			}),
+			makePick({
+				element: 12,
+				web_name: "Rogers",
+				position: "MID",
+				team_name: "Aston Villa",
+				squad_position: 12,
+				multiplier: 0,
+				is_starting: false,
+			}),
+		];
+
+		// Lewis-Skelly has an unplayed GW5 match and consecutive GW6 and GW7
+		// matches with null FDR (scheduled_fixture_gws = [6..10],
+		// next_fixtures = [8..10]). Raya has all five matches missing FDR.
+		// Palmer genuinely blanks in GW6 despite strong form.
+		const gw8To10 = (opponent: string, shortName: string, fdr: number) =>
+			[8, 9, 10].map((gw) => ({
+				gw,
+				opponent_name: opponent,
+				opponent_short_name: shortName,
+				was_home: gw % 2 === 0,
+				fdr,
+			}));
+		const currentPlayers: CurrentPlayerContext[] = [
+			makeCurrent({
+				element: 1,
+				web_name: "Raya",
+				position: "GK",
+				team_name: "Arsenal",
+				avg_fdr: null,
+				next_fixture_gw: 6,
+				next_opponent_name: "Leeds",
+				next_fdr: null,
+				scheduled_fixture_gws: [6, 7, 8, 9, 10],
+				next_fixtures: [],
+			}),
+			makeCurrent({
+				element: 2,
+				web_name: "Lewis-Skelly",
+				position: "DEF",
+				team_name: "Arsenal",
+				avg_fdr: 2.0,
+				next_fixture_gw: 5,
+				next_opponent_name: "LockedGW5Opp",
+				next_was_home: true,
+				next_fdr: 5,
+				scheduled_fixture_gws: [6, 7, 8, 9, 10],
+				next_fixtures: gw8To10("Fulham", "FUL", 2),
+			}),
+			makeCurrent({
+				element: 3,
+				web_name: "Gvardiol",
+				position: "DEF",
+				team_name: "Man City",
+				avg_fdr: 2.0,
+				next_fixture_gw: 6,
+				next_opponent_name: "Everton",
+				next_fdr: 2,
+				next_fixtures: gw6To10("Everton", "EVE", 2),
+			}),
+			makeCurrent({
+				element: 4,
+				web_name: "Colwill",
+				position: "DEF",
+				team_name: "Chelsea",
+				avg_fdr: 2.0,
+				next_fixture_gw: 6,
+				next_opponent_name: "Wolves",
+				next_fdr: 2,
+				next_fixtures: gw6To10("Wolves", "WOL", 2),
+			}),
+			makeCurrent({
+				element: 5,
+				web_name: "Palmer",
+				position: "MID",
+				team_name: "Chelsea",
+				avg_fdr: 2.0,
+				next_fixture_gw: 7,
+				next_opponent_name: "Fulham",
+				next_fdr: 2,
+				next_fixtures: gw7To10("Fulham", "FUL", 2),
+			}),
+			makeCurrent({
+				element: 6,
+				web_name: "Haaland",
+				position: "FWD",
+				team_name: "Man City",
+				avg_fdr: 2.0,
+				next_fixture_gw: 6,
+				next_opponent_name: "Everton",
+				next_fdr: 2,
+				next_fixtures: gw6To10("Everton", "EVE", 2),
+			}),
+			makeCurrent({
+				element: 12,
+				web_name: "Rogers",
+				position: "MID",
+				team_name: "Aston Villa",
+				avg_fdr: 2.0,
+				next_fixture_gw: 6,
+				next_opponent_name: "Wolves",
+				next_fdr: 2,
+				next_fixtures: gw6To10("Wolves", "WOL", 2),
+			}),
+		];
+
+		const formPlayers: FormPlayer[] = [
+			makeForm({
+				element: 1,
+				web_name: "Raya",
+				position: "GK",
+				projected_xgi: null,
+			}),
+			makeForm({
+				element: 2,
+				web_name: "Lewis-Skelly",
+				position: "DEF",
+				projected_xgi: 0.75,
+			}),
+			makeForm({
+				element: 3,
+				web_name: "Gvardiol",
+				position: "DEF",
+				projected_xgi: 0.35,
+			}),
+			makeForm({
+				element: 4,
+				web_name: "Colwill",
+				position: "DEF",
+				projected_xgi: 0.35,
+			}),
+			makeForm({
+				element: 5,
+				web_name: "Palmer",
+				position: "MID",
+				projected_xgi: 0.88,
+			}),
+			makeForm({
+				element: 6,
+				web_name: "Haaland",
+				position: "FWD",
+				projected_xgi: 0.91,
+			}),
+			makeForm({
+				element: 12,
+				web_name: "Rogers",
+				position: "MID",
+				projected_xgi: 0.4,
+			}),
+		];
+
+		render(
+			<SquadInspection
+				picks={squadPicks}
+				formPlayers={formPlayers}
+				currentPlayers={currentPlayers}
+				defconPlayers={[]}
+				window={5}
+				asOfGw={4}
+				latestGw={4}
+				nextGw={6}
+				loading={false}
+				error={false}
+				onPlayerClick={() => {}}
+				onFindReplacement={() => {}}
+			/>,
+		);
+
+		// Lewis-Skelly stays captaincy-eligible with a neutral TBD pill.
+		const captaincyPanel = screen.getByRole("region", {
+			name: "Captaincy Shortlist",
+		});
+		expect(
+			within(captaincyPanel).getByText(/Lewis-Skelly/),
+		).toBeInTheDocument();
+		expect(
+			within(captaincyPanel).queryByText(/Palmer/),
+		).not.toBeInTheDocument();
+
+		const lewisRow = within(
+			screen
+				.getByRole("button", { name: "Lewis-Skelly" })
+				.closest("tr") as HTMLElement,
+		);
+		// Consecutive GW6 and GW7 missing FDR render two TBD pills, zero BGW.
+		expect(lewisRow.getAllByText("TBD")).toHaveLength(2);
+		expect(lewisRow.queryByText("BGW")).not.toBeInTheDocument();
+
+		// All five GW6..10 missing FDR render five TBD pills, zero BGW.
+		const rayaRow = within(
+			screen.getByRole("button", { name: "Raya" }).closest("tr") as HTMLElement,
+		);
+		expect(rayaRow.getAllByText("TBD")).toHaveLength(5);
+		expect(rayaRow.queryByText("BGW")).not.toBeInTheDocument();
+
+		// Palmer blanks in GW6: leading BGW pill, "-" FDR, BGW cover cue,
+		// and no Good Hold badge.
+		const palmerRow = within(
+			screen
+				.getByRole("button", { name: "Palmer" })
+				.closest("tr") as HTMLElement,
+		);
+		expect(palmerRow.getByText("BGW")).toBeInTheDocument();
+		expect(palmerRow.getAllByRole("cell")[5]).toHaveTextContent("-");
+		expect(palmerRow.queryByText("Good Hold")).not.toBeInTheDocument();
+
+		const startSitPanel = screen.getByRole("region", {
+			name: "Start / Sit Watch",
+		});
+		expect(within(startSitPanel).getByRole("listitem")).toHaveTextContent(
+			/Cover for Palmer \(BGW\)/,
+		);
+		expect(
+			within(startSitPanel).queryByText(/Lewis-Skelly/),
+		).not.toBeInTheDocument();
+
+		// Avg Next FDR (XI) averages the three starters with valid GW6 FDR.
+		expect(screen.getByText("Avg Next FDR (XI)")).toBeInTheDocument();
+		expect(screen.getByText("2.0")).toBeInTheDocument();
+	});
 });

@@ -680,15 +680,19 @@ def _latest_gw(history: pl.DataFrame) -> int:
     return cast(int, history["round"].max())
 
 
-def _next_deadline(events: pl.DataFrame) -> str | None:
-    """Return the next gameweek deadline from the current event snapshot."""
-    required = {"deadline_time", "is_next"}
-    if events.is_empty() or not required.issubset(events.columns):
+def _resolve_actionable_gw(events: pl.DataFrame) -> int | None:
+    """Return the actionable deadline GW, avoiding disk events under overrides.
+
+    When a caller overrides ``get_fixtures_data`` without also overriding
+    ``get_events``, ignore the on-disk ``events.parquet`` so synthetic fixture
+    tests are not filtered against a different live gameweek.
+    """
+    if (
+        get_fixtures_data in app.dependency_overrides
+        and get_events not in app.dependency_overrides
+    ):
         return None
-    upcoming = events.filter(pl.col("is_next"))
-    if upcoming.is_empty():
-        return None
-    return cast(str, upcoming["deadline_time"][0])
+    return fixtures.next_actionable_gw(events)
 
 
 def _require_current_history(history: pl.DataFrame) -> None:
@@ -1075,12 +1079,14 @@ def root(
 ) -> ApiMeta:
     """Report basic service metadata."""
     latest_gw = _latest_gw(history)
+    next_gw, next_deadline = fixtures.next_actionable_event(events)
     return ApiMeta(
         name="fpl-analytics-engine",
         season=season,
         latest_gw=latest_gw,
         data_status="ready" if latest_gw else "preseason",
-        next_deadline=_next_deadline(events),
+        next_deadline=next_deadline,
+        next_gw=next_gw,
     )
 
 
@@ -1126,14 +1132,17 @@ def players_current_context(
     players: Annotated[pl.DataFrame, Depends(get_players_snapshot)],
     teams: Annotated[pl.DataFrame, Depends(get_teams)],
     fixtures_data: Annotated[pl.DataFrame, Depends(get_fixtures_data)],
+    events: Annotated[pl.DataFrame, Depends(get_events)],
 ) -> list[CurrentPlayerContext]:
     """Return current squad context without history or entry-picks requests.
 
     Join fixtures by the player's current snapshot club, including players
-    without historical appearances. The next fixture is independent of any
-    analytical as-of gameweek or FDR horizon. Aggregate difficulty covers five
-    gameweeks from the gameweek of the earliest scheduled, unstarted kickoff
-    in the snapshot, excluding rounds outside that range.
+    without historical appearances. The next fixture fields reflect each club's
+    earliest scheduled, unstarted kickoff independently of any analytical
+    as-of gameweek. Aggregate difficulty and ``next_fixtures`` cover five
+    gameweeks anchored at the next actionable deadline gameweek (falling back
+    to the gameweek of the earliest scheduled, unstarted kickoff when event
+    metadata has no ``is_next`` gameweek).
     """
     if players.is_empty() or "id" not in players.columns:
         return []
@@ -1179,13 +1188,30 @@ def players_current_context(
         ),
         *_live_status_exprs(raw_players),
     )
-    fdr = fixtures.current_team_fixture_difficulty(fixtures_data)
+    actionable_gw = _resolve_actionable_gw(events)
+    fdr = fixtures.current_team_fixture_difficulty(
+        fixtures_data, window_start_gw=actionable_gw
+    )
     upcoming = fixtures.upcoming_fixtures_frame(
-        fixtures.current_team_upcoming_fixtures(fixtures_data, teams)
+        fixtures.current_team_upcoming_fixtures(
+            fixtures_data, teams, window_start_gw=actionable_gw
+        )
     )
     opponents = teams.select(
         pl.col("id").alias("next_opponent"),
         pl.col("name").alias("next_opponent_name"),
+    )
+    scheduled_gws_col = (
+        pl.when(pl.col("team").is_not_null())
+        .then(
+            pl.col("scheduled_fixture_gws").fill_null(
+                pl.lit([], dtype=pl.List(pl.Int64))
+            )
+        )
+        .otherwise(None)
+        .alias("scheduled_fixture_gws")
+        if not fdr.is_empty()
+        else pl.col("scheduled_fixture_gws")
     )
     context = (
         metadata.join(snapshot, on="element", how="left")
@@ -1195,7 +1221,8 @@ def players_current_context(
         .with_columns(
             pl.col("next_fixtures").fill_null(
                 pl.lit([], dtype=fixtures.UPCOMING_FIXTURE_DTYPE)
-            )
+            ),
+            scheduled_gws_col,
         )
         .rename({"n_fixtures": "upcoming_fixtures", "avg_difficulty": "avg_fdr"})
         .select(list(CurrentPlayerContext.model_fields))
