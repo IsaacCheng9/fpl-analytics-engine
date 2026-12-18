@@ -560,7 +560,7 @@ def test_fixtures_as_of_falls_back_when_snapshot_absent(
 
 
 def test_next_actionable_gw_selects_is_next_and_handles_edge_cases() -> None:
-    # Mid-GW5: GW5 is live/unfinished while GW6 is the next actionable deadline.
+    # Mid-GW5: GW5 is live/unfinished; GW6 is the next actionable deadline.
     mid_gw = pl.DataFrame(
         {
             "id": [4, 5, 6],
@@ -614,7 +614,7 @@ def test_current_fixtures_anchor_window_to_actionable_gw_during_live_round() -> 
             "short_name": ["ARS", "CHE", "MCI", "EVE"],
         }
     )
-    # GW5 is live: Arsenal vs Chelsea already started, Man City vs Everton has not.
+    # GW5 is live: Arsenal/Chelsea already started; Man City/Everton has not.
     feed = pl.DataFrame(
         [
             _scheduled_fixture(

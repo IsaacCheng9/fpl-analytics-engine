@@ -502,7 +502,7 @@ def test_current_context_anchors_window_to_actionable_gw_during_live_round(
         }
     )
     fixture_rows = [
-        # GW5 started for Arsenal vs Chelsea; unstarted for Man City vs Everton.
+        # GW5 started for Arsenal/Chelsea; unstarted for Man City/Everton.
         {
             "id": 1,
             "event": 5,
@@ -549,7 +549,7 @@ def test_current_context_anchors_window_to_actionable_gw_during_live_round(
     assert response.status_code == 200
     by_name = {row["web_name"]: row for row in response.json()}
 
-    # Both players share the full 5-GW actionable window GW6..GW10 and avg_fdr 2.0.
+    # Both players share the 5-GW actionable window GW6..GW10 and avg_fdr 2.0.
     assert by_name["Saka"]["upcoming_fixtures"] == 5
     assert by_name["Saka"]["avg_fdr"] == pytest.approx(2.0)
     assert [f["gw"] for f in by_name["Saka"]["next_fixtures"]] == [6, 7, 8, 9, 10]
@@ -568,8 +568,8 @@ def test_current_context_anchors_window_to_actionable_gw_during_live_round(
 def test_current_context_does_not_leak_disk_events_when_fixtures_overridden(
     current_context_client: TestClient,
 ) -> None:
-    # Remove the get_events override so FastAPI calls the real get_events()
-    # reading disk events.parquet (whose is_next GW differs from synthetic GW5).
+    # Remove the get_events override so FastAPI reads disk events.parquet
+    # (whose is_next GW differs from synthetic GW5).
     api.app.dependency_overrides.pop(api.get_events, None)
 
     response = current_context_client.get("/players/current-context")
@@ -579,6 +579,39 @@ def test_current_context_does_not_leak_disk_events_when_fixtures_overridden(
     assert row["upcoming_fixtures"] == 1
     assert row["next_fixture_gw"] == 5
     assert [f["gw"] for f in row["next_fixtures"]] == [5]
+
+
+def test_root_handles_null_is_next_and_selects_consistent_earliest_deadline(
+    client: TestClient,
+) -> None:
+    api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
+        {
+            "id": [6],
+            "deadline_time": ["2026-09-26T10:00:00Z"],
+            "is_next": [None],
+        }
+    )
+    null_resp = client.get("/")
+    assert null_resp.status_code == 200
+    assert null_resp.json()["next_gw"] is None
+    assert null_resp.json()["next_deadline"] is None
+
+    # Multiple flagged rows in descending order select the same earliest GW
+    # for both next_gw and next_deadline.
+    api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
+        {
+            "id": [7, 6],
+            "deadline_time": [
+                "2026-10-03T10:00:00Z",
+                "2026-09-26T10:00:00Z",
+            ],
+            "is_next": [True, True],
+        }
+    )
+    multi_resp = client.get("/")
+    assert multi_resp.status_code == 200
+    assert multi_resp.json()["next_gw"] == 6
+    assert multi_resp.json()["next_deadline"] == "2026-09-26T10:00:00Z"
 
 
 def test_form_endpoint_ranks_every_player_by_projection(client: TestClient) -> None:

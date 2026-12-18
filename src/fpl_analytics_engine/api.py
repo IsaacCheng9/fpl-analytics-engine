@@ -681,13 +681,20 @@ def _latest_gw(history: pl.DataFrame) -> int:
 
 
 def _next_deadline(events: pl.DataFrame) -> str | None:
-    """Return the next gameweek deadline from the current event snapshot."""
+    """Return the earliest next gameweek deadline from the event snapshot."""
     required = {"deadline_time", "is_next"}
     if events.is_empty() or not required.issubset(events.columns):
         return None
-    upcoming = events.filter(pl.col("is_next"))
+    if events.schema["is_next"] not in (pl.Boolean, pl.Null):
+        return None
+    upcoming = events.filter(
+        pl.col("is_next").cast(pl.Boolean).fill_null(False),
+        pl.col("deadline_time").is_not_null(),
+    )
     if upcoming.is_empty():
         return None
+    if "id" in upcoming.columns and upcoming.schema["id"].is_integer():
+        upcoming = upcoming.sort("id", nulls_last=True)
     return cast(str, upcoming["deadline_time"][0])
 
 

@@ -171,11 +171,16 @@ export function hasBlankNextGw(
 	if (nextGw === null || !row.current) {
 		return false;
 	}
+	// A matching next_fixture_gw confirms a scheduled match even if incomplete
+	// metadata (e.g. null FDR or opponent) omitted it from next_fixtures.
+	if (row.current.next_fixture_gw === nextGw) {
+		return false;
+	}
 	const fixtures = row.current.next_fixtures ?? [];
 	if (fixtures.length > 0) {
 		return !fixtures.some((fixture) => fixture.gw === nextGw);
 	}
-	return row.current.next_fixture_gw !== nextGw;
+	return true;
 }
 
 function getNextFixtureSummary(

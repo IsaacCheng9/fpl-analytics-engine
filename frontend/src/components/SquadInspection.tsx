@@ -17,6 +17,7 @@ import {
 	findNextGwFromContexts,
 	findSquadNextGw,
 	findStartSitCues,
+	hasBlankNextGw,
 	rankCaptainCandidates,
 	type StartSitCue,
 } from "../lib/squadInsights";
@@ -161,13 +162,7 @@ function actionableNextFdr(
 				nextGwFixtures.length
 			);
 		}
-		if ((current.next_fixtures ?? []).length > 0) {
-			return null;
-		}
-		if (
-			current.next_fixture_gw !== null &&
-			current.next_fixture_gw !== nextGw
-		) {
+		if (current.next_fixture_gw !== nextGw) {
 			return null;
 		}
 	}
@@ -335,7 +330,7 @@ function squadFlags(
 			(typeof startRate === "number" && startRate >= 0.8) ||
 			(typeof minsPerApp === "number" && minsPerApp >= 75);
 		flags.push(
-			stableMinutes
+			stableMinutes && !hasBlankNextGw(row, nextGw)
 				? { label: "Good Hold", tone: "good" }
 				: { label: "Review", tone: "neutral" },
 		);
@@ -798,6 +793,18 @@ function SquadSectionBody({
 								fixtures={current?.next_fixtures ?? []}
 								startGw={stripStartGw}
 								maxGw={stripEndGw}
+								scheduledFallbackGw={
+									nextGw !== null && current?.next_fixture_gw === nextGw
+										? nextGw
+										: null
+								}
+								scheduledFallbackLabel={
+									current?.next_opponent_name
+										? typeof current.next_was_home === "boolean"
+											? `${current.next_opponent_name} (${current.next_was_home ? "H" : "A"})`
+											: current.next_opponent_name
+										: null
+								}
 							/>
 						</td>
 						<td

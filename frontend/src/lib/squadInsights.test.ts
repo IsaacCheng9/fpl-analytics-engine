@@ -122,7 +122,7 @@ function makeRow({
 	estXgi90 = 0.4,
 	status = "a",
 	nextFixtures,
-	nextFixtureGw = 11,
+	nextFixtureGw,
 	nextOpponentName = "Everton",
 	nextWasHome = true,
 	nextFdr = 2,
@@ -168,6 +168,12 @@ function makeRow({
 				est_xgi90: estXgi90,
 				status,
 			});
+	const resolvedNextFixtureGw =
+		nextFixtureGw !== undefined
+			? nextFixtureGw
+			: nextFixtures !== undefined && nextFixtures.length > 0
+				? nextFixtures[0].gw
+				: 11;
 	const current = omitCurrent
 		? undefined
 		: makeCurrent({
@@ -176,16 +182,16 @@ function makeRow({
 				position,
 				team_name: teamName,
 				status,
-				next_fixture_gw: nextFixtureGw,
+				next_fixture_gw: resolvedNextFixtureGw,
 				next_opponent_name: nextOpponentName,
 				next_was_home: nextWasHome,
 				next_fdr: nextFdr,
 				next_fixtures:
 					nextFixtures ??
-					(nextFixtureGw !== null
+					(resolvedNextFixtureGw !== null
 						? [
 								{
-									gw: nextFixtureGw,
+									gw: resolvedNextFixtureGw,
 									opponent_name: nextOpponentName ?? "Everton",
 									opponent_short_name: (nextOpponentName ?? "EVE")
 										.slice(0, 3)
@@ -657,6 +663,7 @@ describe("findStartSitCues", () => {
 
 		// Blanking starting GK triggers BGW cover with available bench GK.
 		if (xi[0].current) {
+			xi[0].current.next_fixture_gw = 12;
 			xi[0].current.next_fixtures = [
 				{
 					gw: 12,
@@ -1097,5 +1104,63 @@ describe("findStartSitCues", () => {
 
 		// Zero false BGW benching cues for Saka, Palmer, or any other GW5-played starter.
 		expect(findStartSitCues(xi, bench, { nextGw: 6 })).toEqual([]);
+	});
+
+	test("treats next_fixture_gw === nextGw as scheduled even when next_fixtures omits nextGw", () => {
+		const gw7To10 = [7, 8, 9, 10].map((gw) => ({
+			gw,
+			opponent_name: "Fulham",
+			opponent_short_name: "FUL",
+			was_home: gw % 2 === 0,
+			fdr: 2,
+		}));
+		const gw6To10 = [6, 7, 8, 9, 10].map((gw) => ({
+			gw,
+			opponent_name: "Wolves",
+			opponent_short_name: "WOL",
+			was_home: gw % 2 === 0,
+			fdr: 2,
+		}));
+
+		// Starter has a scheduled GW6 match whose metadata (e.g. FDR) was incomplete
+		// so next_fixtures only carries GW7..GW10.
+		const incompleteGw6Starter = makeRow({
+			element: 2,
+			webName: "Lewis-Skelly",
+			position: "DEF",
+			squadPosition: 2,
+			projectedXgi: 0.85,
+			nextFixtureGw: 6,
+			nextOpponentName: "Leeds",
+			nextWasHome: true,
+			nextFdr: null,
+			nextFixtures: gw7To10,
+		});
+		const benchCover = makeRow({
+			element: 12,
+			webName: "Rogers",
+			position: "MID",
+			squadPosition: 12,
+			isStarting: false,
+			projectedXgi: 0.35,
+			nextFixtureGw: 6,
+			nextOpponentName: "Wolves",
+			nextFdr: 2,
+			nextFixtures: gw6To10,
+		});
+
+		expect(hasBlankNextGw(incompleteGw6Starter, 6)).toBe(false);
+		const captains = rankCaptainCandidates([incompleteGw6Starter], 3, {
+			nextGw: 6,
+		});
+		expect(captains).toHaveLength(1);
+		expect(captains[0]).toMatchObject({
+			webName: "Lewis-Skelly",
+			nextFixtureLabel: "Leeds (H)",
+			nextFdr: null,
+		});
+		expect(
+			findStartSitCues([incompleteGw6Starter], [benchCover], { nextGw: 6 }),
+		).toEqual([]);
 	});
 });
