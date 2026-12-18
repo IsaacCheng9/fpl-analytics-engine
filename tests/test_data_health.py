@@ -702,7 +702,7 @@ def test_validate_data_root_accepts_untyped_null_preseason_flags(
 
 @pytest.mark.parametrize(
     ("expected_goals", "expected_assists", "expected_goal_involvements"),
-    [(0.84, 0.63, 0.0), (0.02, 0.0, 0.0)],
+    [(0.84, 0.63, 0.0), (0.02, 0.0, 0.0), (0.2, 0.1, float("nan"))],
 )
 def test_validate_data_root_rejects_mismatched_xgi(
     tmp_path: Path,
@@ -727,7 +727,8 @@ def test_validate_data_root_rejects_mismatched_xgi(
     checks = data_health.validate_data_root(tmp_path, seasons=("2022-23",))
 
     assert any(
-        not check.ok and "expected_goal_involvements outside tolerance" in check.message
+        not check.ok
+        and "expected_goal_involvements outside +/-0.01 tolerance" in check.message
         for check in checks
     )
 

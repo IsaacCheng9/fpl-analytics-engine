@@ -45,7 +45,7 @@ POSITION_DTYPE = pl.Enum(["GK", "DEF", "MID", "FWD", "MNG"])
 # FPL rounds xG, xA, and xGI independently to two decimal places, so valid
 # rows can legitimately differ by up to 0.01.
 XGI_RECONCILIATION_TOLERANCE = 0.01
-_XGI_FLOAT_EPSILON = 1e-9
+XGI_FLOAT_EPSILON = 1e-9
 CANONICAL_COLUMNS = [
     "element",
     "code",
@@ -89,21 +89,26 @@ def repair_corrupt_xgi(frame: pl.DataFrame) -> pl.DataFrame:
     xg = pl.col("expected_goals")
     xa = pl.col("expected_assists")
     xgi = pl.col("expected_goal_involvements")
-    reconstructed = (xg + xa).round(2)
-    round_xgi_zeroed = (xgi.fill_null(0.0).abs().sum().over("round") == 0.0) & (
-        reconstructed > 0.0
+    expected_sum = xg + xa
+    reconstructed = expected_sum.round(2)
+    finite_components = xg.is_finite().fill_null(False) & xa.is_finite().fill_null(
+        False
     )
-    needs_repair = (
-        xg.is_not_null()
-        & xa.is_not_null()
-        & (
-            xgi.is_null()
-            | (
-                (xgi - reconstructed).abs()
-                > XGI_RECONCILIATION_TOLERANCE + _XGI_FLOAT_EPSILON
-            )
-            | round_xgi_zeroed
-        )
+    out_of_tolerance = finite_components & (
+        (xgi - expected_sum).abs() > XGI_RECONCILIATION_TOLERANCE + XGI_FLOAT_EPSILON
+    ).fill_null(False)
+    # Only repair within-tolerance 0.01 rows in an all-zero round when the
+    # round also contains at least one unequivocal xGI mismatch (like GW29).
+    round_xgi_zeroed = (
+        (xgi.fill_null(0.0).abs().sum().over("round") == 0.0)
+        & out_of_tolerance.any().over("round")
+        & (reconstructed > 0.0)
+    )
+    needs_repair = finite_components & (
+        xgi.is_null()
+        | (~xgi.is_finite()).fill_null(False)
+        | out_of_tolerance
+        | round_xgi_zeroed
     )
     return frame.with_columns(
         pl.when(needs_repair)

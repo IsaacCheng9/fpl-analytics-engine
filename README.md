@@ -208,7 +208,7 @@ change does, so the window earns its place through playing time rather than
 rate. Ranking by the delta picks players who score far fewer points than ranking
 by season rate. Most of the projection's lead comes from minutes: building it on
 the season rate instead of the estimated rate lowers its rank correlation by
-only 0.006–0.013, or 0.015–0.035 over GW6–12, when last season weighs most. The
+only 0.007–0.013, or 0.019–0.035 over GW6–12, when last season weighs most. The
 estimated rate's own top-20 picks score slightly fewer points than the season
 rate's, so its value is in ordering the whole field rather than in picking the
 very top.

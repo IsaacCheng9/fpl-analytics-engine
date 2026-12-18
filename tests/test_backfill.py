@@ -60,7 +60,7 @@ def test_adapt_vaastav_season_maps_keepers() -> None:
 def test_adapt_vaastav_season_repairs_corrupt_xgi_and_preserves_rounding() -> None:
     raw = pl.DataFrame(
         [
-            # Zeroed gameweek like 2022-23 GW29: both large and 0.01 rows repair.
+            # Zeroed round like 2022-23 GW29: large and 0.01 rows both repair.
             {
                 **_raw_row("MID"),
                 "element": 1,
@@ -143,6 +143,65 @@ def test_adapt_vaastav_season_repairs_corrupt_xgi_and_preserves_rounding() -> No
     assert by_key[(30, 2)] == pytest.approx(0.01)
     assert by_key[(30, 3)] == pytest.approx(0.7)
     assert by_key[(30, 4)] == pytest.approx(0.3)
+
+
+def test_repair_corrupt_xgi_handles_high_precision_and_edge_rounds() -> None:
+    frame = pl.DataFrame(
+        [
+            # Unrounded sum 0.01285: 0.000 fails 0.01 tolerance -> 0.01;
+            # 0.021 is within 0.01 of 0.01285 -> preserved untouched.
+            {
+                "element": 1,
+                "round": 16,
+                "expected_goals": 0.0,
+                "expected_assists": 0.01285,
+                "expected_goal_involvements": 0.0,
+            },
+            {
+                "element": 2,
+                "round": 16,
+                "expected_goals": 0.0,
+                "expected_assists": 0.01285,
+                "expected_goal_involvements": 0.021,
+            },
+            # Single-row round with xG=0.01 and xGI=0.0 has no out-of-tolerance
+            # row, so the zeroed-round heuristic must not rewrite it.
+            {
+                "element": 3,
+                "round": 17,
+                "expected_goals": 0.01,
+                "expected_assists": 0.0,
+                "expected_goal_involvements": 0.0,
+            },
+            # Pre-expected-stat round (all zeroes) stays untouched.
+            {
+                "element": 4,
+                "round": 1,
+                "expected_goals": 0.0,
+                "expected_assists": 0.0,
+                "expected_goal_involvements": 0.0,
+            },
+            # Non-finite component must not overwrite a valid xGI with NaN.
+            {
+                "element": 5,
+                "round": 18,
+                "expected_goals": float("nan"),
+                "expected_assists": 0.2,
+                "expected_goal_involvements": 0.5,
+            },
+        ]
+    )
+
+    repaired = backfill.repair_corrupt_xgi(frame)
+    by_el = {
+        row["element"]: row["expected_goal_involvements"] for row in repaired.to_dicts()
+    }
+
+    assert by_el[1] == pytest.approx(0.01)
+    assert by_el[2] == pytest.approx(0.021)
+    assert by_el[3] == pytest.approx(0.0)
+    assert by_el[4] == pytest.approx(0.0)
+    assert by_el[5] == pytest.approx(0.5)
 
 
 def test_backfill_preserves_full_current_season_snapshot(
