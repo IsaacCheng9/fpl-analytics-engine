@@ -20,6 +20,33 @@ def test_load_fixtures_reads_archived_file(tmp_path: Path) -> None:
     assert data.load_fixtures(tmp_path).equals(written)
 
 
+def test_load_fixture_snapshots_returns_empty_frame_when_absent(
+    tmp_path: Path,
+) -> None:
+    snapshots = data.load_fixture_snapshots(tmp_path)
+    assert snapshots.height == 0
+    assert snapshots.schema == data.FIXTURE_SNAPSHOT_SCHEMA
+
+
+def test_load_fixture_snapshots_reads_archived_file(tmp_path: Path) -> None:
+    written = pl.DataFrame(
+        {
+            "as_of_gw": [1],
+            "id": [101],
+            "event": [2],
+            "kickoff_time": ["2026-08-29T14:00:00Z"],
+            "team_h": [10],
+            "team_a": [20],
+            "team_h_difficulty": [2],
+            "team_a_difficulty": [4],
+            "finished": [False],
+            "started": [False],
+        }
+    )
+    written.write_parquet(tmp_path / "fixture_snapshots.parquet")
+    assert data.load_fixture_snapshots(tmp_path).equals(written)
+
+
 def test_enrich_history_casts_stats_and_labels_positions() -> None:
     history = pl.DataFrame(
         {

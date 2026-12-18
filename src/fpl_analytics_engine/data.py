@@ -132,6 +132,20 @@ _FIXTURES_SCHEMA = {
     "team_a_difficulty": pl.Int64,
 }
 
+# Point-in-time fixture observation schema, keyed by the completed gameweek.
+FIXTURE_SNAPSHOT_SCHEMA: dict[str, type[pl.DataType]] = {
+    "as_of_gw": pl.Int64,
+    "id": pl.Int64,
+    "event": pl.Int64,
+    "kickoff_time": pl.String,
+    "team_h": pl.Int64,
+    "team_a": pl.Int64,
+    "team_h_difficulty": pl.Int64,
+    "team_a_difficulty": pl.Int64,
+    "finished": pl.Boolean,
+    "started": pl.Boolean,
+}
+
 
 def load_fixtures(data_dir: Path) -> pl.DataFrame:
     """Read the archived fixtures, or an empty frame if none are archived yet.
@@ -149,6 +163,27 @@ def load_fixtures(data_dir: Path) -> pl.DataFrame:
     path = data_dir / "fixtures.parquet"
     if not path.exists():
         return pl.DataFrame(schema=_FIXTURES_SCHEMA)
+    return pl.read_parquet(path)
+
+
+def load_fixture_snapshots(data_dir: Path) -> pl.DataFrame:
+    """Read point-in-time fixture snapshots, or an empty typed frame if absent.
+
+    Historical fixture observations record the schedule and difficulty ratings
+    known at each completed gameweek. Returning an empty typed frame when
+    ``fixture_snapshots.parquet`` does not exist lets callers fall back to the
+    current ``fixtures.parquet`` cleanly.
+
+    Args:
+        data_dir: Directory holding the archived Parquet files.
+
+    Returns:
+        The fixture snapshot records keyed by ``as_of_gw``, or an empty frame
+        with :data:`FIXTURE_SNAPSHOT_SCHEMA`.
+    """
+    path = data_dir / "fixture_snapshots.parquet"
+    if not path.exists():
+        return pl.DataFrame(schema=FIXTURE_SNAPSHOT_SCHEMA)
     return pl.read_parquet(path)
 
 

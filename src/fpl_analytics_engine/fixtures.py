@@ -185,6 +185,35 @@ def _filter_current_unstarted(fixtures: pl.DataFrame) -> pl.DataFrame:
     )
 
 
+def fixtures_as_of(
+    fixtures: pl.DataFrame,
+    fixture_snapshots: pl.DataFrame,
+    as_of_gw: int,
+) -> pl.DataFrame:
+    """Return the fixture table as observed at ``as_of_gw``.
+
+    Select the archived point-in-time observation for ``as_of_gw`` when present
+    so historical FDR and upcoming fixture strips reflect the schedule and
+    difficulty ratings known at that gameweek. Fall back to ``fixtures`` when
+    no snapshot exists for ``as_of_gw``.
+
+    Args:
+        fixtures: Current season fixture records used as fallback.
+        fixture_snapshots: Archived per-gameweek fixture observations with an
+            ``as_of_gw`` column.
+        as_of_gw: Point-in-time cutoff gameweek.
+
+    Returns:
+        Fixture records for ``as_of_gw``, without the ``as_of_gw`` column.
+    """
+    if fixture_snapshots.is_empty() or "as_of_gw" not in fixture_snapshots.columns:
+        return fixtures
+    matched = fixture_snapshots.filter(pl.col("as_of_gw") == as_of_gw)
+    if matched.is_empty():
+        return fixtures
+    return matched.drop("as_of_gw")
+
+
 def team_upcoming_fixtures(
     fixtures: pl.DataFrame,
     teams: pl.DataFrame,

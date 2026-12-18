@@ -2,13 +2,14 @@
 
 import threading
 from collections.abc import Iterator
+from pathlib import Path
 
 import polars as pl
 import pytest
 import requests
 from fastapi.testclient import TestClient
 
-from fpl_analytics_engine import api, defcon, form
+from fpl_analytics_engine import api, data, defcon, form
 
 
 def _game(
@@ -2750,3 +2751,227 @@ def test_live_bootstrap_coalesces_cold_fetches_and_serves_stale_while_refreshing
     assert warm_result[0]["now_cost"].to_list() == [79]
     assert api._load_live_players_snapshot(slow_bootstrap)["now_cost"].to_list() == [79]
     assert calls == 2
+
+
+def test_historical_as_of_gw_endpoints_use_fixture_snapshots_and_fallback(
+    client: TestClient,
+) -> None:
+    history = pl.DataFrame(
+        [
+            row
+            for r in (1, 2)
+            for row in (
+                {
+                    **_game(1, r, xgi=0.3, defcon_hit=True, position="DEF"),
+                    "season": "2026-27",
+                    "code": 1001,
+                    "team": 10,
+                    "team_name": "Chelsea",
+                    "fixture": r,
+                    "opponent_team": 20,
+                    "was_home": True,
+                    "team_h_score": 2,
+                    "team_a_score": 1,
+                },
+                {
+                    **_game(2, r, xgi=0.2, defcon_hit=False, position="DEF"),
+                    "season": "2026-27",
+                    "code": 1002,
+                    "team": 20,
+                    "team_name": "Opponent",
+                    "fixture": r,
+                    "opponent_team": 10,
+                    "was_home": False,
+                    "team_h_score": 2,
+                    "team_a_score": 1,
+                },
+            )
+        ],
+        schema_overrides={"defcon_hit": pl.Boolean},
+    )
+    teams = pl.DataFrame(
+        {
+            "id": [10, 20],
+            "name": ["Chelsea", "Opponent"],
+            "short_name": ["CHE", "OPP"],
+        }
+    )
+    # Current fixtures carry revised FDR (5) for GW2 and GW3.
+    current_fixtures = pl.DataFrame(
+        {
+            "id": [101, 102],
+            "event": [2, 3],
+            "kickoff_time": [
+                "2026-08-29T14:00:00Z",
+                "2026-09-12T14:00:00Z",
+            ],
+            "team_h": [10, 10],
+            "team_a": [20, 20],
+            "team_h_difficulty": [5, 5],
+            "team_a_difficulty": [4, 4],
+            "finished": [True, False],
+            "started": [True, False],
+        }
+    )
+    # Only GW1 has an archived snapshot (with original FDR 2 for GW2 and GW3).
+    fixture_snapshots = pl.DataFrame(
+        {
+            "as_of_gw": [1, 1],
+            "id": [101, 102],
+            "event": [2, 3],
+            "kickoff_time": [
+                "2026-08-29T14:00:00Z",
+                "2026-09-12T14:00:00Z",
+            ],
+            "team_h": [10, 10],
+            "team_a": [20, 20],
+            "team_h_difficulty": [2, 2],
+            "team_a_difficulty": [4, 4],
+            "finished": [False, False],
+            "started": [False, False],
+        }
+    )
+
+    api.app.dependency_overrides[api.get_current_season] = lambda: "2026-27"
+    api.app.dependency_overrides[api.get_history] = lambda: history
+    api.app.dependency_overrides[api.get_all_seasons] = lambda: history
+    api.app.dependency_overrides[api.get_teams] = lambda: teams
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: current_fixtures
+    api.app.dependency_overrides[api.get_fixture_snapshots] = lambda: fixture_snapshots
+
+    # At as_of_gw=1, every historical endpoint uses the GW1 snapshot (FDR 2).
+    for path in (
+        "/players/form",
+        "/players/defcon",
+        "/players/defcon-probability",
+    ):
+        rows = client.get(path, params={"as_of_gw": 1}).json()
+        row = next(item for item in rows if item["element"] == 1)
+        assert row["avg_fdr"] == pytest.approx(2.0), path
+        assert row["next_fdr"] == 2, path
+        assert [item["fdr"] for item in row["next_fixtures"]] == [2, 2], path
+
+    clubs_gw1 = client.get("/clubs/form", params={"as_of_gw": 1}).json()
+    club_gw1 = next(item for item in clubs_gw1 if item["team_name"] == "Chelsea")
+    assert club_gw1["avg_fdr"] == pytest.approx(2.0)
+    assert [item["fdr"] for item in club_gw1["next_fixtures"]] == [2, 2]
+
+    detail_gw1 = client.get("/players/1", params={"as_of_gw": 1}).json()
+    assert [item["fdr"] for item in detail_gw1["next_fixtures"]] == [2, 2]
+
+    # At as_of_gw=2, no GW2 snapshot exists, so endpoints fall back to current
+    # fixtures (FDR 5 for GW3).
+    for path in (
+        "/players/form",
+        "/players/defcon",
+        "/players/defcon-probability",
+    ):
+        rows = client.get(path, params={"as_of_gw": 2}).json()
+        row = next(item for item in rows if item["element"] == 1)
+        assert row["avg_fdr"] == pytest.approx(5.0), path
+        assert row["next_fdr"] == 5, path
+        assert [item["fdr"] for item in row["next_fixtures"]] == [5], path
+
+    clubs_gw2 = client.get("/clubs/form", params={"as_of_gw": 2}).json()
+    club_gw2 = next(item for item in clubs_gw2 if item["team_name"] == "Chelsea")
+    assert club_gw2["avg_fdr"] == pytest.approx(5.0)
+    assert [item["fdr"] for item in club_gw2["next_fixtures"]] == [5]
+
+    detail_gw2 = client.get("/players/1", params={"as_of_gw": 2}).json()
+    assert [item["fdr"] for item in detail_gw2["next_fixtures"]] == [5]
+
+
+def test_overriding_fixtures_data_alone_ignores_disk_fixture_snapshots(
+    client: TestClient,
+) -> None:
+    api.app.dependency_overrides[api.get_teams] = lambda: pl.DataFrame(
+        {"id": [6, 5], "name": ["T", "Opponent"], "short_name": ["TTT", "OPP"]}
+    )
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: pl.DataFrame(
+        {
+            "id": [1],
+            "event": [2],
+            "team_h": [6],
+            "team_a": [5],
+            "team_h_difficulty": [5],
+            "team_a_difficulty": [2],
+        }
+    )
+
+    row = client.get("/players/form", params={"as_of_gw": 1}).json()[0]
+
+    assert row["avg_fdr"] == pytest.approx(5.0)
+    assert row["next_fdr"] == 5
+
+
+def test_real_2026_27_historical_fdr_uses_point_in_time_snapshots() -> None:
+    data_dir = Path("data/2026-27")
+    players_on_disk = data.load_players(data_dir)
+    teams_on_disk = data.load_teams(data_dir)
+    fixtures_on_disk = data.load_fixtures(data_dir)
+    snapshots_on_disk = data.load_fixture_snapshots(data_dir)
+    history = data.load_enriched(data_dir)
+    gw1_chelsea = set(
+        history.filter((pl.col("team_name") == "Chelsea") & (pl.col("round") == 1))[
+            "element"
+        ].to_list()
+    )
+    gw15_chelsea = set(
+        history.filter((pl.col("team_name") == "Chelsea") & (pl.col("round") == 15))[
+            "element"
+        ].to_list()
+    )
+    chelsea_element = min(gw1_chelsea & gw15_chelsea)
+
+    api.app.dependency_overrides.clear()
+    api.app.dependency_overrides[api.get_current_season] = lambda: "2026-27"
+    api.app.dependency_overrides[api.get_history] = lambda: history
+    api.app.dependency_overrides[api.get_all_seasons] = lambda: history
+    api.app.dependency_overrides[api.get_teams] = lambda: teams_on_disk
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: fixtures_on_disk
+    api.app.dependency_overrides[api.get_fixture_snapshots] = lambda: snapshots_on_disk
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: players_on_disk
+    try:
+        with TestClient(api.app) as real_client:
+            clubs_gw1 = real_client.get("/clubs/form", params={"as_of_gw": 1}).json()
+            chelsea_gw1 = next(
+                row for row in clubs_gw1 if row["team_name"] == "Chelsea"
+            )
+            assert chelsea_gw1["avg_fdr"] == pytest.approx(3.0)
+            assert chelsea_gw1["next_fixtures"][0]["gw"] == 2
+            assert chelsea_gw1["next_fixtures"][0]["fdr"] == 2
+
+            clubs_gw15 = real_client.get("/clubs/form", params={"as_of_gw": 15}).json()
+            chelsea_gw15 = next(
+                row for row in clubs_gw15 if row["team_name"] == "Chelsea"
+            )
+            assert chelsea_gw15["avg_fdr"] == pytest.approx(2.4)
+            assert chelsea_gw15["next_fixtures"][0]["gw"] == 16
+            assert chelsea_gw15["next_fixtures"][0]["fdr"] == 3
+
+            for path in (
+                "/players/form",
+                "/players/defcon",
+                "/players/defcon-probability",
+            ):
+                rows = real_client.get(path, params={"as_of_gw": 1}).json()
+                chelsea_player = next(
+                    row for row in rows if row["team_name"] == "Chelsea"
+                )
+                assert chelsea_player["avg_fdr"] == pytest.approx(3.0), path
+                assert chelsea_player["next_fdr"] == 2, path
+
+            detail_gw1 = real_client.get(
+                f"/players/{chelsea_element}", params={"as_of_gw": 1}
+            ).json()
+            assert detail_gw1["next_fixtures"][0]["gw"] == 2
+            assert detail_gw1["next_fixtures"][0]["fdr"] == 2
+
+            detail_gw15 = real_client.get(
+                f"/players/{chelsea_element}", params={"as_of_gw": 15}
+            ).json()
+            assert detail_gw15["next_fixtures"][0]["gw"] == 16
+            assert detail_gw15["next_fixtures"][0]["fdr"] == 3
+    finally:
+        api.app.dependency_overrides.clear()
+        api._clear_live_bootstrap_cache()
