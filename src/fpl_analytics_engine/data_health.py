@@ -15,6 +15,10 @@ BASE_EXPECTED_SEASONS = ("2022-23", "2023-24", "2024-25", "2025-26")
 DEFCON_START_SEASON = "2025-26"
 PARTIAL_EXPECTED_STAT_SEASON = "2022-23"
 PARTIAL_EXPECTED_STAT_START_GW = 16
+# FPL rounds xG, xA, and xGI independently to two decimal places, so valid
+# rows can legitimately differ by up to 0.01.
+XGI_RECONCILIATION_TOLERANCE = 0.01
+_XGI_FLOAT_EPSILON = 1e-9
 REQUIRED_COLUMNS = (
     "element",
     "code",
@@ -322,6 +326,25 @@ def _check_frame(frame: pl.DataFrame, season: str) -> list[HealthCheck]:
                         f"{null_expected_stats} expected rows have null {column}.",
                     )
                 )
+        xgi_mismatches = expected_rows.filter(
+            (
+                pl.col("expected_goal_involvements").cast(pl.Float64)
+                - (
+                    pl.col("expected_goals").cast(pl.Float64)
+                    + pl.col("expected_assists").cast(pl.Float64)
+                )
+            ).abs()
+            > XGI_RECONCILIATION_TOLERANCE + _XGI_FLOAT_EPSILON
+        ).height
+        if xgi_mismatches:
+            checks.append(
+                _fail(
+                    subject,
+                    f"{xgi_mismatches} expected rows have "
+                    "expected_goal_involvements outside tolerance of "
+                    "expected_goals + expected_assists.",
+                )
+            )
 
     if not _has_defcon(season):
         for column in ("defcon_hit", "defcon_threshold", "defensive_contribution"):
