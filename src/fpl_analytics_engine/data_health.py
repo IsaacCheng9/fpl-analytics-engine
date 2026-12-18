@@ -18,6 +18,13 @@ PARTIAL_EXPECTED_STAT_START_GW = 16
 # Re-export the shared xGI rounding tolerance used by backfill repair.
 XGI_RECONCILIATION_TOLERANCE = backfill.XGI_RECONCILIATION_TOLERANCE
 _XGI_FLOAT_EPSILON = backfill.XGI_FLOAT_EPSILON
+EXPECTED_STARTERS_PER_SIDE = 11
+FULL_MATCH_MINUTES = 90
+# Across all 1,060 completed fixture sides in 2025-26 and 2026-27, effective
+# side minutes (raw minutes plus up to 90 - minutes per red card) is always at
+# least 984. A 920-minute floor tolerates late unreplaced injuries while
+# catching any missing 90-minute starter.
+MIN_EFFECTIVE_SIDE_MINUTES = 920
 REQUIRED_COLUMNS = (
     "element",
     "code",
@@ -218,6 +225,349 @@ def _check_history_keys(
     return checks
 
 
+def _is_int_or_null(dtype: pl.DataType) -> bool:
+    """Return whether a Polars dtype is integer or untyped null."""
+    return dtype == pl.Null or dtype.is_integer()
+
+
+def _format_sample(items: Sequence[object], limit: int = 10) -> str:
+    """Format a bounded comma-separated list of offending IDs or labels."""
+    rendered = ", ".join(str(item) for item in items[:limit])
+    if len(items) > limit:
+        return f"{rendered} (+{len(items) - limit} more)"
+    return rendered
+
+
+def _check_side_totals(
+    completed_history: pl.DataFrame, subject: str
+) -> list[HealthCheck]:
+    """Validate home/away presence, starter counts and minute totals."""
+    if completed_history.schema["was_home"] not in (pl.Boolean, pl.Null):
+        return [_fail(subject, "History was_home must have a boolean type.")]
+
+    checks: list[HealthCheck] = []
+    null_sides = completed_history["was_home"].null_count()
+    if null_sides:
+        checks.append(
+            _fail(
+                subject,
+                f"{null_sides} completed-fixture history rows have null was_home.",
+            )
+        )
+
+    valid_sides = completed_history.filter(pl.col("was_home").is_not_null())
+    if valid_sides.is_empty():
+        return checks
+
+    side_presence = (
+        valid_sides.with_columns(pl.col("fixture").cast(pl.Int64))
+        .group_by("fixture")
+        .agg(
+            has_home=pl.col("was_home").any(),
+            has_away=(~pl.col("was_home")).any(),
+        )
+        .filter(
+            ~pl.col("has_home").fill_null(False) | ~pl.col("has_away").fill_null(False)
+        )
+        .sort("fixture")
+    )
+    if not side_presence.is_empty():
+        missing_side_fixtures = side_presence["fixture"].to_list()
+        checks.append(
+            _fail(
+                subject,
+                f"History is missing home or away rows for "
+                f"{len(missing_side_fixtures)} completed fixture(s): "
+                f"{_format_sample(missing_side_fixtures)}.",
+            )
+        )
+
+    if "starts" in valid_sides.columns:
+        if not _is_int_or_null(valid_sides.schema["starts"]):
+            checks.append(_fail(subject, "History starts must have an integer type."))
+        else:
+            bad_starts = (
+                valid_sides.group_by(pl.col("fixture").cast(pl.Int64), "was_home")
+                .agg(starts_sum=pl.col("starts").cast(pl.Int64).fill_null(0).sum())
+                .filter(pl.col("starts_sum") != EXPECTED_STARTERS_PER_SIDE)
+                .sort("fixture", "was_home")
+            )
+            if not bad_starts.is_empty():
+                labels = [
+                    f"fixture {fid} ({'home' if is_home else 'away'}: {starts})"
+                    for fid, is_home, starts in bad_starts.iter_rows()
+                ]
+                checks.append(
+                    _fail(
+                        subject,
+                        f"Unexpected starter count (expected "
+                        f"{EXPECTED_STARTERS_PER_SIDE}) for {len(labels)} "
+                        f"completed fixture side(s): {_format_sample(labels)}.",
+                    )
+                )
+
+    if "minutes" in valid_sides.columns:
+        if not _is_int_or_null(valid_sides.schema["minutes"]):
+            checks.append(_fail(subject, "History minutes must have an integer type."))
+        elif "red_cards" in valid_sides.columns and not _is_int_or_null(
+            valid_sides.schema["red_cards"]
+        ):
+            checks.append(
+                _fail(subject, "History red_cards must have an integer type.")
+            )
+        else:
+            mins_expr = pl.col("minutes").cast(pl.Int64).fill_null(0)
+            if "red_cards" in valid_sides.columns:
+                red_lost_expr = (
+                    pl.when(pl.col("red_cards").cast(pl.Int64).fill_null(0) > 0)
+                    .then((FULL_MATCH_MINUTES - mins_expr).clip(lower_bound=0))
+                    .otherwise(0)
+                )
+            else:
+                red_lost_expr = pl.lit(0, dtype=pl.Int64)
+            low_minutes = (
+                valid_sides.group_by(pl.col("fixture").cast(pl.Int64), "was_home")
+                .agg(effective_minutes=mins_expr.sum() + red_lost_expr.sum())
+                .filter(pl.col("effective_minutes") < MIN_EFFECTIVE_SIDE_MINUTES)
+                .sort("fixture", "was_home")
+            )
+            if not low_minutes.is_empty():
+                labels = [
+                    f"fixture {fid} ({'home' if is_home else 'away'}: {mins}m)"
+                    for fid, is_home, mins in low_minutes.iter_rows()
+                ]
+                checks.append(
+                    _fail(
+                        subject,
+                        f"Implausibly low team minutes (minimum "
+                        f"{MIN_EFFECTIVE_SIDE_MINUTES}) for {len(labels)} "
+                        f"completed fixture side(s): {_format_sample(labels)}.",
+                    )
+                )
+
+    return checks
+
+
+def _check_enriched_club_coverage(
+    enriched: pl.DataFrame,
+    present_fixtures: pl.DataFrame,
+    enriched_subject: str,
+) -> list[HealthCheck]:
+    """Require enriched history to represent both fixture clubs."""
+    if enriched.is_empty():
+        return []
+    if not {"fixture", "team"}.issubset(enriched.columns):
+        return []
+    if not {"team_h", "team_a"}.issubset(present_fixtures.columns):
+        return []
+    if not _is_int_or_null(enriched.schema["fixture"]):
+        return []
+    if not _is_int_or_null(enriched.schema["team"]):
+        return [_fail(enriched_subject, "Enriched team must have an integer type.")]
+    if not (
+        _is_int_or_null(present_fixtures.schema["team_h"])
+        and _is_int_or_null(present_fixtures.schema["team_a"])
+    ):
+        return []
+
+    expected_clubs = present_fixtures.select(
+        pl.col("id").cast(pl.Int64).alias("fixture"),
+        pl.col("team_h").cast(pl.Int64),
+        pl.col("team_a").cast(pl.Int64),
+    )
+    served_clubs = enriched.select(
+        pl.col("fixture").cast(pl.Int64),
+        pl.col("team").cast(pl.Int64),
+    )
+    missing_clubs = (
+        expected_clubs.join(served_clubs, on="fixture", how="left")
+        .group_by("fixture", "team_h", "team_a")
+        .agg(
+            has_home=(pl.col("team") == pl.col("team_h")).any(),
+            has_away=(pl.col("team") == pl.col("team_a")).any(),
+        )
+        .filter(
+            ~pl.col("has_home").fill_null(False) | ~pl.col("has_away").fill_null(False)
+        )
+        .sort("fixture")
+    )
+    if missing_clubs.is_empty():
+        return []
+    fixture_ids = missing_clubs["fixture"].to_list()
+    return [
+        _fail(
+            enriched_subject,
+            f"Enriched history is missing home or away club rows for "
+            f"{len(fixture_ids)} completed fixture(s): "
+            f"{_format_sample(fixture_ids)}.",
+        )
+    ]
+
+
+def _check_history_completeness(
+    history: pl.DataFrame,
+    fixtures: pl.DataFrame,
+    events: pl.DataFrame,
+    enriched: pl.DataFrame | None,
+    subject: str,
+    enriched_subject: str,
+) -> list[HealthCheck]:
+    """Reconcile completed rounds and finished fixtures against live history."""
+    if not {"id", "finished", "data_checked"}.issubset(events.columns):
+        return []
+    if not (
+        _is_int_or_null(events.schema["id"])
+        and events.schema["finished"] in (pl.Boolean, pl.Null)
+        and events.schema["data_checked"] in (pl.Boolean, pl.Null)
+    ):
+        return []
+
+    completed_rounds = events.filter(
+        pl.col("finished").fill_null(False) & pl.col("data_checked").fill_null(False)
+    )["id"].drop_nulls()
+    if completed_rounds.is_empty() or history.is_empty():
+        return []
+
+    # Minimal synthetic fixtures in unit tests omit fixture completion columns.
+    if not {"id", "event", "finished"}.issubset(fixtures.columns):
+        return []
+
+    invalid_fixture_types = [
+        column
+        for column in ("id", "event")
+        if not _is_int_or_null(fixtures.schema[column])
+    ]
+    if fixtures.schema["finished"] not in (pl.Boolean, pl.Null):
+        invalid_fixture_types.append("finished")
+    if invalid_fixture_types:
+        return [
+            _fail(
+                subject,
+                "Invalid fixture completion types: "
+                f"{', '.join(sorted(invalid_fixture_types))}.",
+            )
+        ]
+
+    if "round" not in history.columns or not _is_int_or_null(history.schema["round"]):
+        return []
+    if "fixture" not in history.columns or not _is_int_or_null(
+        history.schema["fixture"]
+    ):
+        if enriched is not None:
+            return []
+        return [
+            _fail(
+                subject,
+                "History snapshot must carry an integer fixture column to validate "
+                "completeness.",
+            )
+        ]
+
+    completed_round_ids = completed_rounds.cast(pl.Int64).implode()
+    expected_fixtures = fixtures.filter(
+        pl.col("event").cast(pl.Int64).is_in(completed_round_ids).fill_null(False)
+        & pl.col("finished").fill_null(False)
+    )
+    if expected_fixtures.is_empty():
+        return [
+            _fail(
+                subject,
+                "Fixture snapshot has no finished fixtures for completed gameweeks.",
+            )
+        ]
+    if expected_fixtures["id"].null_count():
+        return [
+            _fail(
+                subject,
+                "Finished fixtures in completed gameweeks have null IDs.",
+            )
+        ]
+
+    checks: list[HealthCheck] = []
+    expected_rounds = set(
+        expected_fixtures["event"].cast(pl.Int64).drop_nulls().to_list()
+    )
+    history_rounds = set(history["round"].cast(pl.Int64).drop_nulls().to_list())
+    missing_rounds = sorted(expected_rounds - history_rounds)
+    if missing_rounds:
+        checks.append(
+            _fail(
+                subject,
+                "History is missing completed gameweeks: "
+                f"{_format_sample(missing_rounds)}.",
+            )
+        )
+
+    expected_pairs = {
+        (int(fid), int(ev))
+        for fid, ev in expected_fixtures.select(
+            pl.col("id").cast(pl.Int64), pl.col("event").cast(pl.Int64)
+        ).iter_rows()
+    }
+    history_pairs = {
+        (int(fid), int(rnd))
+        for fid, rnd in history.select(
+            pl.col("fixture").cast(pl.Int64), pl.col("round").cast(pl.Int64)
+        )
+        .drop_nulls()
+        .unique()
+        .iter_rows()
+    }
+    missing_fixtures = sorted(
+        fid for fid, ev in expected_pairs if (fid, ev) not in history_pairs
+    )
+    if missing_fixtures:
+        checks.append(
+            _fail(
+                subject,
+                f"History is missing {len(missing_fixtures)} finished fixture(s) "
+                f"for completed gameweeks: {_format_sample(missing_fixtures)}.",
+            )
+        )
+
+    expected_round_by_fixture = dict(expected_pairs)
+    mismatched_round_fixtures = sorted(
+        {
+            fid
+            for fid, rnd in history_pairs
+            if fid in expected_round_by_fixture
+            and expected_round_by_fixture[fid] != rnd
+        }
+    )
+    if mismatched_round_fixtures:
+        checks.append(
+            _fail(
+                subject,
+                "History fixture rounds disagree with fixtures snapshot: "
+                f"{_format_sample(mismatched_round_fixtures)}.",
+            )
+        )
+
+    present_expected_ids = sorted(
+        fid for fid, ev in expected_pairs if (fid, ev) in history_pairs
+    )
+    if present_expected_ids:
+        completed_history = history.filter(
+            pl.col("fixture")
+            .cast(pl.Int64)
+            .is_in(present_expected_ids)
+            .fill_null(False)
+        )
+        if "was_home" in completed_history.columns:
+            checks.extend(_check_side_totals(completed_history, subject))
+        if enriched is not None:
+            present_fixtures = expected_fixtures.filter(
+                pl.col("id").cast(pl.Int64).is_in(present_expected_ids).fill_null(False)
+            )
+            checks.extend(
+                _check_enriched_club_coverage(
+                    enriched, present_fixtures, enriched_subject
+                )
+            )
+
+    return checks
+
+
 def _check_live_archive(data_root: Path, season: str) -> list[HealthCheck]:
     """Validate the raw and served snapshots for the current live season."""
     data_dir = data_root / season
@@ -262,6 +612,7 @@ def _check_live_archive(data_root: Path, season: str) -> list[HealthCheck]:
     checks.extend(_check_history_completion(history, events, subject))
     enriched_path = data_dir / "enriched.parquet"
     enriched_subject = f"{season}/enriched.parquet"
+    enriched: pl.DataFrame | None = None
     if enriched_path.exists():
         try:
             enriched = pl.read_parquet(enriched_path)
@@ -274,6 +625,12 @@ def _check_live_archive(data_root: Path, season: str) -> list[HealthCheck]:
             checks.extend(_check_history_keys(history, enriched, season))
     elif not history.is_empty():
         checks.append(_fail(enriched_subject, "Snapshot is missing."))
+
+    checks.extend(
+        _check_history_completeness(
+            history, fixtures, events, enriched, subject, enriched_subject
+        )
+    )
 
     if checks:
         return checks

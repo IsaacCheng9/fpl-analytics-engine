@@ -761,3 +761,400 @@ def test_validate_data_root_accepts_xgi_two_decimal_rounding(
 
     assert checks
     assert all(check.ok for check in checks)
+
+
+def _write_complete_live_archive(
+    data_root: Path,
+    *,
+    fixtures_spec: list[tuple[int, int | None, bool, int, int]] | None = None,
+) -> Path:
+    """Write a complete live archive with full 11-starter fixture sides."""
+    _write_valid_data_root(data_root)
+    _write_preseason_archive(data_root)
+    season_dir = data_root / "2026-27"
+
+    if fixtures_spec is None:
+        fixtures_spec = [
+            (1, 1, True, 1, 2),
+            (2, 1, True, 3, 4),
+            (3, 2, True, 1, 3),
+            (4, 2, True, 2, 4),
+            (5, 3, False, 1, 4),
+        ]
+
+    pl.DataFrame(
+        {
+            "id": [1, 2, 3],
+            "deadline_time": [
+                "2026-08-21T17:30:00Z",
+                "2026-08-28T17:30:00Z",
+                "2026-09-04T17:30:00Z",
+            ],
+            "finished": [True, True, False],
+            "data_checked": [True, True, False],
+        }
+    ).write_parquet(season_dir / "events.parquet")
+    pl.DataFrame(
+        {
+            "id": [1, 2, 3, 4],
+            "name": ["Arsenal", "Chelsea", "Liverpool", "Spurs"],
+        }
+    ).write_parquet(season_dir / "teams.parquet")
+    pl.DataFrame(
+        {
+            "id": [item[0] for item in fixtures_spec],
+            "event": [item[1] for item in fixtures_spec],
+            "finished": [item[2] for item in fixtures_spec],
+            "team_h": [item[3] for item in fixtures_spec],
+            "team_a": [item[4] for item in fixtures_spec],
+        },
+        schema_overrides={"event": pl.Int64},
+    ).write_parquet(season_dir / "fixtures.parquet")
+
+    team_names = {1: "Arsenal", 2: "Chelsea", 3: "Liverpool", 4: "Spurs"}
+    players_rows = []
+    for team_id in (1, 2, 3, 4):
+        for slot in range(1, 13):
+            element_id = team_id * 100 + slot
+            players_rows.append(
+                {
+                    "id": element_id,
+                    "web_name": f"T{team_id}P{slot}",
+                    "team": team_id,
+                }
+            )
+    pl.DataFrame(players_rows).write_parquet(season_dir / "players.parquet")
+
+    enriched_rows = []
+    history_rows = []
+    for fixture_id, event_id, finished, team_h, team_a in fixtures_spec:
+        if not finished or event_id is None or event_id > 2:
+            continue
+        for team_id, was_home in ((team_h, True), (team_a, False)):
+            for slot in range(1, 13):
+                element_id = team_id * 100 + slot
+                is_starter = slot <= 11
+                minutes = 90 if is_starter else 0
+                starts = 1 if is_starter else 0
+                history_rows.append(
+                    {
+                        "element": element_id,
+                        "fixture": fixture_id,
+                        "round": event_id,
+                        "was_home": was_home,
+                        "starts": starts,
+                        "minutes": minutes,
+                        "red_cards": 0,
+                    }
+                )
+                enriched_rows.append(
+                    {
+                        **_row("2026-27", round_=event_id, defensive_contribution=4),
+                        "element": element_id,
+                        "code": element_id,
+                        "fixture": fixture_id,
+                        "was_home": was_home,
+                        "starts": starts,
+                        "minutes": minutes,
+                        "red_cards": 0,
+                        "team": team_id,
+                        "team_h": team_h,
+                        "team_a": team_a,
+                        "team_name": team_names[team_id],
+                    }
+                )
+
+    pl.DataFrame(history_rows).write_parquet(season_dir / "player_gw_history.parquet")
+    _write_enriched(data_root, "2026-27", enriched_rows)
+    return season_dir
+
+
+def test_validate_data_root_accepts_complete_live_archive(tmp_path: Path) -> None:
+    _write_complete_live_archive(tmp_path)
+
+    checks = data_health.validate_data_root(tmp_path)
+
+    assert all(check.ok for check in checks), checks
+
+
+def test_validate_data_root_rejects_missing_completed_gameweek(
+    tmp_path: Path,
+) -> None:
+    season_dir = _write_complete_live_archive(tmp_path)
+    for name in ("player_gw_history.parquet", "enriched.parquet"):
+        path = season_dir / name
+        pl.read_parquet(path).filter(pl.col("round") != 2).write_parquet(path)
+
+    checks = data_health.validate_data_root(tmp_path)
+
+    assert any(
+        not check.ok
+        and check.subject == "2026-27/live archive"
+        and "History is missing completed gameweeks: 2" in check.message
+        for check in checks
+    )
+    assert any(
+        not check.ok and "History is missing 2 finished fixture(s)" in check.message
+        for check in checks
+    )
+
+
+def test_validate_data_root_rejects_missing_finished_fixture(
+    tmp_path: Path,
+) -> None:
+    season_dir = _write_complete_live_archive(tmp_path)
+    for name in ("player_gw_history.parquet", "enriched.parquet"):
+        path = season_dir / name
+        pl.read_parquet(path).filter(pl.col("fixture") != 4).write_parquet(path)
+
+    checks = data_health.validate_data_root(tmp_path)
+
+    assert any(
+        not check.ok
+        and check.subject == "2026-27/live archive"
+        and "History is missing 1 finished fixture(s) for completed gameweeks: 4"
+        in check.message
+        for check in checks
+    )
+
+
+def test_validate_data_root_rejects_fixture_round_mismatch(tmp_path: Path) -> None:
+    season_dir = _write_complete_live_archive(tmp_path)
+    for name in ("player_gw_history.parquet", "enriched.parquet"):
+        path = season_dir / name
+        pl.read_parquet(path).with_columns(
+            pl.when(pl.col("fixture") == 4)
+            .then(pl.lit(1))
+            .otherwise(pl.col("round"))
+            .alias("round")
+        ).write_parquet(path)
+
+    checks = data_health.validate_data_root(tmp_path)
+
+    assert any(
+        not check.ok
+        and "History fixture rounds disagree with fixtures snapshot: 4" in check.message
+        for check in checks
+    )
+
+
+def test_validate_data_root_rejects_missing_club_from_fixture(
+    tmp_path: Path,
+) -> None:
+    season_dir = _write_complete_live_archive(tmp_path)
+    for name in ("player_gw_history.parquet", "enriched.parquet"):
+        path = season_dir / name
+        pl.read_parquet(path).filter(
+            ~((pl.col("fixture") == 4) & (~pl.col("was_home")))
+        ).write_parquet(path)
+
+    checks = data_health.validate_data_root(tmp_path)
+
+    assert any(
+        not check.ok
+        and check.subject == "2026-27/live archive"
+        and "History is missing home or away rows for 1 completed fixture(s): 4"
+        in check.message
+        for check in checks
+    )
+    assert any(
+        not check.ok
+        and check.subject == "2026-27/enriched.parquet"
+        and "Enriched history is missing home or away club rows for 1 completed "
+        "fixture(s): 4"
+        in check.message
+        for check in checks
+    )
+
+
+def test_validate_data_root_rejects_missing_starter(tmp_path: Path) -> None:
+    season_dir = _write_complete_live_archive(tmp_path)
+    for name in ("player_gw_history.parquet", "enriched.parquet"):
+        path = season_dir / name
+        pl.read_parquet(path).filter(
+            ~((pl.col("fixture") == 4) & (pl.col("element") == 201))
+        ).write_parquet(path)
+
+    checks = data_health.validate_data_root(tmp_path)
+
+    assert any(
+        not check.ok
+        and "Unexpected starter count (expected 11)" in check.message
+        and "fixture 4 (home: 10)" in check.message
+        for check in checks
+    )
+    assert any(
+        not check.ok
+        and "Implausibly low team minutes (minimum 920)" in check.message
+        and "fixture 4 (home: 900m)" in check.message
+        for check in checks
+    )
+
+
+def test_validate_data_root_rejects_missing_starter_without_starts_column(
+    tmp_path: Path,
+) -> None:
+    season_dir = _write_complete_live_archive(tmp_path)
+    for name in ("player_gw_history.parquet", "enriched.parquet"):
+        path = season_dir / name
+        pl.read_parquet(path).drop("starts").filter(
+            ~((pl.col("fixture") == 4) & (pl.col("element") == 201))
+        ).write_parquet(path)
+
+    checks = data_health.validate_data_root(tmp_path)
+
+    assert any(
+        not check.ok
+        and "Implausibly low team minutes (minimum 920)" in check.message
+        and "fixture 4 (home: 900m)" in check.message
+        for check in checks
+    )
+
+
+def test_validate_data_root_rejects_missing_early_subbed_starter(
+    tmp_path: Path,
+) -> None:
+    season_dir = _write_complete_live_archive(tmp_path)
+    for name in ("player_gw_history.parquet", "enriched.parquet"):
+        path = season_dir / name
+        frame = (
+            pl.read_parquet(path)
+            .with_columns(
+                pl.when((pl.col("fixture") == 4) & (pl.col("element") == 212))
+                .then(pl.lit(80))
+                .otherwise(pl.col("minutes"))
+                .alias("minutes")
+            )
+            .filter(~((pl.col("fixture") == 4) & (pl.col("element") == 201)))
+        )
+        frame.write_parquet(path)
+
+    checks = data_health.validate_data_root(tmp_path)
+
+    assert any(
+        not check.ok
+        and "Unexpected starter count (expected 11)" in check.message
+        and "fixture 4 (home: 10)" in check.message
+        for check in checks
+    )
+
+
+def test_validate_data_root_accepts_legitimate_red_card_match(
+    tmp_path: Path,
+) -> None:
+    season_dir = _write_complete_live_archive(tmp_path)
+    for name in ("player_gw_history.parquet", "enriched.parquet"):
+        path = season_dir / name
+        pl.read_parquet(path).with_columns(
+            pl.when((pl.col("fixture") == 4) & (pl.col("element") == 201))
+            .then(pl.lit(5))
+            .otherwise(pl.col("minutes"))
+            .alias("minutes"),
+            pl.when((pl.col("fixture") == 4) & (pl.col("element") == 201))
+            .then(pl.lit(1))
+            .otherwise(pl.col("red_cards"))
+            .alias("red_cards"),
+        ).write_parquet(path)
+
+    checks = data_health.validate_data_root(tmp_path)
+
+    assert all(check.ok for check in checks), checks
+
+
+def test_validate_data_root_accepts_postponed_and_unfinished_fixtures(
+    tmp_path: Path,
+) -> None:
+    _write_complete_live_archive(
+        tmp_path,
+        fixtures_spec=[
+            (1, 1, True, 1, 2),
+            (2, 1, True, 3, 4),
+            (3, 2, True, 1, 3),
+            (4, 2, False, 2, 4),
+            (5, None, False, 1, 4),
+            (6, 3, False, 2, 3),
+        ],
+    )
+
+    checks = data_health.validate_data_root(tmp_path)
+
+    assert all(check.ok for check in checks), checks
+
+
+def test_validate_data_root_accepts_completed_round_with_all_postponed_fixtures(
+    tmp_path: Path,
+) -> None:
+    _write_complete_live_archive(
+        tmp_path,
+        fixtures_spec=[
+            (1, 1, True, 1, 2),
+            (2, 1, True, 3, 4),
+            (3, 2, False, 1, 3),
+            (4, None, False, 2, 4),
+        ],
+    )
+
+    checks = data_health.validate_data_root(tmp_path)
+
+    assert all(check.ok for check in checks), checks
+
+
+def test_validate_data_root_rejects_completed_events_without_finished_fixtures(
+    tmp_path: Path,
+) -> None:
+    season_dir = _write_complete_live_archive(tmp_path)
+    fixtures_path = season_dir / "fixtures.parquet"
+    pl.read_parquet(fixtures_path).with_columns(
+        pl.lit(False).alias("finished")
+    ).write_parquet(fixtures_path)
+
+    checks = data_health.validate_data_root(tmp_path)
+
+    assert any(
+        not check.ok
+        and "Fixture snapshot has no finished fixtures for completed gameweeks"
+        in check.message
+        for check in checks
+    )
+
+
+def test_validate_data_root_accepts_real_2025_26_and_2026_27_snapshots() -> None:
+    data_root = Path("data")
+    if not (data_root / "2026-27" / "player_gw_history.parquet").exists():
+        pytest.skip("Local real snapshots unavailable")
+
+    checks = data_health.validate_data_root(data_root)
+    assert all(check.ok for check in checks), checks
+
+    season_25 = data_root / "2025-26"
+    if (season_25 / "player_gw_history.parquet").exists():
+        history_25 = pl.read_parquet(season_25 / "player_gw_history.parquet")
+        fixtures_25 = pl.read_parquet(season_25 / "fixtures.parquet")
+        events_25 = pl.read_parquet(season_25 / "events.parquet")
+        enriched_25 = pl.read_parquet(season_25 / "enriched.parquet")
+        assert (
+            data_health._check_history_completeness(
+                history_25,
+                fixtures_25,
+                events_25,
+                enriched_25,
+                "2025-26/live archive",
+                "2025-26/enriched.parquet",
+            )
+            == []
+        )
+        all_events_complete = events_25.with_columns(
+            pl.lit(True).alias("finished"),
+            pl.lit(True).alias("data_checked"),
+        )
+        assert (
+            data_health._check_history_completeness(
+                history_25,
+                fixtures_25,
+                all_events_complete,
+                enriched_25,
+                "2025-26/live archive",
+                "2025-26/enriched.parquet",
+            )
+            == []
+        )
