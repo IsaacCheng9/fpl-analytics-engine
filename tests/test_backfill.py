@@ -57,6 +57,94 @@ def test_adapt_vaastav_season_maps_keepers() -> None:
     assert out.to_dicts()[0]["position"] == "GK"
 
 
+def test_adapt_vaastav_season_repairs_corrupt_xgi_and_preserves_rounding() -> None:
+    raw = pl.DataFrame(
+        [
+            # Zeroed gameweek like 2022-23 GW29: both large and 0.01 rows repair.
+            {
+                **_raw_row("MID"),
+                "element": 1,
+                "round": 29,
+                "expected_goals": 0.84,
+                "expected_assists": 0.63,
+                "expected_goal_involvements": 0.0,
+            },
+            {
+                **_raw_row("DEF"),
+                "element": 2,
+                "round": 29,
+                "expected_goals": 0.01,
+                "expected_assists": 0.0,
+                "expected_goal_involvements": 0.0,
+            },
+            {
+                **_raw_row("GK"),
+                "element": 3,
+                "round": 29,
+                "expected_goals": 0.0,
+                "expected_assists": 0.0,
+                "expected_goal_involvements": 0.0,
+            },
+            # Normal gameweek: valid +/-0.01 rounding stays untouched; corrupt
+            # and null rows are reconstructed.
+            {
+                **_raw_row("MID"),
+                "element": 1,
+                "round": 30,
+                "expected_goals": 0.14,
+                "expected_assists": 0.14,
+                "expected_goal_involvements": 0.29,
+            },
+            {
+                **_raw_row("DEF"),
+                "element": 2,
+                "round": 30,
+                "expected_goals": 0.02,
+                "expected_assists": 0.0,
+                "expected_goal_involvements": 0.01,
+            },
+            {
+                **_raw_row("FWD"),
+                "element": 3,
+                "round": 30,
+                "expected_goals": 0.5,
+                "expected_assists": 0.2,
+                "expected_goal_involvements": 0.0,
+            },
+            {
+                **_raw_row("FWD"),
+                "element": 4,
+                "round": 30,
+                "expected_goals": 0.2,
+                "expected_assists": 0.1,
+                "expected_goal_involvements": None,
+            },
+        ],
+        schema_overrides={"expected_goal_involvements": pl.Float64},
+    )
+    players = pl.DataFrame(
+        {
+            "id": [1, 2, 3, 4],
+            "code": [101, 102, 103, 104],
+            "web_name": ["De Bruyne", "Saliba", "Haaland", "Saka"],
+        }
+    )
+
+    out = backfill.adapt_vaastav_season(raw, players, "2022-23")
+    by_key = {
+        (row["round"], row["element"]): row["expected_goal_involvements"]
+        for row in out.to_dicts()
+    }
+
+    assert by_key[(29, 1)] == pytest.approx(1.47)
+    assert by_key[(29, 2)] == pytest.approx(0.01)
+    assert by_key[(29, 3)] == pytest.approx(0.0)
+    assert by_key[(30, 1)] == pytest.approx(0.29)
+    assert by_key[(30, 2)] == pytest.approx(0.01)
+    assert by_key[(30, 3)] == pytest.approx(0.7)
+    assert by_key[(30, 4)] == pytest.approx(0.3)
+
+
 def test_backfill_preserves_full_current_season_snapshot(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
