@@ -1068,6 +1068,15 @@ def _extract_entry_bank(payload: dict) -> float | None:
     return round(float(raw) / 10, 1)
 
 
+def _extract_active_chip(payload: dict) -> str | None:
+    """Return the normalised active chip code from an FPL picks payload."""
+    raw = payload.get("active_chip")
+    if not isinstance(raw, str):
+        return None
+    normalised = raw.strip().lower()
+    return normalised or None
+
+
 app = FastAPI(title="FPL Analytics Engine")
 
 
@@ -1122,6 +1131,7 @@ def fpl_team(
         entry_id=entry_id,
         as_of_gw=gw,
         bank=_extract_entry_bank(payload),
+        active_chip=_extract_active_chip(payload),
         owned_elements=picks["element"].to_list(),
         picks=[FplTeamPick(**row) for row in picks.select(pick_cols).to_dicts()],
     )

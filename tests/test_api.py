@@ -230,8 +230,43 @@ def test_fpl_team_endpoint_uses_requested_event(client: TestClient) -> None:
 
     assert body["as_of_gw"] == 2
     assert body["bank"] is None
+    assert body["active_chip"] is None
     assert body["owned_elements"] == []
     assert seen == {"entry_id": 123, "event": 2}
+
+
+@pytest.mark.parametrize(
+    ("payload_extra", "expected_chip"),
+    [
+        ({"active_chip": "freehit"}, "freehit"),
+        ({"active_chip": "  FreeHit  "}, "freehit"),
+        ({"active_chip": "wildcard"}, "wildcard"),
+        ({"active_chip": "BBOOST"}, "bboost"),
+        ({"active_chip": "3xc"}, "3xc"),
+        ({"active_chip": "manager"}, "manager"),
+        ({}, None),
+        ({"active_chip": None}, None),
+        ({"active_chip": ""}, None),
+        ({"active_chip": "   "}, None),
+        ({"active_chip": 123}, None),
+        ({"active_chip": True}, None),
+        ({"active_chip": ["freehit"]}, None),
+    ],
+)
+def test_fpl_team_endpoint_extracts_active_chip(
+    client: TestClient,
+    payload_extra: dict,
+    expected_chip: str | None,
+) -> None:
+    def fake_fetch(_entry_id: int, _event: int) -> dict:
+        return {"picks": [], **payload_extra}
+
+    api.app.dependency_overrides[api.get_entry_picks_fetcher] = lambda: fake_fetch
+
+    response = client.get("/fpl-team/123")
+
+    assert response.status_code == 200
+    assert response.json()["active_chip"] == expected_chip
 
 
 @pytest.mark.parametrize(
