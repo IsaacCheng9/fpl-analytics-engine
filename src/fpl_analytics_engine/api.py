@@ -486,22 +486,24 @@ def _coerce_optional_str(value: object) -> str | None:
 
 
 def _validate_bootstrap_season(payload: dict, expected_season: str | None) -> None:
-    """Reject live bootstrap payloads whose events belong to another season.
+    """Reject live bootstrap payloads missing or mismatching season events.
 
-    Minimal synthetic payloads that omit ``events`` skip season validation so
-    compact test stubs keep working. When ``events`` is present, require a
-    valid season label from :func:`archive.detect_season` and verify it matches
-    ``expected_season``.
+    Require ``events`` to be a non-empty list of dicts whose non-empty
+    ``deadline_time`` values are strings, infer the season via
+    :func:`archive.detect_season`, and verify it matches ``expected_season``
+    when provided.
     """
-    if "events" not in payload:
-        return
-    events = payload["events"]
+    events = payload.get("events")
     if (
         not isinstance(events, list)
         or not events
         or not all(isinstance(event, dict) for event in events)
     ):
         raise ValueError("Bootstrap payload events must be a non-empty list of dicts")
+    for event in events:
+        deadline = event.get("deadline_time")
+        if deadline is not None and not isinstance(deadline, str):
+            raise ValueError("Bootstrap event deadline_time must be a string")
     detected_season = archive.detect_season(events)
     if not re.fullmatch(SEASON_PATTERN, detected_season):
         raise ValueError(f"Bootstrap payload yielded invalid season: {detected_season}")
@@ -512,6 +514,59 @@ def _validate_bootstrap_season(payload: dict, expected_season: str | None) -> No
         )
 
 
+def _reconcile_live_snapshot_with_disk(
+    live: pl.DataFrame, disk: pl.DataFrame
+) -> pl.DataFrame:
+    """Replace live rows whose positive ``code`` disagrees with disk.
+
+    Keep live-only player IDs (such as mid-season signings) and rows where
+    either snapshot lacks a positive ``code``. When both snapshots supply
+    positive codes for the same ``id`` and they disagree, keep the on-disk
+    ``players.parquet`` row so endpoints without history joins never attach
+    another player's identity or price.
+    """
+    if (
+        live.is_empty()
+        or disk.is_empty()
+        or "id" not in disk.columns
+        or "code" not in disk.columns
+    ):
+        return live
+    disk_aligned = disk.select(
+        [
+            (
+                pl.col(name).cast(dtype, strict=False).alias(name)
+                if name in disk.columns
+                else pl.lit(None, dtype=dtype).alias(name)
+            )
+            for name, dtype in LIVE_BOOTSTRAP_SCHEMA.items()
+        ]
+    ).unique(subset=["id"], keep="last", maintain_order=True)
+    mismatched = (
+        live.select("id", pl.col("code").alias("_live_code"))
+        .join(
+            disk_aligned.select("id", pl.col("code").alias("_disk_code")),
+            on="id",
+            how="inner",
+        )
+        .filter(
+            (pl.col("_live_code") > 0)
+            & (pl.col("_disk_code") > 0)
+            & (pl.col("_live_code") != pl.col("_disk_code"))
+        )
+    )
+    if mismatched.is_empty():
+        return live
+    mismatched_ids = mismatched["id"].to_list()
+    return pl.concat(
+        [
+            live.filter(~pl.col("id").is_in(mismatched_ids)),
+            disk_aligned.filter(pl.col("id").is_in(mismatched_ids)),
+        ],
+        how="vertical",
+    )
+
+
 def _parse_bootstrap_players(
     payload: object, expected_season: str | None = None
 ) -> pl.DataFrame:
@@ -519,8 +574,9 @@ def _parse_bootstrap_players(
 
     Args:
         payload: Decoded JSON payload returned by ``bootstrap-static``.
-        expected_season: Archived season label that live ``events`` must match
-            when present. Pass ``None`` to skip season comparison.
+        expected_season: Archived season label that live ``events`` must match.
+            Pass ``None`` to skip the comparison while still requiring valid
+            season metadata.
 
     Returns:
         A Polars DataFrame containing the player columns needed by API
@@ -529,7 +585,7 @@ def _parse_bootstrap_players(
         inference.
 
     Raises:
-        ValueError: If ``payload`` is not a dict, ``events`` is present with
+        ValueError: If ``payload`` is not a dict, ``events`` is missing or has
             malformed or mismatched season metadata, ``elements`` is missing or
             empty, or any element is not a dict with a positive Int64 ``id``.
     """
@@ -675,8 +731,9 @@ def _load_live_bootstrap(
     season_mismatch = False
     try:
         payload = fetcher()
-        snapshot = _parse_bootstrap_players(payload, expected_season=resolved_season)
+        parsed = _parse_bootstrap_players(payload, expected_season=resolved_season)
         events = _parse_bootstrap_events(payload)
+        snapshot = _reconcile_live_snapshot_with_disk(parsed, _load_players_snapshot())
     except _BootstrapSeasonMismatchError:
         failed = True
         season_mismatch = True

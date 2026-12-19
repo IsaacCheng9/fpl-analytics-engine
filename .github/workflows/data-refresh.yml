@@ -114,7 +114,7 @@ jobs:
           elif latest == 0:
               parts.append(f"{season} preseason snapshots")
               lines.append(
-                  f"- Initialised {season} preseason snapshots before GW1 completes "
+                  f"- Refreshed {season} preseason snapshots before GW1 completes "
                   "(no finalised player gameweek history yet)"
               )
           if next_ids:

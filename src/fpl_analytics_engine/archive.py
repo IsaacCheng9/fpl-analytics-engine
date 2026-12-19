@@ -45,11 +45,14 @@ def detect_season(events: list[dict]) -> str:
     Raises:
         ValueError: If no event carries a parseable deadline time.
     """
-    years = [
-        int(event["deadline_time"][:4])
-        for event in events
-        if event.get("deadline_time")
-    ]
+    years: list[int] = []
+    for event in events:
+        deadline = event.get("deadline_time")
+        if not deadline:
+            continue
+        if not isinstance(deadline, str) or len(deadline) < 4:
+            raise ValueError("Event deadline_time must be an ISO date string")
+        years.append(int(deadline[:4]))
     if not years:
         raise ValueError("No event deadline times to infer the season from")
     start = min(years)
@@ -130,7 +133,10 @@ def needs_season_refresh(
     missing_raw = any(
         not (season_dir / filename).exists() for filename in REQUIRED_RAW_SNAPSHOT_FILES
     )
-    stale = finalised_gw > archived_gw or missing_raw
+    missing_enriched = (
+        archived_gw > 0 and not (season_dir / "enriched.parquet").exists()
+    )
+    stale = finalised_gw > archived_gw or missing_raw or missing_enriched
     return season, archived_gw, finalised_gw, stale
 
 
