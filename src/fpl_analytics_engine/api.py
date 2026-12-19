@@ -962,9 +962,8 @@ def _attach_club_matches(
 def _live_club_matches_played(
     fixtures_data: pl.DataFrame,
     players: pl.DataFrame,
-    teams: pl.DataFrame,
     element: int,
-    latest: dict,
+    fallback_team_id: int | None,
 ) -> int | None:
     """Return a player's current club's completed league match count."""
     club_matches = fixtures.club_completed_matches(fixtures_data)
@@ -978,7 +977,7 @@ def _live_club_matches_played(
             if isinstance(raw_team, int) and not isinstance(raw_team, bool):
                 team_id = raw_team
     if team_id is None:
-        team_id = _resolve_team_id(latest, teams)
+        team_id = fallback_team_id
     if team_id is None:
         return None
     matched_club = club_matches.filter(pl.col("team") == team_id)
@@ -2019,8 +2018,8 @@ def player_detail(
         else _empty_live_status()
     )
     club_matches_played = (
-        _live_club_matches_played(fixtures_data, players, teams, element, latest)
-        if selected_season == current_season
+        _live_club_matches_played(fixtures_data, players, element, metadata.team_id)
+        if is_current_season
         else None
     )
     return PlayerDetail(
