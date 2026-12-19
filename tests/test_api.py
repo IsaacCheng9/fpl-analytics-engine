@@ -230,8 +230,43 @@ def test_fpl_team_endpoint_uses_requested_event(client: TestClient) -> None:
 
     assert body["as_of_gw"] == 2
     assert body["bank"] is None
+    assert body["active_chip"] is None
     assert body["owned_elements"] == []
     assert seen == {"entry_id": 123, "event": 2}
+
+
+@pytest.mark.parametrize(
+    ("payload_extra", "expected_chip"),
+    [
+        ({"active_chip": "freehit"}, "freehit"),
+        ({"active_chip": "  FreeHit  "}, "freehit"),
+        ({"active_chip": "wildcard"}, "wildcard"),
+        ({"active_chip": "BBOOST"}, "bboost"),
+        ({"active_chip": "3xc"}, "3xc"),
+        ({"active_chip": "manager"}, "manager"),
+        ({}, None),
+        ({"active_chip": None}, None),
+        ({"active_chip": ""}, None),
+        ({"active_chip": "   "}, None),
+        ({"active_chip": 123}, None),
+        ({"active_chip": True}, None),
+        ({"active_chip": ["freehit"]}, None),
+    ],
+)
+def test_fpl_team_endpoint_extracts_active_chip(
+    client: TestClient,
+    payload_extra: dict,
+    expected_chip: str | None,
+) -> None:
+    def fake_fetch(_entry_id: int, _event: int) -> dict:
+        return {"picks": [], **payload_extra}
+
+    api.app.dependency_overrides[api.get_entry_picks_fetcher] = lambda: fake_fetch
+
+    response = client.get("/fpl-team/123")
+
+    assert response.status_code == 200
+    assert response.json()["active_chip"] == expected_chip
 
 
 @pytest.mark.parametrize(
@@ -338,6 +373,7 @@ def test_current_context_uses_snapshot_club_and_includes_new_signings(
         "chance_of_playing_next_round": None,
         "news": None,
         "yellow_cards": None,
+        "club_matches_played": 1,
         "penalties_order": None,
         "corners_order": None,
         "direct_freekicks_order": None,
@@ -2210,6 +2246,154 @@ def test_player_detail_omits_live_snapshot_on_archived_seasons(
     assert archived_body["selected_season"] == "2025-26"
     for key in api.LIVE_STATUS_COLUMNS:
         assert archived_body[key] is None
+    assert archived_body["club_matches_played"] is None
+
+
+def test_club_matches_played_attached_across_endpoints_and_independent_of_as_of_gw(
+    client: TestClient,
+) -> None:
+    # Club 10 (Arsenal) has 19 finished league matches; Club 20 (Chelsea) has
+    # 18 finished matches plus one postponed (unfinished) match.
+    fixture_rows: list[dict] = []
+    for gw in range(1, 19):
+        fixture_rows.append(
+            {
+                "id": gw,
+                "event": gw,
+                "kickoff_time": f"2025-09-{gw:02d}T15:00:00Z",
+                "finished": True,
+                "started": True,
+                "team_h": 10 if gw % 2 == 1 else 20,
+                "team_a": 20 if gw % 2 == 1 else 10,
+                "team_h_difficulty": 3,
+                "team_a_difficulty": 3,
+            }
+        )
+    # Club 10 finishes match 19 against Club 30; Club 20's match 19 is postponed.
+    fixture_rows.extend(
+        [
+            {
+                "id": 100,
+                "event": 19,
+                "kickoff_time": "2025-12-29T15:00:00Z",
+                "finished": True,
+                "started": True,
+                "team_h": 10,
+                "team_a": 30,
+                "team_h_difficulty": 2,
+                "team_a_difficulty": 4,
+            },
+            {
+                "id": 101,
+                "event": None,
+                "kickoff_time": None,
+                "finished": False,
+                "started": False,
+                "team_h": 20,
+                "team_a": 30,
+                "team_h_difficulty": 2,
+                "team_a_difficulty": 4,
+            },
+        ]
+    )
+    current_fixtures = pl.DataFrame(fixture_rows)
+    # Point-in-time snapshot at GW2 only shows 2 finished matches - live
+    # disciplinary club_matches_played must ignore it and use current_fixtures.
+    gw2_snapshot = current_fixtures.head(2).with_columns(pl.lit(2).alias("as_of_gw"))
+
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: current_fixtures
+    api.app.dependency_overrides[api.get_fixture_snapshots] = lambda: gw2_snapshot
+    api.app.dependency_overrides[api.get_teams] = lambda: pl.DataFrame(
+        {"id": [10, 20, 30], "name": ["Arsenal", "Chelsea", "Wolves"]}
+    )
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame(
+        {
+            "id": [1, 2, 3],
+            "web_name": ["P1", "P2", "P3"],
+            "element_type": [3, 3, 2],
+            "team": [10, 20, 20],
+            "now_cost": [80, 65, 50],
+            "selected_by_percent": ["24.5", "8.0", "11.2"],
+            "yellow_cards": [4, 4, 9],
+        }
+    )
+    all_seasons = _history().with_columns(
+        pl.lit("2025-26").alias("season"),
+        pl.col("element").alias("code"),
+    )
+    api.app.dependency_overrides[api.get_all_seasons] = lambda: all_seasons
+
+    expected = {1: 19, 2: 18, 3: 18}
+    for path, params in [
+        ("/players/current-context", {}),
+        ("/players/form", {"window": 2}),
+        ("/players/form", {"window": 2, "as_of_gw": 2}),
+        ("/players/defcon", {"window": 2}),
+        ("/players/defcon-probability", {}),
+    ]:
+        response = client.get(path, params=params)
+        assert response.status_code == 200
+        by_element = {row["element"]: row for row in response.json()}
+        for element, expected_matches in expected.items():
+            assert by_element[element]["club_matches_played"] == expected_matches, (
+                path,
+                params,
+                element,
+            )
+
+    for element, expected_matches in expected.items():
+        detail = client.get(f"/players/{element}", params={"as_of_gw": 2})
+        assert detail.status_code == 200
+        assert detail.json()["club_matches_played"] == expected_matches
+
+
+def test_club_matches_played_is_none_on_archived_seasons_and_without_finished(
+    historical_client: TestClient,
+) -> None:
+    fixtures_with_finished = pl.DataFrame(
+        [
+            {
+                "id": 1,
+                "event": 1,
+                "kickoff_time": "2026-08-15T15:00:00Z",
+                "finished": True,
+                "started": True,
+                "team_h": 10,
+                "team_a": 20,
+                "team_h_difficulty": 2,
+                "team_a_difficulty": 4,
+            }
+        ]
+    )
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: fixtures_with_finished
+    api.app.dependency_overrides[api.get_teams] = lambda: pl.DataFrame(
+        {"id": [10, 20], "name": ["Arsenal", "Chelsea"]}
+    )
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame(
+        {"id": [7], "code": [500], "team": [10], "yellow_cards": [4]}
+    )
+
+    live = historical_client.get("/players/7")
+    assert live.status_code == 200
+    assert live.json()["club_matches_played"] == 1
+
+    archived = historical_client.get("/players/7", params={"season": "2025-26"})
+    assert archived.status_code == 200
+    assert archived.json()["club_matches_played"] is None
+
+    # Fixtures lacking the finished column degrade cleanly to None.
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: pl.DataFrame(
+        {
+            "event": [1],
+            "team_h": [10],
+            "team_a": [20],
+            "team_h_difficulty": [2],
+            "team_a_difficulty": [4],
+        }
+    )
+    no_finished = historical_client.get("/players/7")
+    assert no_finished.status_code == 200
+    assert no_finished.json()["club_matches_played"] is None
 
 
 def _defcon_cross_season_rows() -> tuple[pl.DataFrame, pl.DataFrame]:
@@ -3275,3 +3459,255 @@ def test_real_2026_27_historical_fdr_uses_point_in_time_snapshots() -> None:
     finally:
         api.app.dependency_overrides.clear()
         api._clear_live_bootstrap_cache()
+
+
+def test_player_detail_returns_metadata_only_for_snapshot_player_without_history(
+    historical_client: TestClient,
+) -> None:
+    archived = api.app.dependency_overrides[api.get_all_seasons]().filter(
+        ~((pl.col("season") == "2026-27") & (pl.col("element") == 7))
+    )
+    api.app.dependency_overrides[api.get_all_seasons] = lambda: archived
+    api.app.dependency_overrides[api.get_teams] = lambda: pl.DataFrame(
+        {
+            "id": [1, 2],
+            "name": ["Arsenal", "Chelsea"],
+            "short_name": ["ARS", "CHE"],
+        }
+    )
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: pl.DataFrame(
+        {
+            "id": [10, 11],
+            "event": [2, 3],
+            "kickoff_time": [
+                "2026-08-22T15:00:00Z",
+                "2026-08-29T15:00:00Z",
+            ],
+            "team_h": [1, 2],
+            "team_a": [2, 1],
+            "team_h_difficulty": [4, 3],
+            "team_a_difficulty": [4, 3],
+        }
+    )
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame(
+        {
+            "id": [70, 99],
+            "code": [500, 9900],
+            "web_name": ["ReturningSaka", "BrandNew"],
+            "element_type": [3, 2],
+            "team": [1, 2],
+            "status": ["d", "a"],
+            "chance_of_playing_next_round": [75, None],
+            "news": ["Knock", ""],
+            "yellow_cards": [1, 0],
+            "penalties_order": [1, None],
+            "corners_and_indirect_freekicks_order": [2, None],
+            "direct_freekicks_order": [None, 1],
+        }
+    )
+
+    # Returning player with prior archived seasons (matched by code) and no
+    # current-season rows yet.
+    returning = historical_client.get("/players/70", params={"as_of_gw": 1})
+    assert returning.status_code == 200
+    returning_body = returning.json()
+    assert returning_body["element"] == 70
+    assert returning_body["code"] == 500
+    assert returning_body["as_of_gw"] == 1
+    assert returning_body["web_name"] == "ReturningSaka"
+    assert returning_body["position"] == "MID"
+    assert returning_body["team_name"] == "Arsenal"
+    assert returning_body["selected_season"] == "2026-27"
+    assert returning_body["available_seasons"] == ["2024-25", "2025-26", "2026-27"]
+    assert returning_body["gameweeks"] == []
+    assert [s["season"] for s in returning_body["seasons"]] == ["2024-25", "2025-26"]
+    assert [f["gw"] for f in returning_body["next_fixtures"]] == [2, 3]
+    assert returning_body["next_fixtures"][0]["opponent_short_name"] == "CHE"
+    assert returning_body["status"] == "d"
+    assert returning_body["chance_of_playing_next_round"] == 75
+    assert returning_body["news"] == "Knock"
+    assert returning_body["yellow_cards"] == 1
+    assert returning_body["penalties_order"] == 1
+    assert returning_body["corners_order"] == 2
+    assert returning_body["direct_freekicks_order"] is None
+
+    # Brand-new signing with zero rows across every season.
+    brand_new = historical_client.get("/players/99", params={"as_of_gw": 1})
+    assert brand_new.status_code == 200
+    brand_new_body = brand_new.json()
+    assert brand_new_body["element"] == 99
+    assert brand_new_body["web_name"] == "BrandNew"
+    assert brand_new_body["position"] == "DEF"
+    assert brand_new_body["team_name"] == "Chelsea"
+    assert brand_new_body["available_seasons"] == ["2026-27"]
+    assert brand_new_body["gameweeks"] == []
+    assert brand_new_body["seasons"] == []
+    assert [f["gw"] for f in brand_new_body["next_fixtures"]] == [2, 3]
+    assert brand_new_body["next_fixtures"][0]["opponent_short_name"] == "ARS"
+    assert brand_new_body["direct_freekicks_order"] == 1
+
+    # Future cutoff validation and archived/unknown 404s remain enforced.
+    assert (
+        historical_client.get("/players/99", params={"as_of_gw": 9}).status_code == 422
+    )
+    assert (
+        historical_client.get("/players/99", params={"season": "2025-26"}).status_code
+        == 404
+    )
+    assert historical_client.get("/players/999").status_code == 404
+
+
+def test_player_detail_returns_metadata_only_before_players_first_gw_row(
+    historical_client: TestClient,
+) -> None:
+    # Remove GW1 row for element 7 in 2026-27 so their first row is GW2.
+    archived = api.app.dependency_overrides[api.get_all_seasons]().filter(
+        ~(
+            (pl.col("season") == "2026-27")
+            & (pl.col("element") == 7)
+            & (pl.col("round") == 1)
+        )
+    )
+    api.app.dependency_overrides[api.get_all_seasons] = lambda: archived
+    api.app.dependency_overrides[api.get_teams] = lambda: pl.DataFrame(
+        {
+            "id": [1, 2],
+            "name": ["Arsenal", "Chelsea"],
+            "short_name": ["ARS", "CHE"],
+        }
+    )
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: pl.DataFrame(
+        {
+            "id": [10],
+            "event": [2],
+            "kickoff_time": ["2026-08-22T15:00:00Z"],
+            "team_h": [1],
+            "team_a": [2],
+            "team_h_difficulty": [4],
+            "team_a_difficulty": [3],
+        }
+    )
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame(
+        {
+            "id": [7],
+            "code": [500],
+            "web_name": ["Saka"],
+            "element_type": [3],
+            "team": [1],
+            "status": ["a"],
+        }
+    )
+
+    gw1 = historical_client.get("/players/7", params={"as_of_gw": 1})
+    assert gw1.status_code == 200
+    body = gw1.json()
+    assert body["as_of_gw"] == 1
+    assert body["web_name"] == "Saka"
+    assert body["position"] == "MID"
+    assert body["team_name"] == "Arsenal"
+    assert body["gameweeks"] == []
+    assert [s["season"] for s in body["seasons"]] == ["2024-25", "2025-26"]
+    assert [f["gw"] for f in body["next_fixtures"]] == [2]
+
+    # GW2 returns the actual gameweek row as normal.
+    gw2 = historical_client.get("/players/7", params={"as_of_gw": 2})
+    assert gw2.status_code == 200
+    assert [row["round"] for row in gw2.json()["gameweeks"]] == [2]
+
+    # A later mid-season transfer in the live snapshot must not rewrite the
+    # player's pre-debut club or upcoming fixtures at earlier cutoffs.
+    transferred_players = pl.DataFrame(
+        {
+            "id": [7],
+            "code": [700],
+            "web_name": ["Saka"],
+            "element_type": [3],
+            "team": [2],
+        }
+    )
+    transferred_fixtures = pl.DataFrame(
+        {
+            "event": [1, 2, 2],
+            "team_h": [1, 1, 2],
+            "team_a": [2, 3, 3],
+            "team_h_difficulty": [3, 2, 4],
+            "team_a_difficulty": [4, 5, 2],
+            "finished": [True, False, False],
+        }
+    )
+    transferred_teams = pl.DataFrame(
+        {
+            "id": [1, 2, 3],
+            "name": ["Arsenal", "Chelsea", "Leeds"],
+            "short_name": ["ARS", "CHE", "LEE"],
+        }
+    )
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: transferred_players
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: transferred_fixtures
+    api.app.dependency_overrides[api.get_teams] = lambda: transferred_teams
+    gw1_transferred = historical_client.get("/players/7", params={"as_of_gw": 1})
+    assert gw1_transferred.status_code == 200
+    transferred_body = gw1_transferred.json()
+    assert transferred_body["team_name"] == "Arsenal"
+    assert [f["opponent_short_name"] for f in transferred_body["next_fixtures"]] == [
+        "LEE"
+    ]
+    assert transferred_body["next_fixtures"][0]["fdr"] == 2
+
+    # Archived season without rows at the requested cutoff still returns 404.
+    archived_no_gw1 = archived.filter(
+        ~((pl.col("season") == "2025-26") & (pl.col("round") == 1))
+    )
+    api.app.dependency_overrides[api.get_all_seasons] = lambda: archived_no_gw1
+    assert (
+        historical_client.get(
+            "/players/7", params={"season": "2025-26", "as_of_gw": 1}
+        ).status_code
+        == 404
+    )
+
+
+def test_default_snapshot_player_detail_before_first_appearance_returns_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def offline_bootstrap() -> dict:
+        raise requests.ConnectionError("offline")
+
+    monkeypatch.setattr(api.fpl_client, "get_fpl_bootstrap_live", offline_bootstrap)
+    api._clear_live_bootstrap_cache()
+
+    history = api._load_history()
+    late_arrivals = (
+        history.group_by("element")
+        .agg(
+            pl.col("round").min().alias("first_round"),
+            pl.col("web_name").first().alias("web_name"),
+        )
+        .filter(pl.col("first_round") > 1)
+        .sort("element")
+    )
+    assert not late_arrivals.is_empty()
+    late_element = int(late_arrivals["element"][0])
+    late_name = str(late_arrivals["web_name"][0])
+
+    with TestClient(api.app) as default_client:
+        response = default_client.get(
+            f"/players/{late_element}", params={"as_of_gw": 1}
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert body["element"] == late_element
+        assert body["as_of_gw"] == 1
+        assert body["web_name"] == late_name
+        assert body["position"] is not None
+        assert body["team_name"] is not None
+        assert body["gameweeks"] == []
+        assert len(body["next_fixtures"]) > 0
+        assert body["next_fixtures"][0]["gw"] >= 2
+        assert body["selected_season"] not in {s["season"] for s in body["seasons"]}
+        assert body["selected_season"] in body["available_seasons"]
+
+        assert (
+            default_client.get("/players/999999", params={"as_of_gw": 1}).status_code
+            == 404
+        )

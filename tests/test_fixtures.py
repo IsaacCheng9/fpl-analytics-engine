@@ -698,3 +698,101 @@ def test_current_fixtures_anchor_window_to_actionable_gw_during_live_round() -> 
     assert by_team[30]["next_fixture_gw"] == 5
     assert by_team[30]["next_opponent"] == 40
     assert by_team[30]["next_fdr"] == 5
+
+
+def test_club_completed_matches_distinguishes_postponements_and_dgws() -> None:
+    # Club 10 plays 19 finished matches (including a GW18 DGW) while Club 20
+    # has a postponed fixture leaving it on 18 finished matches in the same GW.
+    rows: list[dict] = []
+    # GW1..GW17: Club 10 vs Club 20 (alternating home/away) -> 17 finished each.
+    for gw in range(1, 18):
+        home, away = (10, 20) if gw % 2 == 1 else (20, 10)
+        rows.append(
+            _scheduled_fixture(
+                gw, id=gw, team_h=home, team_a=away, finished=True, started=True
+            )
+        )
+    # GW18: Club 10 plays a DGW (two finished matches vs 30 and 40);
+    # Club 20 plays once (finished vs 30) and has one postponed match (vs 40).
+    rows.extend(
+        [
+            _scheduled_fixture(
+                18, id=101, team_h=10, team_a=30, finished=True, started=True
+            ),
+            _scheduled_fixture(
+                18, id=102, team_h=40, team_a=10, finished=True, started=True
+            ),
+            _scheduled_fixture(
+                18, id=103, team_h=20, team_a=30, finished=True, started=True
+            ),
+            _scheduled_fixture(
+                None, id=104, team_h=20, team_a=40, finished=False, started=False
+            ),
+            # Scheduled GW19 fixtures (unplayed) must not be counted.
+            _scheduled_fixture(
+                19, id=105, team_h=10, team_a=20, finished=False, started=False
+            ),
+            # Live/started-but-unfinished fixture must not be counted.
+            _scheduled_fixture(
+                19, id=106, team_h=30, team_a=40, finished=False, started=True
+            ),
+        ]
+    )
+
+    counts = fixtures.club_completed_matches(pl.DataFrame(rows))
+    by_team = dict(
+        zip(
+            counts["team"].to_list(),
+            counts["club_matches_played"].to_list(),
+            strict=True,
+        )
+    )
+
+    assert counts.schema == {"team": pl.Int64, "club_matches_played": pl.Int64}
+    assert by_team[10] == 19
+    assert by_team[20] == 18
+    assert by_team[30] == 2
+    assert by_team[40] == 1
+
+
+def test_club_completed_matches_returns_zero_in_preseason() -> None:
+    preseason = pl.DataFrame(
+        [
+            _scheduled_fixture(
+                1, id=1, team_h=10, team_a=20, finished=False, started=False
+            ),
+            _scheduled_fixture(
+                2, id=2, team_h=20, team_a=30, finished=False, started=None
+            ),
+        ]
+    )
+
+    counts = fixtures.club_completed_matches(preseason)
+    by_team = dict(
+        zip(
+            counts["team"].to_list(),
+            counts["club_matches_played"].to_list(),
+            strict=True,
+        )
+    )
+
+    assert by_team == {10: 0, 20: 0, 30: 0}
+
+
+@pytest.mark.parametrize(
+    "feed",
+    [
+        pl.DataFrame(),
+        pl.DataFrame([_fixture(1, home=10, away=20, h_diff=2, a_diff=4)]),
+        pl.DataFrame([_scheduled_fixture(1, finished=None)]),
+        pl.DataFrame({"team_h": [10], "team_a": [20], "finished": ["true"]}),
+        pl.DataFrame({"team_h": ["10"], "team_a": ["20"], "finished": [True]}),
+    ],
+)
+def test_club_completed_matches_degrades_safely_on_missing_or_invalid_schema(
+    feed: pl.DataFrame,
+) -> None:
+    counts = fixtures.club_completed_matches(feed)
+
+    assert counts.is_empty()
+    assert counts.schema == {"team": pl.Int64, "club_matches_played": pl.Int64}

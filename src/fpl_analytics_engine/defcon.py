@@ -46,6 +46,16 @@ _PRIOR_DEFCON_SCHEMA: dict[str, type[pl.DataType]] = {
 }
 
 
+def _eligible_minutes(min_minutes: int) -> pl.Expr:
+    """Return a filter expression requiring positive minutes and threshold.
+
+    Enforce ``minutes > 0`` separately from ``min_minutes`` so passing
+    ``min_minutes=0`` includes any positive-minute appearance without counting
+    zero-minute unused substitutes or unavailable players as appearances.
+    """
+    return (pl.col("minutes") > 0) & (pl.col("minutes") >= min_minutes)
+
+
 def prior_season_defcon(history: pl.DataFrame, min_minutes: int = 1) -> pl.DataFrame:
     """Summarise a completed season into per-player DefCon count totals.
 
@@ -53,7 +63,7 @@ def prior_season_defcon(history: pl.DataFrame, min_minutes: int = 1) -> pl.DataF
         history: Enriched history for the previous season, carrying the stable
             cross-season player ``code``.
         min_minutes: Minimum minutes for a game to count as an eligible
-            appearance.
+            appearance; appearances always require positive minutes.
 
     Returns:
         One row per ``code`` with ``prior_count`` (sum of
@@ -68,7 +78,7 @@ def prior_season_defcon(history: pl.DataFrame, min_minutes: int = 1) -> pl.DataF
         return pl.DataFrame(schema=_PRIOR_DEFCON_SCHEMA)
 
     eligible = history.filter(
-        (pl.col("minutes") >= min_minutes)
+        _eligible_minutes(min_minutes)
         & pl.col("defcon_hit").is_not_null()
         & pl.col("defensive_contribution").is_not_null()
         & pl.col("code").is_not_null()
@@ -218,7 +228,8 @@ def defcon_probabilities(
             :func:`fpl_analytics_engine.data.prepare_history`.
         as_of_gw: Gameweek to evaluate as of; later gameweeks are ignored.
         prior_strength: Fallback prior concentration (see module docstring).
-        min_minutes: Minimum minutes for a game to count as an appearance.
+        min_minutes: Minimum minutes for a game to count as an appearance;
+            appearances always require positive minutes.
         empirical_bayes: Estimate the prior concentration per position from the
             data; falls back to ``prior_strength`` for small samples.
         min_games_for_prior: Minimum games for a player to inform the prior.
@@ -230,7 +241,7 @@ def defcon_probabilities(
     position_dtype = history.schema.get("position", pl.String)
     eligible = history.filter(
         (pl.col("round") <= as_of_gw)
-        & (pl.col("minutes") >= min_minutes)
+        & _eligible_minutes(min_minutes)
         & pl.col("defcon_hit").is_not_null()
     )
     if eligible.is_empty():
@@ -340,7 +351,7 @@ def backtest_defcon_probabilities(
         gw_range = range(1, max_round)
 
     next_hit = history.filter(
-        (pl.col("minutes") >= min_minutes) & pl.col("defcon_hit").is_not_null()
+        _eligible_minutes(min_minutes) & pl.col("defcon_hit").is_not_null()
     ).select("element", "round", pl.col("defcon_hit").alias("hit"))
 
     frames = [
@@ -537,7 +548,8 @@ def defcon_count_probabilities(
         history: Enriched per-gameweek history.
         as_of_gw: Gameweek to evaluate as of; later gameweeks are ignored.
         prior_strength: Fallback Gamma rate (in games) for small samples.
-        min_minutes: Minimum minutes for a game to count as an appearance.
+        min_minutes: Minimum minutes for a game to count as an appearance;
+            appearances always require positive minutes.
         empirical_bayes: Estimate the Gamma rate per position from the data.
         min_games_for_prior: Minimum games for a player to inform the prior.
         prior: Optional output of :func:`prior_season_defcon` for the previous
@@ -550,7 +562,7 @@ def defcon_count_probabilities(
     position_dtype = history.schema.get("position", pl.String)
     eligible = history.filter(
         (pl.col("round") <= as_of_gw)
-        & (pl.col("minutes") >= min_minutes)
+        & _eligible_minutes(min_minutes)
         & pl.col("defcon_hit").is_not_null()
     )
     if eligible.is_empty():
@@ -777,7 +789,7 @@ def backtest_defcon_count_probabilities(
         return pl.DataFrame()
 
     next_hit = history.filter(
-        (pl.col("minutes") >= min_minutes) & pl.col("defcon_hit").is_not_null()
+        _eligible_minutes(min_minutes) & pl.col("defcon_hit").is_not_null()
     ).select("element", "round", pl.col("defcon_hit").alias("hit"))
 
     frames = [
@@ -849,7 +861,7 @@ def _raw_count_calibration_rows(
         return pl.DataFrame()
 
     next_hit = history.filter(
-        (pl.col("minutes") >= min_minutes) & pl.col("defcon_hit").is_not_null()
+        _eligible_minutes(min_minutes) & pl.col("defcon_hit").is_not_null()
     ).select("element", "round", pl.col("defcon_hit").alias("hit"))
 
     frames = [
@@ -898,7 +910,8 @@ def calibrated_defcon_count_probabilities(
         history: Enriched per-gameweek history.
         as_of_gw: Gameweek to evaluate as of; later gameweeks are ignored.
         prior_strength: Forwarded to the binary and count probability models.
-        min_minutes: Minimum minutes for a game to count as an appearance.
+        min_minutes: Minimum minutes for a game to count as an appearance;
+            appearances always require positive minutes.
         empirical_bayes: Forwarded to the probability models.
         min_games_for_prior: Minimum games for a player to inform the prior.
         calibration_bins: Number of probability buckets for count calibration.

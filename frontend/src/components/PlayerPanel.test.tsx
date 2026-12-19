@@ -645,6 +645,31 @@ test("hides live availability, badges, cards, and set pieces on archived seasons
 	expect(screen.getByTitle("Primary penalty taker")).toBeInTheDocument();
 });
 
+test("clears yellow-card suspension watch once club passes the 19-match cutoff", async () => {
+	vi.mocked(fetch).mockImplementation(async (input) => {
+		const response = await mockApiFetch(input);
+		if (new URL(String(input), "http://test").pathname === "/api/") {
+			return response;
+		}
+		const detail = (await response.json()) as PlayerDetail;
+		return new Response(
+			JSON.stringify({
+				...detail,
+				status: "a",
+				yellow_cards: 4,
+				club_matches_played: 19,
+			}),
+			{ status: 200, headers: { "Content-Type": "application/json" } },
+		);
+	});
+
+	renderPanel();
+
+	expect(await screen.findByText("Yellow Cards: 4")).toBeInTheDocument();
+	expect(screen.queryByText(/suspension watch/)).not.toBeInTheDocument();
+	expect(screen.queryByText("4 YC")).not.toBeInTheDocument();
+});
+
 test("refetches stale live-season player detail on focus but keeps archived seasons immutable", async () => {
 	vi.useFakeTimers({ toFake: ["Date"] });
 	const start = new Date("2026-09-01T12:00:00Z");

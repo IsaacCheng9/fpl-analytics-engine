@@ -359,4 +359,142 @@ describe("buildCompareRows", () => {
 		expect(winningSide(availability as CompareRow)).toBeNull();
 		expect(winningSide(setPieces as CompareRow)).toBeNull();
 	});
+
+	test("renders dashes for missing history metrics on metadata-only and 404 sides without penalising against zero", () => {
+		const metadataFixtures = [
+			{
+				gw: 2,
+				opponent_name: "Arsenal",
+				opponent_short_name: "ARS",
+				was_home: true,
+				fdr: 4,
+			},
+			{
+				gw: 3,
+				opponent_name: "Hull City",
+				opponent_short_name: "HUL",
+				was_home: false,
+				fdr: 2,
+			},
+		];
+		const metadataOnlyLeft = makeSide({
+			option: {
+				element: 611,
+				web_name: "Wan-Bissaka",
+				position: "DEF",
+				team_name: "Aston Villa",
+			},
+			detail: {
+				element: 611,
+				code: 214590,
+				as_of_gw: 1,
+				web_name: "Wan-Bissaka",
+				position: "DEF",
+				team_name: "Aston Villa",
+				rolling_window: 5,
+				selected_season: "2026-27",
+				available_seasons: ["2025-26", "2026-27"],
+				next_fixtures: metadataFixtures,
+				gameweeks: [],
+				seasons: [
+					{
+						season: "2025-26",
+						games: 30,
+						minutes: 2500,
+						points: 110,
+						xg90: 0.05,
+						xa90: 0.1,
+						xgi90: 0.15,
+						points_per_million: 24.4,
+						defcon_hit_rate: 0.4,
+					},
+				],
+				status: "a",
+				chance_of_playing_next_round: null,
+				news: null,
+				yellow_cards: 0,
+				penalties_order: null,
+				corners_order: null,
+				direct_freekicks_order: null,
+			},
+		});
+		const populatedRight = makeSide({
+			detail: {
+				...(makeSide().detail as PlayerDetail),
+				as_of_gw: 1,
+				gameweeks: [
+					{
+						...(makeSide().detail as PlayerDetail).gameweeks[1],
+						round: 1,
+					},
+				],
+				seasons: [
+					{
+						season: "2026-27",
+						games: 1,
+						minutes: 90,
+						points: 8,
+						xg90: 0.4,
+						xa90: 0.2,
+						xgi90: 0.6,
+						points_per_million: 0.8,
+						defcon_hit_rate: 0,
+					},
+				],
+			},
+		});
+
+		const rows = buildCompareRows(metadataOnlyLeft, populatedRight, 5, 1, 15);
+		const rowByLabel = (label: string) =>
+			rows.find((row) => row.label === label) as CompareRow;
+
+		expect(rowByLabel("Position").left).toBe("DEF");
+		expect(rowByLabel("Team").left).toBe("Aston Villa");
+		expect(rowByLabel("FDR (Next 5)").left).toBe("3.0");
+		expect(rowByLabel("Upcoming Fixtures").left).toBe("2");
+		expect(rowByLabel("2025-26 Games").left).toBe("30");
+
+		for (const label of [
+			"Window Games",
+			"Window Minutes",
+			"Window Points",
+			"Window DefCon Hit Rate",
+			"Season Games",
+			"Season Minutes",
+			"Season Points",
+			"Season DefCon Hit Rate",
+		]) {
+			const row = rowByLabel(label);
+			expect(row.left, label).toBe("-");
+			expect(winningSide(row), label).toBeNull();
+		}
+
+		// A 404 side with no detail falls back to option metadata and dashes.
+		const notFoundLeft = makeSide({
+			option: {
+				element: 99,
+				web_name: "NewSigning",
+				position: "MID",
+				team_name: "Arsenal",
+			},
+			detail: undefined,
+		});
+		const notFoundRows = buildCompareRows(
+			notFoundLeft,
+			populatedRight,
+			5,
+			1,
+			15,
+		);
+		const nfByLabel = (label: string) =>
+			notFoundRows.find((row) => row.label === label) as CompareRow;
+
+		expect(nfByLabel("Player").left).toBe("NewSigning");
+		expect(nfByLabel("Position").left).toBe("MID");
+		expect(nfByLabel("Team").left).toBe("Arsenal");
+		expect(nfByLabel("Season Games").left).toBe("-");
+		expect(nfByLabel("Season Points").left).toBe("-");
+		expect(nfByLabel("Season Points").right).toBe("8");
+		expect(winningSide(nfByLabel("Season Points"))).toBeNull();
+	});
 });

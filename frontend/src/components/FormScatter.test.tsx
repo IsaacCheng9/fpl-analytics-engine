@@ -478,9 +478,9 @@ test("groups points by position, supports squad/shortlist colour mode, and handl
 	fireEvent.click(squadButton);
 
 	expect(squadButton).toHaveAttribute("aria-pressed", "true");
-	expect(within(region).getByText("Owned")).toBeInTheDocument();
+	expect(within(region).getByText("In Picks")).toBeInTheDocument();
 	expect(within(region).getByText("Shortlisted")).toBeInTheDocument();
-	expect(within(region).getByText("Owned & Shortlisted")).toBeInTheDocument();
+	expect(within(region).getByText("Picks & Shortlisted")).toBeInTheDocument();
 	expect(within(region).getByText("Other")).toBeInTheDocument();
 	expect(within(region).queryByText("MID")).not.toBeInTheDocument();
 
@@ -496,7 +496,7 @@ test("groups points by position, supports squad/shortlist colour mode, and handl
 		screen.queryByRole("button", { name: "Squad / Shortlist" }),
 	).not.toBeInTheDocument();
 	expect(within(region).getByText("MID")).toBeInTheDocument();
-	expect(within(region).queryByText("Owned")).not.toBeInTheDocument();
+	expect(within(region).queryByText("In Picks")).not.toBeInTheDocument();
 });
 
 test("highlights only the hovered dot across series and handles hover-then-click", async () => {
@@ -596,7 +596,7 @@ test("renders rich tooltip metrics across all modes and handles inactive state",
 	const tooltip = within(container);
 
 	expect(tooltip.getByText("Saka")).toBeInTheDocument();
-	expect(tooltip.getByText("Owned")).toBeInTheDocument();
+	expect(tooltip.getByText("In Picks")).toBeInTheDocument();
 	expect(tooltip.getByText("Shortlisted")).toBeInTheDocument();
 	expect(tooltip.getByText("Arsenal / MID / \u00a310.2m")).toBeInTheDocument();
 	expect(tooltip.getByText("Projected xGI")).toBeInTheDocument();

@@ -24,10 +24,65 @@ describe("playerStatus helpers", () => {
 
 		expect(isCardRisk(4)).toBe(true);
 		expect(isCardRisk(9)).toBe(true);
+		expect(isCardRisk(4, null)).toBe(true);
+		expect(isCardRisk(4, undefined)).toBe(true);
+		expect(isCardRisk(9, null)).toBe(true);
+		expect(isCardRisk(9, undefined)).toBe(true);
 		expect(isCardRisk(3)).toBe(false);
 		expect(isCardRisk(5)).toBe(false);
 		expect(isCardRisk(10)).toBe(false);
 		expect(isCardRisk(null)).toBe(false);
+	});
+
+	test("enforces Premier League club-match suspension cutoffs", () => {
+		// 5-yellow-card ban applies through club match 19 (at risk on 0..18 played).
+		expect(isCardRisk(4, 0)).toBe(true);
+		expect(isCardRisk(4, 18)).toBe(true);
+		expect(isCardRisk(4, 19)).toBe(false);
+		expect(isCardRisk(4, 30)).toBe(false);
+
+		// 10-yellow-card ban applies through club match 32 (at risk on 0..31 played).
+		expect(isCardRisk(9, 0)).toBe(true);
+		expect(isCardRisk(9, 19)).toBe(true);
+		expect(isCardRisk(9, 31)).toBe(true);
+		expect(isCardRisk(9, 32)).toBe(false);
+		expect(isCardRisk(9, 38)).toBe(false);
+
+		// Postponement / DGW: Club A at 19 matches is safe while Club B at 18 is at risk.
+		const clubAPlayer = { yellow_cards: 4, club_matches_played: 19 };
+		const clubBPlayer = { yellow_cards: 4, club_matches_played: 18 };
+		expect(cardRiskBadge(clubAPlayer)).toBeNull();
+		expect(cardRiskBadge(clubBPlayer)).toEqual({
+			label: "4 YC",
+			tone: "watch",
+			tooltip:
+				"4 yellow cards - 1 away from suspension (through club match 19)",
+		});
+		expect(cardRiskBadge({ yellow_cards: 9, club_matches_played: 31 })).toEqual(
+			{
+				label: "9 YC",
+				tone: "watch",
+				tooltip:
+					"9 yellow cards - 1 away from suspension (through club match 32)",
+			},
+		);
+		expect(
+			cardRiskBadge({ yellow_cards: 9, club_matches_played: 32 }),
+		).toBeNull();
+		expect(
+			formatAvailabilitySummary({
+				status: "a",
+				yellow_cards: 4,
+				club_matches_played: 19,
+			}),
+		).toBe("Available");
+		expect(
+			formatAvailabilitySummary({
+				status: "a",
+				yellow_cards: 4,
+				club_matches_played: 18,
+			}),
+		).toBe("Available (4 YC - suspension watch)");
 	});
 
 	test("builds availability badges with chance and news tooltips", () => {
@@ -80,12 +135,14 @@ describe("playerStatus helpers", () => {
 	});
 
 	test("formats card risk, set-piece duties, and compare summaries", () => {
-		expect(cardRiskBadge(4)).toEqual({
+		expect(cardRiskBadge({ yellow_cards: 4 })).toEqual({
 			label: "4 YC",
 			tone: "watch",
-			tooltip: "4 yellow cards - suspension watch",
+			tooltip:
+				"4 yellow cards - 1 away from suspension (through club match 19)",
 		});
-		expect(cardRiskBadge(2)).toBeNull();
+		expect(cardRiskBadge({ yellow_cards: 2 })).toBeNull();
+		expect(cardRiskBadge(null)).toBeNull();
 
 		expect(
 			setPieceDuties({
@@ -144,8 +201,12 @@ describe("PlayerStatusBadges", () => {
 		).toHaveTextContent("InjInjured - 0% chance: Knee injury");
 		expect(screen.getByText("4 YC")).toHaveAttribute("aria-hidden", "true");
 		expect(
-			screen.getByTitle("4 yellow cards - suspension watch"),
-		).toHaveTextContent("4 YC4 yellow cards - suspension watch");
+			screen.getByTitle(
+				"4 yellow cards - 1 away from suspension (through club match 19)",
+			),
+		).toHaveTextContent(
+			"4 YC4 yellow cards - 1 away from suspension (through club match 19)",
+		);
 		expect(screen.getByText("P")).toHaveAttribute("aria-hidden", "true");
 		expect(screen.getByTitle("Primary penalty taker")).toHaveTextContent(
 			"PPrimary penalty taker",
@@ -163,5 +224,13 @@ describe("PlayerStatusBadges", () => {
 		expect(
 			screen.getByTitle("Primary direct free-kick taker"),
 		).toHaveTextContent("FKPrimary direct free-kick taker");
+
+		rerender(
+			<PlayerStatusBadges
+				player={{ ...player, club_matches_played: 19 }}
+				mode="compact"
+			/>,
+		);
+		expect(screen.queryByText("4 YC")).not.toBeInTheDocument();
 	});
 });

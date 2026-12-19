@@ -6,6 +6,7 @@ import type {
 	FplTeamPick,
 } from "../api";
 import { fmtNum, fmtPct, fmtPctPoints, fmtPrice } from "../lib/format";
+import { formatChipLabel, normaliseActiveChip } from "../lib/fplChip";
 import {
 	availabilityTooltip,
 	cardRiskBadge,
@@ -294,7 +295,7 @@ function squadFlags(
 		});
 	}
 
-	const cardRisk = cardRiskBadge(live?.yellow_cards);
+	const cardRisk = cardRiskBadge(live);
 	if (cardRisk) {
 		flags.push({
 			label: "Card Risk",
@@ -348,6 +349,7 @@ function squadFlags(
 
 function SquadSummaryBar({
 	summary,
+	picksGw,
 	bankInput,
 	importedBank,
 	showResetBank,
@@ -356,6 +358,7 @@ function SquadSummaryBar({
 	onResetBank,
 }: {
 	summary: SquadSummary;
+	picksGw: number | null;
 	bankInput: string;
 	importedBank: number | null;
 	showResetBank: boolean;
@@ -433,7 +436,11 @@ function SquadSummaryBar({
 			<div className="flex items-center gap-2">
 				<label
 					htmlFor="squad-bank-itb"
-					title="Money in the bank, added to each player's current market price"
+					title={
+						picksGw !== null
+							? `Money in the bank from the GW${picksGw} deadline snapshot (transfers since that deadline are not reflected), added to each player's current market price`
+							: "Money in the bank from the imported deadline snapshot, added to each player's current market price"
+					}
 					className="font-medium text-xs text-zinc-600 dark:text-zinc-300"
 				>
 					Bank ({"\u00a3"}m){" "}
@@ -953,6 +960,8 @@ export function SquadInspection({
 	window,
 	asOfGw,
 	latestGw,
+	picksGw = null,
+	activeChip = null,
 	nextGw = null,
 	importedBank = null,
 	bankOverride = null,
@@ -970,6 +979,8 @@ export function SquadInspection({
 	window: number;
 	asOfGw: number | null;
 	latestGw: number;
+	picksGw?: number | null;
+	activeChip?: string | null;
 	nextGw?: number | null;
 	importedBank?: number | null;
 	bankOverride?: number | null;
@@ -1121,6 +1132,19 @@ export function SquadInspection({
 		onBankOverrideChange?.(null);
 	}
 
+	const effectiveAsOfGw = asOfGw ?? latestGw;
+	const hasGwMismatch =
+		picksGw !== null && effectiveAsOfGw > 0 && effectiveAsOfGw !== picksGw;
+	const normalisedChip = normaliseActiveChip(activeChip);
+	const isFreeHit = normalisedChip === "freehit";
+	const chipLabel = formatChipLabel(normalisedChip);
+	const picksCountPhrase =
+		picks.length === 1
+			? "this 1 pick"
+			: picks.length > 0
+				? `these ${picks.length} picks`
+				: "these picks";
+
 	return (
 		<section className="mb-4 space-y-4 rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
 			<div className="flex flex-wrap items-start justify-between gap-3">
@@ -1129,22 +1153,89 @@ export function SquadInspection({
 						Next-GW Squad Inspection
 					</h2>
 					<p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-						Current squad, scored with the same point-in-time metrics as the
-						main tables.
+						{picksGw !== null
+							? hasGwMismatch
+								? `GW${picksGw} squad picks scored with point-in-time metrics as of GW${effectiveAsOfGw}.`
+								: `GW${picksGw} squad picks scored with the same point-in-time metrics as the main tables.`
+							: "Imported squad picks scored with the same point-in-time metrics as the main tables."}
+					</p>
+					<p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+						{picksGw !== null
+							? `Picks and bank reflect the GW${picksGw} deadline snapshot. Later transfers and picks appear only after a newer gameweek is finalised and the dashboard data is refreshed.`
+							: "Picks and bank reflect the imported deadline snapshot. Later transfers and picks appear only after a newer gameweek is finalised and the dashboard data is refreshed."}
 					</p>
 				</div>
 				<div className="flex flex-wrap gap-2 text-xs">
-					<span className="rounded-full border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300">
-						As Of GW {asOfGw ?? latestGw}
+					<span
+						title={
+							picksGw !== null
+								? `Imported squad picks from the GW${picksGw} deadline snapshot`
+								: "Imported squad picks from the latest visible deadline snapshot"
+						}
+						className="rounded-full border border-sky-200 bg-sky-50 px-2.5 py-1 text-sky-800 dark:border-sky-800/70 dark:bg-sky-950/60 dark:text-sky-200"
+					>
+						{picksGw !== null
+							? `Picks GW ${picksGw} (${picks.length})`
+							: `Imported Picks (${picks.length})`}
+					</span>
+					<span
+						title={
+							hasGwMismatch
+								? `Analytical metrics use GW${effectiveAsOfGw}, while imported squad picks are from GW${picksGw}.`
+								: undefined
+						}
+						className={
+							hasGwMismatch
+								? "rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 font-medium text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/60 dark:text-amber-200"
+								: "rounded-full border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300"
+						}
+					>
+						{hasGwMismatch
+							? `Metrics As Of GW ${effectiveAsOfGw}`
+							: `As Of GW ${effectiveAsOfGw}`}
 					</span>
 					<span className="rounded-full border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300">
 						Window {window}
 					</span>
-					<span className="rounded-full border border-sky-200 bg-sky-50 px-2.5 py-1 text-sky-800 dark:border-sky-800/70 dark:bg-sky-950/60 dark:text-sky-200">
-						Current Squad {picks.length}
-					</span>
+					{isFreeHit ? (
+						<span
+							title={
+								picksGw !== null
+									? `Free Hit chip played in GW${picksGw}`
+									: "Free Hit chip played"
+							}
+							className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 font-medium text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/60 dark:text-amber-200"
+						>
+							Free Hit
+						</span>
+					) : chipLabel !== null ? (
+						<span
+							title={
+								picksGw !== null
+									? `${chipLabel} chip played in GW${picksGw}`
+									: `${chipLabel} chip played`
+							}
+							className="rounded-full border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300"
+						>
+							{chipLabel}
+						</span>
+					) : null}
 				</div>
 			</div>
+
+			{isFreeHit ? (
+				<div
+					role="status"
+					className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900 text-xs dark:border-amber-800/80 dark:bg-amber-950/50 dark:text-amber-200"
+				>
+					<strong className="font-semibold">
+						Free Hit played{picksGw !== null ? ` in GW${picksGw}` : ""}:
+					</strong>{" "}
+					{picksGw !== null ? `GW${picksGw}` : "This gameweek"} used a Free Hit
+					chip, so {picksCountPhrase} and the imported bank reflect the
+					temporary Free Hit squad rather than the manager's permanent squad.
+				</div>
+			) : null}
 
 			{loading ? (
 				<p className="text-sm text-zinc-500 dark:text-zinc-400">
@@ -1173,6 +1264,7 @@ export function SquadInspection({
 				<>
 					<SquadSummaryBar
 						summary={summary}
+						picksGw={picksGw}
 						bankInput={bankInput}
 						importedBank={importedBank}
 						showResetBank={showResetBank}

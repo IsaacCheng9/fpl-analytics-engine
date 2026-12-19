@@ -35,6 +35,7 @@ export interface FixtureContext {
 	chance_of_playing_next_round: number | null;
 	news: string | null;
 	yellow_cards: number | null;
+	club_matches_played?: number | null;
 	penalties_order: number | null;
 	corners_order: number | null;
 	direct_freekicks_order: number | null;
@@ -270,6 +271,7 @@ export interface PlayerDetail {
 	chance_of_playing_next_round: number | null;
 	news: string | null;
 	yellow_cards: number | null;
+	club_matches_played?: number | null;
 	penalties_order: number | null;
 	corners_order: number | null;
 	direct_freekicks_order: number | null;
@@ -291,6 +293,7 @@ export interface FplTeam {
 	entry_id: number;
 	as_of_gw: number;
 	bank: number | null;
+	active_chip?: string | null;
 	owned_elements: number[];
 	picks: FplTeamPick[];
 }

@@ -26,7 +26,7 @@ export function PlayerStatusBadges({
 		return null;
 	}
 	const availability = availabilityBadge(player);
-	const cardRisk = cardRiskBadge(player.yellow_cards);
+	const cardRisk = cardRiskBadge(player);
 	const allDuties = setPieceDuties(player);
 	const duties =
 		mode === "full" ? allDuties : allDuties.filter((duty) => duty.code === "P");

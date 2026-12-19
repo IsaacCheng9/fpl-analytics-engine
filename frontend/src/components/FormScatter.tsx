@@ -68,7 +68,7 @@ const OTHER_POSITION_STYLE = {
 
 const SQUAD_STYLES = {
 	other: { key: "other", label: "Other", colour: "#a1a1aa", opacity: 0.4 },
-	owned: { key: "owned", label: "Owned", colour: "#0284c7", opacity: 0.9 },
+	owned: { key: "owned", label: "In Picks", colour: "#0284c7", opacity: 0.9 },
 	shortlisted: {
 		key: "shortlisted",
 		label: "Shortlisted",
@@ -77,7 +77,7 @@ const SQUAD_STYLES = {
 	},
 	both: {
 		key: "both",
-		label: "Owned & Shortlisted",
+		label: "Picks & Shortlisted",
 		colour: "#0d9488",
 		opacity: 0.95,
 	},

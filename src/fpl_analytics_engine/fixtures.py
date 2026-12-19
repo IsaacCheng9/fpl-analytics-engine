@@ -52,6 +52,60 @@ _UPCOMING_FRAME_SCHEMA = {
     "team": pl.Int64,
     "next_fixtures": UPCOMING_FIXTURE_DTYPE,
 }
+_CLUB_MATCHES_SCHEMA = {
+    "team": pl.Int64,
+    "club_matches_played": pl.Int64,
+}
+
+
+def club_completed_matches(fixtures: pl.DataFrame) -> pl.DataFrame:
+    """Count finished league fixtures per club across home and away rows.
+
+    Use the ``finished`` flag from the current fixtures snapshot so
+    postponements and double gameweeks produce each club's true completed
+    league match count rather than a gameweek number. Clubs with only
+    scheduled ``finished == False`` rows (such as in preseason) receive ``0``.
+    Return an empty frame when ``fixtures`` is empty, lacks required columns
+    or valid dtypes, or has no non-null ``finished`` flags.
+
+    Args:
+        fixtures: Current season fixture records with ``finished``,
+            ``team_h``, and ``team_a`` columns.
+
+    Returns:
+        A frame with ``team`` (Int64) and ``club_matches_played`` (Int64),
+        sorted by ``team``.
+    """
+    required = {"finished", "team_h", "team_a"}
+    if fixtures.is_empty() or not required.issubset(fixtures.columns):
+        return pl.DataFrame(schema=_CLUB_MATCHES_SCHEMA)
+    if fixtures.schema["finished"] not in (pl.Boolean, pl.Null):
+        return pl.DataFrame(schema=_CLUB_MATCHES_SCHEMA)
+    for team_col in ("team_h", "team_a"):
+        dtype = fixtures.schema[team_col]
+        if dtype != pl.Null and not dtype.is_integer():
+            return pl.DataFrame(schema=_CLUB_MATCHES_SCHEMA)
+
+    known = fixtures.filter(pl.col("finished").is_not_null())
+    if known.is_empty():
+        return pl.DataFrame(schema=_CLUB_MATCHES_SCHEMA)
+
+    is_finished = pl.col("finished").cast(pl.Boolean).cast(pl.Int64)
+    home = known.select(
+        pl.col("team_h").cast(pl.Int64).alias("team"),
+        is_finished.alias("_finished"),
+    )
+    away = known.select(
+        pl.col("team_a").cast(pl.Int64).alias("team"),
+        is_finished.alias("_finished"),
+    )
+    return (
+        pl.concat([home, away])
+        .filter(pl.col("team").is_not_null())
+        .group_by("team")
+        .agg(pl.col("_finished").sum().cast(pl.Int64).alias("club_matches_played"))
+        .sort("team")
+    )
 
 
 def team_labels(teams: pl.DataFrame) -> pl.DataFrame:

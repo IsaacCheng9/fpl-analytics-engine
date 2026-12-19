@@ -7,6 +7,7 @@ season-to-date baseline. This is what lets :func:`backtest_flags` and
 information.
 """
 
+import math
 import random
 from typing import cast
 
@@ -34,6 +35,8 @@ VALIDATION_MIN_WINDOW_MINUTES = 270
 VALIDATION_MIN_FUTURE_MINUTES = 180
 VALIDATION_TOP_K = 20
 VALIDATION_BOOTSTRAP_REPS = 1000
+# Match the forecast horizon so overlapping multi-GW outcomes stay grouped.
+VALIDATION_BOOTSTRAP_BLOCK_SIZE = DEFAULT_VALIDATION_HORIZON
 # Ranking signals scored by the validation backtest, in display order.
 VALIDATION_SIGNALS = (
     "projected_xgi",
@@ -605,16 +608,40 @@ def backtest_form_signals(
 
 
 def _slate_slope(
-    scored: pl.DataFrame, change: pl.Expr, swing: pl.Expr, weight: pl.Expr
+    scored: pl.DataFrame,
+    change: pl.Expr,
+    swing: pl.Expr,
+    weight: pl.Expr,
+    block_size: int = VALIDATION_BOOTSTRAP_BLOCK_SIZE,
 ) -> tuple[float | None, float | None, float | None]:
     """Estimate how much of a recent swing persists, with a bootstrap CI.
 
     The slope is the weighted no-intercept regression of the realised change
     (future minus baseline) on the recent swing (window minus baseline): 1
     means the swing fully persists, 0 means players revert to their baseline.
-    Whole as-of gameweeks are resampled, because players in the same slate
-    share fixtures and are not independent.
+    Intervals use a moving-block bootstrap over contiguous blocks of sorted
+    as-of gameweeks so overlapping multi-gameweek outcomes remain grouped
+    rather than being treated as independent slates.
+
+    Args:
+        scored: Backtest frame containing an ``as_of_gw`` column.
+        change: Expression for the realised future-minus-baseline change.
+        swing: Expression for the recent window-minus-baseline swing.
+        weight: Non-negative observation weight expression.
+        block_size: Number of contiguous sorted slates per bootstrap block.
+            Clamped to ``len(pairs) // 2`` on short backtests so at least two
+            disjoint blocks exist.
+
+    Returns:
+        ``(slope, low, high)`` where ``low`` and ``high`` are the 95%
+        moving-block bootstrap bounds, or ``None`` when fewer than two slates
+        carry a non-zero swing.
+
+    Raises:
+        ValueError: If ``block_size`` is less than 1.
     """
+    if block_size < 1:
+        raise ValueError("block_size must be at least 1")
     sums = (
         scored.group_by("as_of_gw")
         .agg(
@@ -633,13 +660,30 @@ def _slate_slope(
     if not pairs:
         return None, None, None
     slope = sum(num for num, _ in pairs) / sum(den for _, den in pairs)
-    if len(pairs) < 2:
+    n_slates = len(pairs)
+    if n_slates < 2:
         return slope, None, None
+    # Cap the block length at half the sample so at least two disjoint blocks
+    # exist; larger blocks force interior slates into every draw and collapse
+    # the interval on short backtests.
+    effective_block = min(block_size, n_slates // 2)
+    blocks = [
+        pairs[start : start + effective_block]
+        for start in range(n_slates - effective_block + 1)
+    ]
+    n_blocks = math.ceil(n_slates / effective_block)
     rng = random.Random(0)
-    samples = []
+    samples: list[float] = []
     for _ in range(VALIDATION_BOOTSTRAP_REPS):
-        draw = [rng.choice(pairs) for _ in pairs]
-        samples.append(sum(pair[0] for pair in draw) / sum(pair[1] for pair in draw))
+        draw: list[tuple[float, float]] = []
+        for _ in range(n_blocks):
+            draw.extend(rng.choice(blocks))
+        draw = draw[:n_slates]
+        draw_den = sum(pair[1] for pair in draw)
+        if draw_den > 0:
+            samples.append(sum(pair[0] for pair in draw) / draw_den)
+    if not samples:
+        return slope, None, None
     samples.sort()
     low = samples[int(0.025 * len(samples))]
     high = samples[int(0.975 * len(samples)) - 1]
@@ -647,13 +691,18 @@ def _slate_slope(
 
 
 def summarise_form_validation(
-    scored: pl.DataFrame, top_k: int = VALIDATION_TOP_K
+    scored: pl.DataFrame,
+    top_k: int = VALIDATION_TOP_K,
+    block_size: int = VALIDATION_BOOTSTRAP_BLOCK_SIZE,
 ) -> dict:
     """Score each ranking signal and the persistence of recent swings.
 
     Args:
         scored: Output of :func:`backtest_form_signals`.
         top_k: Players picked per as-of gameweek by each signal.
+        block_size: Moving-block bootstrap length passed to
+            :func:`_slate_slope` (defaults to
+            ``VALIDATION_BOOTSTRAP_BLOCK_SIZE``).
 
     Returns:
         A summary with the number of predictions and gameweeks, the share of
@@ -666,7 +715,12 @@ def summarise_form_validation(
         the prediction and gameweek counts describe. Minutes persistence and
         forecasts keep every scored player, because dropping out of the side
         is itself a minutes change.
+
+    Raises:
+        ValueError: If ``block_size`` is less than 1.
     """
+    if block_size < 1:
+        raise ValueError("block_size must be at least 1")
     empty = {
         "n_predictions": 0,
         "n_gameweeks": 0,
@@ -692,12 +746,14 @@ def summarise_form_validation(
         - pl.col("season_xgi90"),
         swing=pl.col("delta_xgi90"),
         weight=pl.col("future_xgi_minutes"),
+        block_size=block_size,
     )
     minutes, _, _ = _slate_slope(
         scored,
         change=pl.col("future_mpg") - pl.col("season_mpg"),
         swing=pl.col("window_mpg") - pl.col("season_mpg"),
         weight=pl.lit(1.0),
+        block_size=block_size,
     )
 
     minutes_forecast = [
