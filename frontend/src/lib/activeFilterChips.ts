@@ -289,7 +289,7 @@ export function buildActiveFilterChips({
 	if (isPlayerTab(tab) && ownershipFilter !== "all") {
 		chips.push({
 			id: "owned-filter",
-			label: ownershipFilter === "owned" ? "Owned Only" : "Not Owned",
+			label: ownershipFilter === "owned" ? "In Picks" : "Not in Picks",
 			onClear: () => setters.ownershipFilter("all" satisfies OwnershipFilter),
 		});
 	}

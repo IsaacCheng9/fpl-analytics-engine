@@ -1,4 +1,6 @@
+import { normaliseActiveChip } from "../lib/fplChip";
 import type { OwnershipFilter } from "../state";
+import { InfoTooltip } from "./InfoTooltip";
 
 export function PlayerToolbar({
 	fplTeamId,
@@ -6,6 +8,8 @@ export function PlayerToolbar({
 	teamImportError,
 	ownedCount,
 	hasImportedTeam,
+	picksGw = null,
+	activeChip = null,
 	ownershipFilter,
 	shortlistCount,
 	isAllPlayersViewActive,
@@ -25,6 +29,8 @@ export function PlayerToolbar({
 	teamImportError: boolean;
 	ownedCount: number;
 	hasImportedTeam: boolean;
+	picksGw?: number | null;
+	activeChip?: string | null;
 	ownershipFilter: OwnershipFilter;
 	shortlistCount: number;
 	isAllPlayersViewActive: boolean;
@@ -39,6 +45,18 @@ export function PlayerToolbar({
 	onExitShortlistView: () => void;
 	onClearShortlist: () => void;
 }) {
+	const isFreeHit = normaliseActiveChip(activeChip) === "freehit";
+	const picksBadgeLabel =
+		picksGw !== null
+			? `GW${picksGw} Picks (${ownedCount})`
+			: `Imported Picks (${ownedCount})`;
+	const picksBadgeTitle =
+		picksGw !== null
+			? isFreeHit
+				? `Imported GW${picksGw} Free Hit picks and bank reflect a temporary squad rather than the permanent squad. Later transfers and picks appear only after a newer gameweek is finalised and the dashboard data is refreshed.`
+				: `Imported GW${picksGw} deadline snapshot. Later transfers and picks appear only after a newer gameweek is finalised and the dashboard data is refreshed.`
+			: "Imported deadline snapshot. Later transfers and picks appear only after a newer gameweek is finalised and the dashboard data is refreshed.";
+
 	return (
 		<>
 			<div className="mb-3 flex flex-wrap items-center justify-between gap-3">
@@ -48,7 +66,12 @@ export function PlayerToolbar({
 				<div className="flex flex-wrap items-center gap-2">
 					{fplTeamId !== null ? (
 						<span
-							className={`rounded-md border px-2.5 py-1.5 font-medium text-xs ${
+							title={
+								teamImportError || teamImportPending
+									? undefined
+									: picksBadgeTitle
+							}
+							className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 font-medium text-xs ${
 								teamImportError
 									? "border-red-200 bg-red-50 text-red-700 dark:border-red-800/70 dark:bg-red-950/60 dark:text-red-300"
 									: "border-sky-200 bg-sky-50 text-sky-800 dark:border-sky-800/70 dark:bg-sky-950/60 dark:text-sky-200"
@@ -58,7 +81,26 @@ export function PlayerToolbar({
 								? "Team Import Failed"
 								: teamImportPending
 									? "Loading Team..."
-									: `Currently Owned (${ownedCount})`}
+									: picksBadgeLabel}
+							{!teamImportError && !teamImportPending ? (
+								<InfoTooltip text={picksBadgeTitle} />
+							) : null}
+						</span>
+					) : null}
+					{fplTeamId !== null &&
+					!teamImportError &&
+					!teamImportPending &&
+					hasImportedTeam &&
+					isFreeHit ? (
+						<span
+							title={
+								picksGw !== null
+									? `GW${picksGw} used a Free Hit chip; these picks and the imported bank reflect a temporary squad rather than the manager's permanent squad.`
+									: "Free Hit chip played; these picks and the imported bank reflect a temporary squad rather than the manager's permanent squad."
+							}
+							className="rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 font-medium text-amber-800 text-xs dark:border-amber-800/70 dark:bg-amber-950/60 dark:text-amber-200"
+						>
+							Free Hit
 						</span>
 					) : null}
 					{fplTeamId !== null ? (
@@ -67,8 +109,8 @@ export function PlayerToolbar({
 							{(
 								[
 									["all", "All"] as const,
-									["owned", `Owned (${ownedCount})`] as const,
-									["not-owned", "Not Owned"] as const,
+									["owned", `In Picks (${ownedCount})`] as const,
+									["not-owned", "Not in Picks"] as const,
 								] satisfies Array<readonly [OwnershipFilter, string]>
 							).map(([value, label]) => (
 								<button

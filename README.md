@@ -259,11 +259,17 @@ open Player Detail, side-by-side 5-GW fixture strips, and a `Live Snapshot`
 section for availability and set-piece duties.
 
 A public FPL team ID can be imported from the official entry-picks endpoint,
-including the entry's in-the-bank balance (`entry_history.bank`). Imported
-ownership is labelled as `Currently Owned` because the app does not have
-historical squad state; the analytics around those players still use the chosen
-point-in-time `as_of_gw`. The table switches between all players, the imported
-squad inspection, and shortlisted players.
+including the entry's in-the-bank balance (`entry_history.bank`) and
+`active_chip`. Imported picks are labelled with their gameweek deadline
+snapshot (for example `GW15 Picks` / `Picks GW 15`, with `In Picks` / `Not in
+Picks` table filters) rather than as live ownership, because the endpoint
+reflects the latest finalised gameweek in the dashboard data and later
+transfers appear only after a newer gameweek is finalised and the data is
+refreshed. When `active_chip` is `freehit`, Squad Inspection highlights the
+temporary squad and bank with a Free Hit caveat banner. Analytical metrics
+still use the chosen point-in-time `as_of_gw` (flagged as `Metrics As Of GW N`
+when it differs from the picks gameweek). The table switches between all
+players, the imported squad inspection, and shortlisted players.
 
 Squad inspection is diagnostic rather than a solver: it splits **Starting XI**
 (ordered by position then name) from **Bench** (ordered by FPL auto-sub order
@@ -448,11 +454,11 @@ available in the live scouting view only as current fixture context.
   rates use that coverage and remain unavailable before GW16
 - Cross-season player matching uses stable FPL `code`; historical `element` IDs
   are season-local and are not safe for matching the same player across seasons
-- Current ownership, availability/news, yellow cards, set-piece duties, and
-  imported squad membership and bank balance are live/current-state overlays
-  from the official FPL API – they are not point-in-time historical fields and
-  do not change with `as_of_gw`. Archived `GET /players/{element}` requests omit
-  live-only fields
+- Current ownership, availability/news, yellow cards, and set-piece duties are
+  live bootstrap overlays from the official FPL API, and imported squad picks
+  and bank reflect the latest finalised gameweek's deadline snapshot – none of
+  these fields are point-in-time historical snapshots or change with
+  `as_of_gw`. Archived `GET /players/{element}` requests omit live-only fields
 - Curated Parquet snapshots under `data/` are committed for reproducible
   deployment and personal/non-commercial use; they are sourced from the public
   FPL API and public community archives
@@ -647,7 +653,7 @@ uv run python scripts/club_form_validation.py
 | Endpoint | Description | Parameters |
 | --- | --- | --- |
 | `GET /` | Live season, analytical readiness, next deadline, and latest completed gameweek | – |
-| `GET /fpl-team/{entry_id}` | Import a public FPL entry's currently visible squad and bank balance | Path: `entry_id`; query: `event` |
+| `GET /fpl-team/{entry_id}` | Import a public FPL entry's deadline-snapshot squad picks, bank balance, and `active_chip` | Path: `entry_id`; query: `event` |
 | `GET /players/current-context` | Current snapshot player metadata, availability, set-piece duties, and upcoming fixture context | – |
 | `GET /players/form` | Players ranked by projected xGI per gameweek, with recent-versus-season form | `window`, `position`, `min_minutes`, `min_delta`, `top_k`, `as_of_gw`, `fdr_horizon` |
 | `GET /players/form-validation` | Backtest the form ranking signals against the next gameweeks | `window`, `horizon`, `season` |
@@ -661,9 +667,10 @@ uv run python scripts/club_form_validation.py
 The analytical table endpoints accept `as_of_gw` to evaluate the point-in-time
 view as it would have looked after an earlier gameweek; it defaults to the
 latest gameweek in the data. Current ownership, availability/news, yellow cards,
-set-piece duties, and `/fpl-team/{entry_id}` squad membership are deliberately
-not point-in-time, because the FPL API exposes only live snapshots for those
-fields. The player-detail endpoint is keyed by the current-season `element` ID,
+and set-piece duties come from live FPL bootstrap snapshots, while
+`/fpl-team/{entry_id}` returns the entry's deadline-snapshot picks, bank, and
+`active_chip` for the requested or latest finalised gameweek – none of them
+track earlier `as_of_gw` cutoffs. The player-detail endpoint is keyed by the current-season `element` ID,
 tracks the player across seasons by stable `code`, and resolves `as_of_gw`
 within the selected `season`. Historical seasons default to their own latest
 gameweek and omit live-only status fields; an explicit cutoff limits that

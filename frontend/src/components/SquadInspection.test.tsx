@@ -2387,4 +2387,183 @@ describe("SquadInspection", () => {
 		expect(screen.getByText("Avg Next FDR (XI)")).toBeInTheDocument();
 		expect(screen.getByText("2.0")).toBeInTheDocument();
 	});
+
+	test("shows picks GW provenance, freshness note, and distinguishes historical As Of GW", () => {
+		render(
+			<SquadInspection
+				picks={picks}
+				formPlayers={[]}
+				currentPlayers={[]}
+				defconPlayers={[]}
+				window={5}
+				asOfGw={8}
+				latestGw={10}
+				nextGw={11}
+				picksGw={10}
+				loading={false}
+				error={false}
+				onPlayerClick={() => {}}
+				onFindReplacement={() => {}}
+			/>,
+		);
+
+		expect(screen.getByText("Picks GW 10 (3)")).toBeInTheDocument();
+		expect(screen.getByText("Metrics As Of GW 8")).toBeInTheDocument();
+		expect(
+			screen.getByText(
+				"GW10 squad picks scored with point-in-time metrics as of GW8.",
+			),
+		).toBeInTheDocument();
+		expect(
+			screen.getByText(
+				"Picks and bank reflect the GW10 deadline snapshot. Later transfers and picks appear only after a newer gameweek is finalised and the dashboard data is refreshed.",
+			),
+		).toBeInTheDocument();
+		expect(
+			screen.queryByText(/until the next deadline/i),
+		).not.toBeInTheDocument();
+		expect(screen.queryByText(/Current Squad/i)).not.toBeInTheDocument();
+		expect(screen.queryByRole("status")).not.toBeInTheDocument();
+	});
+
+	test("renders Free Hit warning banner and pill when activeChip is freehit", () => {
+		render(
+			<SquadInspection
+				picks={picks}
+				formPlayers={[]}
+				currentPlayers={[]}
+				defconPlayers={[]}
+				window={5}
+				asOfGw={10}
+				latestGw={10}
+				picksGw={10}
+				activeChip="freehit"
+				loading={false}
+				error={false}
+				onPlayerClick={() => {}}
+				onFindReplacement={() => {}}
+			/>,
+		);
+
+		expect(screen.getByText("Picks GW 10 (3)")).toBeInTheDocument();
+		expect(screen.getByText("As Of GW 10")).toBeInTheDocument();
+		expect(screen.getByText("Free Hit")).toBeInTheDocument();
+		const banner = screen.getByRole("status");
+		expect(banner).toHaveTextContent("Free Hit played in GW10:");
+		expect(banner).toHaveTextContent(
+			"GW10 used a Free Hit chip, so these 3 picks and the imported bank reflect the temporary Free Hit squad rather than the manager's permanent squad.",
+		);
+	});
+
+	test("renders neutral badge for non-Free-Hit chips without a Free Hit warning", () => {
+		const { rerender } = render(
+			<SquadInspection
+				picks={picks}
+				formPlayers={[]}
+				currentPlayers={[]}
+				defconPlayers={[]}
+				window={5}
+				asOfGw={10}
+				latestGw={10}
+				picksGw={10}
+				activeChip="wildcard"
+				loading={false}
+				error={false}
+				onPlayerClick={() => {}}
+				onFindReplacement={() => {}}
+			/>,
+		);
+
+		expect(screen.getByText("Wildcard")).toBeInTheDocument();
+		expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+		rerender(
+			<SquadInspection
+				picks={picks}
+				formPlayers={[]}
+				currentPlayers={[]}
+				defconPlayers={[]}
+				window={5}
+				asOfGw={10}
+				latestGw={10}
+				picksGw={10}
+				activeChip="3xc"
+				loading={false}
+				error={false}
+				onPlayerClick={() => {}}
+				onFindReplacement={() => {}}
+			/>,
+		);
+
+		expect(screen.getByText("Triple Captain")).toBeInTheDocument();
+		expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+		rerender(
+			<SquadInspection
+				picks={picks}
+				formPlayers={[]}
+				currentPlayers={[]}
+				defconPlayers={[]}
+				window={5}
+				asOfGw={10}
+				latestGw={10}
+				picksGw={10}
+				activeChip="  MysteryChip  "
+				loading={false}
+				error={false}
+				onPlayerClick={() => {}}
+				onFindReplacement={() => {}}
+			/>,
+		);
+
+		expect(screen.getByText("mysterychip")).toBeInTheDocument();
+		expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+		rerender(
+			<SquadInspection
+				picks={picks}
+				formPlayers={[]}
+				currentPlayers={[]}
+				defconPlayers={[]}
+				window={5}
+				asOfGw={10}
+				latestGw={10}
+				picksGw={10}
+				activeChip="constructor"
+				loading={false}
+				error={false}
+				onPlayerClick={() => {}}
+				onFindReplacement={() => {}}
+			/>,
+		);
+
+		expect(screen.getByText("constructor")).toBeInTheDocument();
+		expect(screen.queryByRole("status")).not.toBeInTheDocument();
+	});
+
+	test("falls back cleanly when picksGw is omitted", () => {
+		render(
+			<SquadInspection
+				picks={picks}
+				formPlayers={[]}
+				currentPlayers={[]}
+				defconPlayers={[]}
+				window={5}
+				asOfGw={null}
+				latestGw={10}
+				loading={false}
+				error={false}
+				onPlayerClick={() => {}}
+				onFindReplacement={() => {}}
+			/>,
+		);
+
+		expect(screen.getByText("Imported Picks (3)")).toBeInTheDocument();
+		expect(screen.getByText("As Of GW 10")).toBeInTheDocument();
+		expect(
+			screen.getByText(
+				"Picks and bank reflect the imported deadline snapshot. Later transfers and picks appear only after a newer gameweek is finalised and the dashboard data is refreshed.",
+			),
+		).toBeInTheDocument();
+	});
 });
