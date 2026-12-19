@@ -33,54 +33,61 @@ against what happened next, and the backtests below include ideas that failed.
 
 ## Screenshots
 
-<img width="3840" height="2360" alt="Attacking Form table" src="https://github.com/user-attachments/assets/b67493a1-674f-472c-9af0-ba0fea131556" />
+<img width="3840" height="2242" alt="Attacking Form table" src="https://github.com/user-attachments/assets/9c1f67dd-e57a-4a82-af27-7d3910b0eb5f" />
 
 <details>
 <summary>DefCon Form</summary>
 
-<img width="3840" height="2360" alt="DefCon Form table" src="https://github.com/user-attachments/assets/91d3a850-254c-4bca-a8e7-6e14dce890e9" />
+<img width="3840" height="2160" alt="DefCon Form table" src="https://github.com/user-attachments/assets/2c0b7fa0-7094-49cb-b9aa-67c18742521a" />
 
 </details>
 
 <details>
 <summary>DefCon Probability</summary>
 
-<img width="3840" height="2360" alt="DefCon Probability table" src="https://github.com/user-attachments/assets/2ede966d-9208-4923-9905-5a718672f918" />
+<img width="3840" height="2160" alt="DefCon Probability table" src="https://github.com/user-attachments/assets/477bff6f-ed5c-47f1-b375-7d7de2a21774" />
 
 </details>
 
 <details>
 <summary>Club Form</summary>
 
-<img width="3840" height="2960" alt="Club Form table" src="https://github.com/user-attachments/assets/e5bff89a-5c85-470d-bd3e-7d1c6b0e8f2d" />
+<img width="3840" height="2754" alt="Club Form table" src="https://github.com/user-attachments/assets/ffef5e2d-e980-4ac5-a583-de0791c6f3c0" />
+
+</details>
+
+<details>
+<summary>Squad Inspection</summary>
+
+<img width="3840" height="3170" alt="Squad Inspection view" src="https://github.com/user-attachments/assets/b25d4d73-a8f3-4e58-a5fd-d4130abfe3dc" />
 
 </details>
 
 <details>
 <summary>Research</summary>
 
-<img width="3840" height="3700" alt="Research view" src="https://github.com/user-attachments/assets/61523db7-b60c-40f4-8298-404f3d1fabd9" />
+<img width="3840" height="3710" alt="Research view" src="https://github.com/user-attachments/assets/76cef758-7634-442b-99d4-3bdcf7793bb4" />
 
 </details>
 
 <details>
 <summary>Detailed Player View</summary>
 
-<img width="3840" height="2520" alt="Detailed Player View panel" src="https://github.com/user-attachments/assets/50253fd6-a26b-4d9b-8282-bb63fd8248db" />
+<img width="3840" height="2680" alt="Detailed Player View panel" src="https://github.com/user-attachments/assets/9cb59484-055f-4d73-a289-f61f78f9f774" />
 
 </details>
 
 <details>
 <summary>Compare Players</summary>
 
-<img width="3840" height="2400" alt="Compare Players panel" src="https://github.com/user-attachments/assets/a1d2bcad-7f4a-455c-a3ef-a67feb460e85" />
+<img width="3840" height="2680" alt="Compare Players panel" src="https://github.com/user-attachments/assets/7e973211-012d-4fae-aa4a-7a28eee3f45c" />
 
 </details>
 
 <details>
 <summary>Dark Mode</summary>
 
-<img width="3840" height="2240" alt="Attacking Form in dark mode" src="https://github.com/user-attachments/assets/515f75a5-2a69-401c-ba12-0cfdafaf99d1" />
+<img width="3840" height="3034" alt="Attacking Form in dark mode with scatter chart" src="https://github.com/user-attachments/assets/9b39aad0-c7ad-4f0b-b28e-5c134513ae53" />
 
 </details>
 
