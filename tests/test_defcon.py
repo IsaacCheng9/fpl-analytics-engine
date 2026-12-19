@@ -775,6 +775,217 @@ def test_count_probabilities_skips_prior_on_def_mid_reclassification() -> None:
     assert by_el[6] == pytest.approx(base_by_el[6])
 
 
+def test_min_minutes_zero_excludes_zero_minute_rows_across_models() -> None:
+    prior_history = pl.DataFrame(
+        [
+            *[
+                _coded_count_game(10, 101, gw, count=14, minutes=90)
+                for gw in range(1, 5)
+            ],
+            *[_coded_count_game(10, 101, gw, count=0, minutes=0) for gw in (5, 6)],
+            *[
+                _coded_count_game(20, 102, gw, count=9, minutes=90)
+                for gw in range(1, 4)
+            ],
+            _coded_count_game(20, 102, 4, count=1, minutes=1),
+            *[_coded_count_game(30, 103, gw, count=0, minutes=0) for gw in range(1, 6)],
+        ],
+        schema_overrides={"defcon_hit": pl.Boolean},
+    )
+    history = pl.DataFrame(
+        [
+            # Element 1: 90m (GW1), 0m unused sub (GW2), 90m (GW3), 1m cameo (GW4).
+            _coded_count_game(1, 101, 1, count=12, minutes=90),
+            _coded_count_game(1, 101, 2, count=0, minutes=0),
+            _coded_count_game(1, 101, 3, count=11, minutes=90),
+            _coded_count_game(1, 101, 4, count=2, minutes=1),
+            # Element 2: 90m (GW1, GW2), 0m unused sub (GW3), 90m (GW4).
+            _coded_count_game(2, 102, 1, count=8, minutes=90),
+            _coded_count_game(2, 102, 2, count=10, minutes=90),
+            _coded_count_game(2, 102, 3, count=0, minutes=0),
+            _coded_count_game(2, 102, 4, count=9, minutes=90),
+            # Element 3: 0m in every gameweek.
+            *[_coded_count_game(3, 103, gw, count=0, minutes=0) for gw in range(1, 5)],
+        ],
+        schema_overrides={"defcon_hit": pl.Boolean},
+    )
+    positive_only_prior = prior_history.filter(pl.col("minutes") > 0)
+    positive_only_history = history.filter(pl.col("minutes") > 0)
+
+    prior_0 = defcon.prior_season_defcon(prior_history, min_minutes=0)
+    prior_1 = defcon.prior_season_defcon(prior_history, min_minutes=1)
+    prior_pos = defcon.prior_season_defcon(positive_only_prior, min_minutes=0)
+    assert_frame_equal(prior_0.sort("code"), prior_1.sort("code"))
+    assert_frame_equal(prior_0.sort("code"), prior_pos.sort("code"))
+    assert prior_0.sort("code")["code"].to_list() == [101, 102]
+    assert prior_0.sort("code")["prior_games"].to_list() == [4, 4]
+
+    binary_0 = defcon.defcon_probabilities(history, as_of_gw=4, min_minutes=0)
+    binary_1 = defcon.defcon_probabilities(history, as_of_gw=4, min_minutes=1)
+    binary_pos = defcon.defcon_probabilities(
+        positive_only_history, as_of_gw=4, min_minutes=0
+    )
+    assert_frame_equal(binary_0.sort("element"), binary_1.sort("element"))
+    assert_frame_equal(binary_0.sort("element"), binary_pos.sort("element"))
+    assert binary_0.sort("element")["element"].to_list() == [1, 2]
+    assert binary_0.sort("element")["games"].to_list() == [3, 3]
+
+    count_0 = defcon.defcon_count_probabilities(
+        history, as_of_gw=4, min_minutes=0, prior=prior_0
+    )
+    count_1 = defcon.defcon_count_probabilities(
+        history, as_of_gw=4, min_minutes=1, prior=prior_1
+    )
+    count_pos = defcon.defcon_count_probabilities(
+        positive_only_history, as_of_gw=4, min_minutes=0, prior=prior_pos
+    )
+    assert_frame_equal(count_0.sort("element"), count_1.sort("element"))
+    assert_frame_equal(count_0.sort("element"), count_pos.sort("element"))
+    assert count_0.sort("element")["element"].to_list() == [1, 2]
+    assert count_0.sort("element")["games"].to_list() == [3, 3]
+
+    calibrated_0 = defcon.calibrated_defcon_count_probabilities(
+        history,
+        as_of_gw=4,
+        min_minutes=0,
+        calibration_bins=1,
+        calibration_prior_strength=2,
+        prior=prior_0,
+    )
+    calibrated_1 = defcon.calibrated_defcon_count_probabilities(
+        history,
+        as_of_gw=4,
+        min_minutes=1,
+        calibration_bins=1,
+        calibration_prior_strength=2,
+        prior=prior_1,
+    )
+    calibrated_pos = defcon.calibrated_defcon_count_probabilities(
+        positive_only_history,
+        as_of_gw=4,
+        min_minutes=0,
+        calibration_bins=1,
+        calibration_prior_strength=2,
+        prior=prior_pos,
+    )
+    assert_frame_equal(calibrated_0.sort("element"), calibrated_1.sort("element"))
+    assert_frame_equal(calibrated_0.sort("element"), calibrated_pos.sort("element"))
+
+    bt_binary_0 = defcon.backtest_defcon_probabilities(history, min_minutes=0)
+    bt_binary_1 = defcon.backtest_defcon_probabilities(history, min_minutes=1)
+    bt_binary_pos = defcon.backtest_defcon_probabilities(
+        positive_only_history, min_minutes=0
+    )
+    assert_frame_equal(
+        bt_binary_0.sort("as_of_gw", "element"),
+        bt_binary_1.sort("as_of_gw", "element"),
+    )
+    assert_frame_equal(
+        bt_binary_0.sort("as_of_gw", "element"),
+        bt_binary_pos.sort("as_of_gw", "element"),
+    )
+    # Scored (element, next_round) pairs exclude 0m rows and include the 1m cameo.
+    scored_pairs = sorted(
+        zip(
+            bt_binary_0["element"].to_list(),
+            bt_binary_0["next_round"].to_list(),
+            strict=True,
+        )
+    )
+    assert scored_pairs == [(1, 3), (1, 4), (2, 2), (2, 4)]
+
+    bt_count_0 = defcon.backtest_defcon_count_probabilities(
+        history,
+        min_minutes=0,
+        calibration_bins=1,
+        calibration_prior_strength=2,
+        prior=prior_0,
+    )
+    bt_count_1 = defcon.backtest_defcon_count_probabilities(
+        history,
+        min_minutes=1,
+        calibration_bins=1,
+        calibration_prior_strength=2,
+        prior=prior_1,
+    )
+    bt_count_pos = defcon.backtest_defcon_count_probabilities(
+        positive_only_history,
+        min_minutes=0,
+        calibration_bins=1,
+        calibration_prior_strength=2,
+        prior=prior_pos,
+    )
+    assert_frame_equal(
+        bt_count_0.sort("as_of_gw", "element"),
+        bt_count_1.sort("as_of_gw", "element"),
+    )
+    assert_frame_equal(
+        bt_count_0.sort("as_of_gw", "element"),
+        bt_count_pos.sort("as_of_gw", "element"),
+    )
+    assert sorted(
+        zip(
+            bt_count_0["element"].to_list(),
+            bt_count_0["next_round"].to_list(),
+            strict=True,
+        )
+    ) == [(1, 3), (1, 4), (2, 2), (2, 4)]
+
+
+def test_min_minutes_zero_excludes_zero_minute_players_on_real_snapshots() -> None:
+    data_root = Path("data")
+    h25 = pl.read_parquet(data_root / "2025-26" / "enriched.parquet")
+    h26 = pl.read_parquet(data_root / "2026-27" / "enriched.parquet")
+    latest_gw = h26["round"].max()
+    assert isinstance(latest_gw, int)
+
+    zero_minute_codes_25 = set(
+        h25.filter(pl.col("code").is_not_null())
+        .group_by("code")
+        .agg(pl.col("minutes").sum().alias("total_minutes"))
+        .filter(pl.col("total_minutes") == 0)["code"]
+        .to_list()
+    )
+    assert zero_minute_codes_25
+
+    prior_0 = defcon.prior_season_defcon(h25, min_minutes=0)
+    prior_1 = defcon.prior_season_defcon(h25, min_minutes=1)
+    assert_frame_equal(prior_0.sort("code"), prior_1.sort("code"))
+    assert set(prior_0["code"].to_list()).isdisjoint(zero_minute_codes_25)
+
+    zero_minute_outfield_26 = set(
+        h26.filter(pl.col("defcon_hit").is_not_null())
+        .group_by("element")
+        .agg(pl.col("minutes").sum().alias("total_minutes"))
+        .filter(pl.col("total_minutes") == 0)["element"]
+        .to_list()
+    )
+    assert zero_minute_outfield_26
+
+    cal_0 = defcon.calibrated_defcon_count_probabilities(
+        h26, latest_gw, min_minutes=0, prior=prior_0
+    )
+    cal_1 = defcon.calibrated_defcon_count_probabilities(
+        h26, latest_gw, min_minutes=1, prior=prior_1
+    )
+    assert_frame_equal(
+        cal_0.sort("element"),
+        cal_1.sort("element"),
+        rel_tol=1e-12,
+        abs_tol=1e-12,
+    )
+    assert set(cal_0["element"].to_list()).isdisjoint(zero_minute_outfield_26)
+
+    bt_0 = defcon.backtest_defcon_count_probabilities(h26, min_minutes=0, prior=prior_0)
+    bt_1 = defcon.backtest_defcon_count_probabilities(h26, min_minutes=1, prior=prior_1)
+    assert_frame_equal(
+        bt_0.sort("as_of_gw", "element", "hit"),
+        bt_1.sort("as_of_gw", "element", "hit"),
+        rel_tol=1e-12,
+        abs_tol=1e-12,
+    )
+
+
 def test_backtest_real_snapshots_improve_2026_27_and_preserve_2025_26() -> None:
     data_root = Path("data")
     h24 = pl.read_parquet(data_root / "2024-25" / "enriched.parquet")
