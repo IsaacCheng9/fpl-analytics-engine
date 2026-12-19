@@ -275,13 +275,19 @@ export function PlayerPanel({
 								{liveDetail.yellow_cards !== null ? (
 									<span
 										className={
-											isCardRisk(liveDetail.yellow_cards)
+											isCardRisk(
+												liveDetail.yellow_cards,
+												liveDetail.club_matches_played,
+											)
 												? "font-medium text-amber-800 dark:text-amber-300"
 												: undefined
 										}
 									>
 										Yellow Cards: {liveDetail.yellow_cards}
-										{isCardRisk(liveDetail.yellow_cards)
+										{isCardRisk(
+											liveDetail.yellow_cards,
+											liveDetail.club_matches_played,
+										)
 											? " (suspension watch)"
 											: ""}
 									</span>

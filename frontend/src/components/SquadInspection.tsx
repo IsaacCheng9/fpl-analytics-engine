@@ -294,7 +294,7 @@ function squadFlags(
 		});
 	}
 
-	const cardRisk = cardRiskBadge(live?.yellow_cards);
+	const cardRisk = cardRiskBadge(live);
 	if (cardRisk) {
 		flags.push({
 			label: "Card Risk",

@@ -3,6 +3,7 @@ export type PlayerLiveStatus = {
 	chance_of_playing_next_round?: number | null;
 	news?: string | null;
 	yellow_cards?: number | null;
+	club_matches_played?: number | null;
 	penalties_order?: number | null;
 	corners_order?: number | null;
 	direct_freekicks_order?: number | null;
@@ -23,6 +24,10 @@ export type SetPieceDuty = {
 };
 
 export const UNAVAILABLE_STATUSES = new Set(["i", "s", "u", "n"]);
+// Premier League disciplinary cutoffs: 5 yellows through club match 19
+// (1-match ban) and 10 yellows through club match 32 (2-match ban).
+export const YELLOW_CARD_5_MATCH_CUTOFF = 19;
+export const YELLOW_CARD_10_MATCH_CUTOFF = 32;
 
 const STATUS_LABELS: Record<string, string> = {
 	a: "Available",
@@ -46,8 +51,23 @@ export function isUnavailableStatus(
 	return status != null && UNAVAILABLE_STATUSES.has(status);
 }
 
-export function isCardRisk(yellowCards: number | null | undefined): boolean {
-	return yellowCards === 4 || yellowCards === 9;
+export function isCardRisk(
+	yellowCards: number | null | undefined,
+	clubMatchesPlayed?: number | null,
+): boolean {
+	if (yellowCards === 4) {
+		return (
+			clubMatchesPlayed == null ||
+			clubMatchesPlayed < YELLOW_CARD_5_MATCH_CUTOFF
+		);
+	}
+	if (yellowCards === 9) {
+		return (
+			clubMatchesPlayed == null ||
+			clubMatchesPlayed < YELLOW_CARD_10_MATCH_CUTOFF
+		);
+	}
+	return false;
 }
 
 export function statusLabel(status: string | null | undefined): string | null {
@@ -99,15 +119,20 @@ export function availabilityBadge(
 }
 
 export function cardRiskBadge(
-	yellowCards: number | null | undefined,
+	player: PlayerLiveStatus | null | undefined,
 ): StatusBadge | null {
-	if (!isCardRisk(yellowCards)) {
+	if (!player || !isCardRisk(player.yellow_cards, player.club_matches_played)) {
 		return null;
 	}
+	const yellowCards = player.yellow_cards;
+	const cutoff =
+		yellowCards === 4
+			? YELLOW_CARD_5_MATCH_CUTOFF
+			: YELLOW_CARD_10_MATCH_CUTOFF;
 	return {
 		label: `${yellowCards} YC`,
 		tone: "watch",
-		tooltip: `${yellowCards} yellow cards - suspension watch`,
+		tooltip: `${yellowCards} yellow cards - 1 away from suspension (through club match ${cutoff})`,
 	};
 }
 
@@ -154,7 +179,7 @@ export function formatAvailabilitySummary(player: PlayerLiveStatus): string {
 	if (!label) {
 		return "-";
 	}
-	const cardSuffix = isCardRisk(player.yellow_cards)
+	const cardSuffix = isCardRisk(player.yellow_cards, player.club_matches_played)
 		? `${player.yellow_cards} YC - suspension watch`
 		: null;
 	if (player.status === "a") {

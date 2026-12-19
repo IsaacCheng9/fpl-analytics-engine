@@ -421,7 +421,9 @@ describe("nullable numeric column sorting", () => {
 		).toBeInTheDocument();
 		expect(screen.getByText("75%")).toHaveAttribute("aria-hidden", "true");
 		expect(
-			screen.getByTitle("4 yellow cards - suspension watch"),
+			screen.getByTitle(
+				"4 yellow cards - 1 away from suspension (through club match 19)",
+			),
 		).toBeInTheDocument();
 		expect(screen.getByText("4 YC")).toHaveAttribute("aria-hidden", "true");
 		expect(screen.getByText("Saka")).toHaveClass("min-w-0", "truncate");
