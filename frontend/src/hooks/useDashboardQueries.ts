@@ -14,7 +14,10 @@ import {
 	fetchMeta,
 } from "../api";
 import { defaultEvidenceSeason, evidenceSeasons } from "../lib/evidenceSeason";
-import { LIVE_TEAM_STALE_TIME_MS } from "../queryClient";
+import {
+	LIVE_TEAM_STALE_TIME_MS,
+	SNAPSHOT_QUERY_OPTIONS,
+} from "../queryClient";
 import {
 	clampWindowSize,
 	defaultMinGames,
@@ -55,17 +58,22 @@ export function useDashboardQueries(urlState: UrlState) {
 		evidenceSeason: evidenceSeasonChoice,
 	} = urlState;
 
+	// Share the 15-minute default so overnight tabs pick up new deployment
+	// metadata (latest_gw, season, next_deadline) alongside live-overlay views.
 	const meta = useQuery({ queryKey: ["meta"], queryFn: fetchMeta });
 	const analyticsReady = meta.data?.data_status === "ready";
 	const latestGw = meta.data?.latest_gw ?? 0;
-	const gameweeksPlayed = asOfGw ?? latestGw;
+	const liveSeason = meta.data?.season ?? "";
+	const resolvedAsOfGw = asOfGw ?? latestGw;
+	const gameweeksPlayed = resolvedAsOfGw;
 	const maxWindow = maxWindowSize(gameweeksPlayed);
 	const windowSize =
 		windowSizeChoice === null
 			? defaultWindowSize(gameweeksPlayed)
 			: clampWindowSize(windowSizeChoice, maxWindow);
 	const minGames = minGamesChoice ?? defaultMinGames(gameweeksPlayed);
-	const compareGameweeksPlayed = compareAsOfGw ?? latestGw;
+	const resolvedCompareAsOfGw = compareAsOfGw ?? latestGw;
+	const compareGameweeksPlayed = resolvedCompareAsOfGw;
 	const effectiveCompareWindow = clampWindowSize(
 		compareWindow,
 		maxWindowSize(compareGameweeksPlayed),
@@ -78,6 +86,7 @@ export function useDashboardQueries(urlState: UrlState) {
 		queryFn: () => fetchFplTeam(fplTeamId as number, null),
 		enabled: analyticsReady && fplTeamId !== null,
 		staleTime: LIVE_TEAM_STALE_TIME_MS,
+		refetchOnWindowFocus: true,
 	});
 	const importedTeam =
 		fplTeamQuery.data?.entry_id === fplTeamId ? fplTeamQuery.data : undefined;
@@ -128,14 +137,18 @@ export function useDashboardQueries(urlState: UrlState) {
 			fetchDefconProbability({ position: "", minGames: 0, asOfGw }),
 		enabled: analyticsReady && tab === "defconProb",
 	});
+	// Club form reads only archived snapshots with no live bootstrap overlay.
+	// Key by season and resolved gameweek, and send the same explicit cutoff
+	// so a mid-deployment refresh never stores a newer GW under an older key.
 	const clubQuery = useQuery({
-		queryKey: ["clubs", windowSize, asOfGw],
-		queryFn: () => fetchClubForm({ window: windowSize, asOfGw }),
+		queryKey: ["clubs", liveSeason, windowSize, resolvedAsOfGw],
+		queryFn: () =>
+			fetchClubForm({ window: windowSize, asOfGw: resolvedAsOfGw }),
 		enabled: analyticsReady && tab === "clubs",
-		placeholderData: keepSameAsOfGwData(asOfGw),
+		placeholderData: keepSameAsOfGwData(resolvedAsOfGw),
+		...SNAPSHOT_QUERY_OPTIONS,
 	});
 
-	const liveSeason = meta.data?.season ?? "";
 	const availableEvidenceSeasons = liveSeason
 		? evidenceSeasons(liveSeason)
 		: [];
@@ -145,25 +158,31 @@ export function useDashboardQueries(urlState: UrlState) {
 			availableEvidenceSeasons.includes(evidenceSeasonChoice))
 			? evidenceSeasonChoice
 			: defaultEvidenceSeason(liveSeason, latestGw);
+	const validationSnapshotGw = evidenceSeason === liveSeason ? latestGw : null;
 	// Keep the previous season on screen while a newly selected one loads, so
-	// the season selector stays put.
+	// the season selector stays put. Validation endpoints read archived
+	// snapshots only and never carry live bootstrap overlays; include latestGw
+	// only for the live season so archived seasons stay cached while active.
 	const defconValidationQuery = useQuery({
-		queryKey: ["defconValidation", evidenceSeason],
+		queryKey: ["defconValidation", evidenceSeason, validationSnapshotGw],
 		queryFn: () => fetchDefconProbabilityValidation({ season: evidenceSeason }),
 		enabled: analyticsReady && tab === "evidence",
 		placeholderData: keepPreviousData,
+		...SNAPSHOT_QUERY_OPTIONS,
 	});
 	const formValidationQuery = useQuery({
-		queryKey: ["formValidation", evidenceSeason],
+		queryKey: ["formValidation", evidenceSeason, validationSnapshotGw],
 		queryFn: () => fetchFormValidation({ season: evidenceSeason }),
 		enabled: analyticsReady && tab === "evidence",
 		placeholderData: keepPreviousData,
+		...SNAPSHOT_QUERY_OPTIONS,
 	});
 	const clubValidationQuery = useQuery({
-		queryKey: ["clubValidation", evidenceSeason],
+		queryKey: ["clubValidation", evidenceSeason, validationSnapshotGw],
 		queryFn: () => fetchClubFormValidation({ season: evidenceSeason }),
 		enabled: analyticsReady && tab === "evidence",
 		placeholderData: keepPreviousData,
+		...SNAPSHOT_QUERY_OPTIONS,
 	});
 
 	const squadFormQuery = useQuery({
@@ -222,10 +241,19 @@ export function useDashboardQueries(urlState: UrlState) {
 		enabled: analyticsReady && compareOpen,
 	});
 	const compareClubQuery = useQuery({
-		queryKey: ["clubs", effectiveCompareWindow, compareAsOfGw],
+		queryKey: [
+			"clubs",
+			liveSeason,
+			effectiveCompareWindow,
+			resolvedCompareAsOfGw,
+		],
 		queryFn: () =>
-			fetchClubForm({ window: effectiveCompareWindow, asOfGw: compareAsOfGw }),
+			fetchClubForm({
+				window: effectiveCompareWindow,
+				asOfGw: resolvedCompareAsOfGw,
+			}),
 		enabled: analyticsReady && compareOpen,
+		...SNAPSHOT_QUERY_OPTIONS,
 	});
 
 	const comparePlayerOptions = useMemo(

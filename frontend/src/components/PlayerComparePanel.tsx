@@ -179,7 +179,10 @@ export function PlayerComparePanel({
 	const isLoading =
 		canCompare &&
 		(contextLoading || leftQuery.isPending || rightQuery.isPending);
-	const isError = contextError || leftFatalError || rightFatalError;
+	const isError =
+		contextError ||
+		(leftFatalError && leftQuery.data === undefined) ||
+		(rightFatalError && rightQuery.data === undefined);
 	const dialogRef = useRef<HTMLDivElement>(null);
 	const onCloseRef = useRef(onClose);
 	onCloseRef.current = onClose;

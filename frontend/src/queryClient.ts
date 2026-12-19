@@ -1,7 +1,20 @@
 import { QueryClient } from "@tanstack/react-query";
 import { ApiError } from "./api";
 
+// Match the backend LIVE_BOOTSTRAP_TTL_SECONDS (900s) and CDN edge cache TTL
+// for endpoints overlaid with live FPL bootstrap data.
+export const LIVE_OVERLAY_STALE_TIME_MS = 15 * 60_000;
+
+// Keep live FPL team imports fresher because entry picks hit the FPL API
+// directly with no edge caching.
 export const LIVE_TEAM_STALE_TIME_MS = 60_000;
+
+// Keep immutable snapshot queries (club form, backtest validation, and
+// archived-season player detail) fresh for the lifetime of a deployment.
+export const SNAPSHOT_QUERY_OPTIONS = {
+	staleTime: Number.POSITIVE_INFINITY,
+	refetchOnWindowFocus: false,
+} as const;
 
 // Skip retries on 4xx client errors (e.g. unknown FPL team ID) and cap
 // retries for transient network or 5xx failures.
@@ -15,14 +28,16 @@ export function shouldRetryQuery(
 	return failureCount < 2;
 }
 
-// Snapshot-backed API endpoints are immutable for the lifetime of a
-// deployment, so keep them fresh across tab switches and window focus changes.
+// Default to the 15-minute live-overlay TTL and refetch stale queries on
+// window focus so idle tabs pick up refreshed prices, availability, and new
+// deployment metadata without redundant fetches while fresh. Immutable
+// snapshot endpoints override these defaults with SNAPSHOT_QUERY_OPTIONS.
 export function createQueryClient(): QueryClient {
 	return new QueryClient({
 		defaultOptions: {
 			queries: {
-				staleTime: Number.POSITIVE_INFINITY,
-				refetchOnWindowFocus: false,
+				staleTime: LIVE_OVERLAY_STALE_TIME_MS,
+				refetchOnWindowFocus: true,
 				retry: shouldRetryQuery,
 			},
 		},
