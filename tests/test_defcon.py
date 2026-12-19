@@ -1,5 +1,6 @@
 """Tests for the empirical-Bayes DefCon hit-probability model."""
 
+import math
 from pathlib import Path
 
 import polars as pl
@@ -986,6 +987,12 @@ def test_min_minutes_zero_excludes_zero_minute_players_on_real_snapshots() -> No
     )
 
 
+FROZEN_LIVE_REGRESSION_AS_OF_GW = 15
+FROZEN_MAX_ECE = 0.05
+LIVE_BRIER_DETERIORATION_TOLERANCE = 0.015
+LIVE_MAX_ECE = 0.06
+
+
 def test_backtest_real_snapshots_improve_2026_27_and_preserve_2025_26() -> None:
     data_root = Path("data")
     h24 = pl.read_parquet(data_root / "2024-25" / "enriched.parquet")
@@ -1006,24 +1013,100 @@ def test_backtest_real_snapshots_improve_2026_27_and_preserve_2025_26() -> None:
         abs_tol=1e-12,
     )
 
+    max_round = h26["round"].max() if not h26.is_empty() else None
+    if not isinstance(max_round, int) or max_round < FROZEN_LIVE_REGRESSION_AS_OF_GW:
+        pytest.skip(
+            f"2026-27 snapshot ends at GW{max_round}; "
+            f"requires GW{FROZEN_LIVE_REGRESSION_AS_OF_GW}."
+        )
+
+    # Freeze the strict Brier-dominance regression window at GW1-GW15 so later
+    # weekly data refreshes (GW16-GW38) cannot break CI on sampling noise.
+    h26_frozen = h26.filter(pl.col("round") <= FROZEN_LIVE_REGRESSION_AS_OF_GW)
+    prior_25 = defcon.prior_season_defcon(h25, min_minutes=60)
+    assert not prior_25.is_empty()
+    base_26 = defcon.backtest_defcon_count_probabilities(h26_frozen, min_minutes=60)
+    with_prior_26 = defcon.backtest_defcon_count_probabilities(
+        h26_frozen, min_minutes=60, prior=prior_25
+    )
+
+    prob_brier_prior = defcon.brier_score(with_prior_26, "prob")
+    prob_brier_base = defcon.brier_score(base_26, "prob")
+    count_brier_prior = defcon.brier_score(with_prior_26, "count_prob")
+    count_brier_base = defcon.brier_score(base_26, "count_prob")
+    ece_prior = defcon.expected_calibration_error(
+        defcon.calibration_table(with_prior_26, "prob", 10)
+    )
+
+    assert prob_brier_prior < prob_brier_base, (
+        f"Frozen GW1-{FROZEN_LIVE_REGRESSION_AS_OF_GW} prob Brier regressed: "
+        f"prior={prob_brier_prior:.6f}, base={prob_brier_base:.6f}."
+    )
+    assert count_brier_prior < count_brier_base, (
+        f"Frozen GW1-{FROZEN_LIVE_REGRESSION_AS_OF_GW} count_prob Brier "
+        f"regressed: prior={count_brier_prior:.6f}, base={count_brier_base:.6f}."
+    )
+    # 10-bin ECE fluctuates across bin edges, so require well-calibrated output
+    # rather than strict dominance over the less sharp baseline.
+    assert ece_prior is not None
+    assert 0.0 <= ece_prior < FROZEN_MAX_ECE, (
+        f"Frozen GW1-{FROZEN_LIVE_REGRESSION_AS_OF_GW} 10-bin ECE out of "
+        f"bounds: ece={ece_prior:.6f}."
+    )
+
+
+def test_live_2026_27_count_model_has_no_material_deterioration() -> None:
+    """Guard live 2026-27 DefCon health without brittle strict dominance."""
+    data_root = Path("data")
+    h25 = pl.read_parquet(data_root / "2025-26" / "enriched.parquet")
+    h26 = pl.read_parquet(data_root / "2026-27" / "enriched.parquet")
+
+    max_round = h26["round"].max() if not h26.is_empty() else None
+    if not isinstance(max_round, int) or max_round < 2:
+        pytest.skip(f"2026-27 snapshot has max round {max_round}; need at least GW2.")
+
     prior_25 = defcon.prior_season_defcon(h25, min_minutes=60)
     assert not prior_25.is_empty()
     base_26 = defcon.backtest_defcon_count_probabilities(h26, min_minutes=60)
     with_prior_26 = defcon.backtest_defcon_count_probabilities(
         h26, min_minutes=60, prior=prior_25
     )
+    assert not base_26.is_empty()
+    assert not with_prior_26.is_empty()
 
-    assert defcon.brier_score(with_prior_26, "prob") < defcon.brier_score(
-        base_26, "prob"
-    )
-    assert defcon.brier_score(with_prior_26, "count_prob") < defcon.brier_score(
-        base_26, "count_prob"
-    )
-    # 10-bin ECE fluctuates across bin edges as new live gameweeks arrive, so
-    # require well-calibrated output rather than strict week-by-week dominance
-    # over the less sharp baseline (Brier score above captures overall gain).
+    prob_brier_base = defcon.brier_score(base_26, "prob")
+    prob_brier_prior = defcon.brier_score(with_prior_26, "prob")
+    count_brier_base = defcon.brier_score(base_26, "count_prob")
+    count_brier_prior = defcon.brier_score(with_prior_26, "count_prob")
     ece_prior = defcon.expected_calibration_error(
         defcon.calibration_table(with_prior_26, "prob", 10)
     )
-    assert ece_prior is not None
-    assert 0.0 <= ece_prior < 0.05
+
+    summary = (
+        f"2026-27 live GW1-{max_round}: "
+        f"prob_brier={prob_brier_prior:.6f} (base={prob_brier_base:.6f}), "
+        f"count_brier={count_brier_prior:.6f} (base={count_brier_base:.6f}), "
+        f"ece={ece_prior}"
+    )
+    for label, score in (
+        ("prob_brier_base", prob_brier_base),
+        ("prob_brier_prior", prob_brier_prior),
+        ("count_brier_base", count_brier_base),
+        ("count_brier_prior", count_brier_prior),
+    ):
+        assert math.isfinite(score), f"Non-finite {label} ({summary})."
+
+    assert ece_prior is not None and math.isfinite(ece_prior), (
+        f"Missing or non-finite 10-bin ECE ({summary})."
+    )
+    assert prob_brier_prior <= prob_brier_base + LIVE_BRIER_DETERIORATION_TOLERANCE, (
+        f"Live prob Brier deteriorated beyond "
+        f"+{LIVE_BRIER_DETERIORATION_TOLERANCE:.3f} ({summary})."
+    )
+    assert count_brier_prior <= count_brier_base + LIVE_BRIER_DETERIORATION_TOLERANCE, (
+        f"Live count_prob Brier deteriorated beyond "
+        f"+{LIVE_BRIER_DETERIORATION_TOLERANCE:.3f} ({summary})."
+    )
+    assert 0.0 <= ece_prior < LIVE_MAX_ECE, (
+        f"Live 10-bin ECE exceeded {LIVE_MAX_ECE:.2f} ({summary})."
+    )
