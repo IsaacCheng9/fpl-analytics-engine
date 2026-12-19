@@ -1191,8 +1191,9 @@ test("imports an FPL team and filters owned players", async () => {
 	fireEvent.click(screen.getByRole("button", { name: "Import" }));
 
 	await waitFor(() => {
-		expect(screen.getByText("Currently Owned (2)")).toBeInTheDocument();
+		expect(screen.getByText("GW38 Picks (2)")).toBeInTheDocument();
 	});
+	expect(screen.queryByText(/Currently Owned/)).not.toBeInTheDocument();
 	await waitFor(() => {
 		const params = new URLSearchParams(window.location.search);
 		expect(params.get("fpl_team")).toBe("123");
@@ -1269,7 +1270,7 @@ test("rejects imported-team data whose returned entry ID does not match", async 
 	});
 	fireEvent.click(screen.getByRole("button", { name: "Import" }));
 	await waitFor(() => {
-		expect(screen.getByText("Currently Owned (2)")).toBeInTheDocument();
+		expect(screen.getByText("GW38 Picks (2)")).toBeInTheDocument();
 	});
 
 	vi.mocked(fetch).mockImplementation((input) => {
@@ -1291,7 +1292,7 @@ test("rejects imported-team data whose returned entry ID does not match", async 
 	await waitFor(() => {
 		expect(screen.getByText("Team Import Failed")).toBeInTheDocument();
 	});
-	expect(screen.queryByText("Currently Owned (2)")).not.toBeInTheDocument();
+	expect(screen.queryByText("GW38 Picks (2)")).not.toBeInTheDocument();
 	expect(screen.getByRole("button", { name: "Owned (0)" })).toBeDisabled();
 });
 
@@ -1307,7 +1308,7 @@ test("opens a current squad inspection view from an imported FPL team", async ()
 	});
 	fireEvent.click(screen.getByRole("button", { name: "Import" }));
 	await waitFor(() => {
-		expect(screen.getByText("Currently Owned (2)")).toBeInTheDocument();
+		expect(screen.getByText("GW38 Picks (2)")).toBeInTheDocument();
 	});
 
 	fireEvent.click(screen.getByRole("button", { name: "Squad View (2)" }));
@@ -1916,7 +1917,7 @@ test("defaults player comparison to imported owned players", async () => {
 	});
 	fireEvent.click(screen.getByRole("button", { name: "Import" }));
 	await waitFor(() => {
-		expect(screen.getByText("Currently Owned (2)")).toBeInTheDocument();
+		expect(screen.getByText("GW38 Picks (2)")).toBeInTheDocument();
 	});
 
 	fireEvent.click(screen.getByRole("button", { name: "Compare Players" }));
@@ -3846,4 +3847,50 @@ test("passes meta.next_gw to SquadInspection so mid-GW snapshots avoid false BGW
 		"Starting XI aligns with current projections and availability.",
 	);
 	expect(startSitPanel).not.toHaveTextContent("BGW");
+});
+
+test("surfaces picks GW provenance, Free Hit caveat, and historical GW distinction in squad view", async () => {
+	vi.mocked(fetch).mockImplementation((input) => {
+		if (String(input).includes("/fpl-team/123")) {
+			return Promise.resolve(
+				new Response(
+					JSON.stringify({
+						...importedTeam,
+						bank: 2.4,
+						active_chip: "freehit",
+					}),
+					{
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					},
+				),
+			);
+		}
+		return mockApiFetch(input);
+	});
+
+	window.history.replaceState(null, "", "/?as_of_gw=30&fpl_team=123");
+	render(withProviders(<App />));
+
+	await waitFor(() => {
+		expect(screen.getByText("GW38 Picks (2)")).toBeInTheDocument();
+	});
+	expect(screen.queryByText(/Currently Owned/)).not.toBeInTheDocument();
+	expect(screen.getByText("Free Hit")).toBeInTheDocument();
+
+	fireEvent.click(screen.getByRole("button", { name: "Squad View (2)" }));
+
+	await screen.findByText("Next-GW Squad Inspection");
+	expect(screen.getByText("Picks GW 38 (2)")).toBeInTheDocument();
+	expect(screen.getByText("Metrics As Of GW 30")).toBeInTheDocument();
+	expect(
+		screen.getByText(
+			/Picks and bank reflect the GW38 deadline snapshot; transfers made since that deadline/,
+		),
+	).toBeInTheDocument();
+	const warning = screen.getByRole("status");
+	expect(warning).toHaveTextContent("Free Hit active in GW38:");
+	expect(warning).toHaveTextContent(
+		"GW38 used a Free Hit chip, so these 2 picks and the imported bank reflect the temporary Free Hit squad rather than the manager's permanent squad.",
+	);
 });

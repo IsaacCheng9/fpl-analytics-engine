@@ -183,6 +183,7 @@ export default function App() {
 		minGames,
 		isSquadViewActive,
 		fplTeamQuery,
+		importedTeam,
 		teamImportIdentityError,
 		ownedElements,
 		ownedElementList,
@@ -1035,6 +1036,8 @@ export default function App() {
 						teamImportError={fplTeamQuery.isError || teamImportIdentityError}
 						ownedCount={ownedCount}
 						hasImportedTeam={hasImportedTeam}
+						picksGw={importedTeam?.as_of_gw ?? null}
+						activeChip={importedTeam?.active_chip ?? null}
 						ownershipFilter={ownershipFilter}
 						shortlistCount={shortlist.length}
 						isAllPlayersViewActive={isAllPlayersViewActive}
@@ -1137,6 +1140,8 @@ export default function App() {
 							window={windowSize}
 							asOfGw={asOfGw}
 							latestGw={latestGw}
+							picksGw={importedTeam?.as_of_gw ?? null}
+							activeChip={importedTeam?.active_chip ?? null}
 							nextGw={meta.data.next_gw ?? null}
 							importedBank={importedTeamBank}
 							bankOverride={squadBank}

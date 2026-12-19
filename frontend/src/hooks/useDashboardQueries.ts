@@ -284,6 +284,7 @@ export function useDashboardQueries(urlState: UrlState) {
 		minGames,
 		isSquadViewActive,
 		fplTeamQuery,
+		importedTeam,
 		teamImportIdentityError,
 		ownedElements,
 		ownedElementList,
