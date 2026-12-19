@@ -874,7 +874,7 @@ export default function App() {
 	if (meta.isPending) {
 		return <SeasonStatus state="loading" headerAction={themeToggle} />;
 	}
-	if (meta.isError || meta.data === undefined) {
+	if (meta.data === undefined) {
 		return (
 			<SeasonStatus
 				state="error"
@@ -1148,11 +1148,13 @@ export default function App() {
 								squadDefconProbabilityQuery.isPending
 							}
 							error={
-								fplTeamQuery.isError ||
+								(fplTeamQuery.isError && fplTeamQuery.data === undefined) ||
 								teamImportIdentityError ||
-								squadFormQuery.isError ||
-								squadCurrentContextQuery.isError ||
-								squadDefconProbabilityQuery.isError
+								(squadFormQuery.isError && squadFormQuery.data === undefined) ||
+								(squadCurrentContextQuery.isError &&
+									squadCurrentContextQuery.data === undefined) ||
+								(squadDefconProbabilityQuery.isError &&
+									squadDefconProbabilityQuery.data === undefined)
 							}
 							onRetry={() => {
 								if (fplTeamQuery.isError || teamImportIdentityError) {
@@ -1174,7 +1176,7 @@ export default function App() {
 					</div>
 				) : active?.isPending ? (
 					<p className="text-sm text-zinc-500 dark:text-zinc-400">Loading...</p>
-				) : active?.isError ? (
+				) : active?.isError && active.data === undefined ? (
 					<div className="flex items-center gap-3">
 						<p className="text-red-600 text-sm dark:text-red-400">
 							Failed to load data. Try again in a moment.
@@ -1310,10 +1312,13 @@ export default function App() {
 							compareClubQuery.isPending
 						}
 						contextError={
-							compareFormQuery.isError ||
-							compareDefconQuery.isError ||
-							compareDefconProbabilityQuery.isError ||
-							compareClubQuery.isError
+							(compareFormQuery.isError &&
+								compareFormQuery.data === undefined) ||
+							(compareDefconQuery.isError &&
+								compareDefconQuery.data === undefined) ||
+							(compareDefconProbabilityQuery.isError &&
+								compareDefconProbabilityQuery.data === undefined) ||
+							(compareClubQuery.isError && compareClubQuery.data === undefined)
 						}
 						leftElement={compareLeftElement}
 						rightElement={compareRightElement}

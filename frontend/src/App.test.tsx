@@ -1,4 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	focusManager,
+	QueryClient,
+	QueryClientProvider,
+} from "@tanstack/react-query";
 import {
 	fireEvent,
 	render,
@@ -10,6 +14,7 @@ import type { ReactNode } from "react";
 import { beforeEach, expect, test, vi } from "vitest";
 import App from "./App";
 import type { CurrentPlayerContext } from "./api";
+import { LIVE_OVERLAY_STALE_TIME_MS } from "./queryClient";
 
 const meta = {
 	name: "fpl-analytics-engine",
@@ -3846,4 +3851,73 @@ test("passes meta.next_gw to SquadInspection so mid-GW snapshots avoid false BGW
 		"Starting XI aligns with current projections and availability.",
 	);
 	expect(startSitPanel).not.toHaveTextContent("BGW");
+});
+
+test("keeps cached dashboard and table visible when a focus refetch fails", async () => {
+	vi.useFakeTimers({ toFake: ["Date"] });
+	const start = new Date("2026-03-01T12:00:00Z");
+	vi.setSystemTime(start);
+
+	let failRefetch = false;
+	const fetchMock = vi.mocked(fetch);
+	fetchMock.mockImplementation((input) => {
+		const pathname = new URL(String(input), "http://test").pathname;
+		if (
+			failRefetch &&
+			(pathname === "/api/" || pathname === "/api/players/form")
+		) {
+			return Promise.resolve(new Response(null, { status: 503 }));
+		}
+		return mockApiFetch(input);
+	});
+
+	const client = new QueryClient({
+		defaultOptions: {
+			queries: {
+				retry: false,
+				staleTime: LIVE_OVERLAY_STALE_TIME_MS,
+				refetchOnWindowFocus: true,
+			},
+		},
+	});
+
+	try {
+		render(
+			<QueryClientProvider client={client}>
+				<App />
+			</QueryClientProvider>,
+		);
+
+		expect(await screen.findByText("Mbeumo")).toBeInTheDocument();
+
+		failRefetch = true;
+		vi.setSystemTime(new Date(start.getTime() + LIVE_OVERLAY_STALE_TIME_MS));
+		focusManager.setFocused(false);
+		focusManager.setFocused(true);
+
+		await waitFor(() => {
+			const metaCalls = fetchMock.mock.calls.filter(
+				([input]) => new URL(String(input), "http://test").pathname === "/api/",
+			).length;
+			const formCalls = fetchMock.mock.calls.filter(
+				([input]) =>
+					new URL(String(input), "http://test").pathname ===
+					"/api/players/form",
+			).length;
+			expect(metaCalls).toBe(2);
+			expect(formCalls).toBe(2);
+		});
+
+		expect(screen.getByText("Mbeumo")).toBeInTheDocument();
+		expect(
+			screen.queryByText("Season Status Unavailable"),
+		).not.toBeInTheDocument();
+		expect(
+			screen.queryByText("Failed to load data. Try again in a moment."),
+		).not.toBeInTheDocument();
+	} finally {
+		client.clear();
+		focusManager.setFocused(undefined);
+		vi.useRealTimers();
+	}
 });

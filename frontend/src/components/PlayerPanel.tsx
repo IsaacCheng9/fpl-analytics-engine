@@ -359,7 +359,8 @@ export function PlayerPanel({
 					</label>
 				</div>
 
-				{query.isError || (needsMetadata && meta.isError) ? (
+				{(query.isError && query.data === undefined) ||
+				(needsMetadata && meta.isError && meta.data === undefined) ? (
 					<div className="flex items-center gap-3">
 						<p className="text-red-600 text-sm dark:text-red-400">
 							Failed to load player.

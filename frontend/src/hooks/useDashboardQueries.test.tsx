@@ -86,10 +86,22 @@ function DashboardHarness({ urlState }: { urlState: UrlState }) {
 	return null;
 }
 
-function countRequests(fetchSpy: ReturnType<typeof vi.fn>, pathname: string) {
-	return fetchSpy.mock.calls.filter(
-		([input]) => new URL(String(input), "http://test").pathname === pathname,
-	).length;
+function countRequests(
+	fetchSpy: ReturnType<typeof vi.fn>,
+	pathname: string,
+	season?: string,
+) {
+	return fetchSpy.mock.calls.filter(([input]) => {
+		const url = new URL(String(input), "http://test");
+		return (
+			url.pathname === pathname &&
+			(season === undefined || url.searchParams.get("season") === season)
+		);
+	}).length;
+}
+
+function flushFocusQueue() {
+	return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 beforeEach(() => {
@@ -139,6 +151,7 @@ describe("useDashboardQueries freshness", () => {
 		vi.setSystemTime(new Date(start.getTime() + LIVE_TEAM_STALE_TIME_MS - 1));
 		focusManager.setFocused(false);
 		focusManager.setFocused(true);
+		await flushFocusQueue();
 		expect(countRequests(fetchSpy, "/api/fpl-team/123")).toBe(1);
 		expect(countRequests(fetchSpy, "/api/players/form")).toBe(2);
 		expect(countRequests(fetchSpy, "/api/players/current-context")).toBe(1);
@@ -151,6 +164,7 @@ describe("useDashboardQueries freshness", () => {
 		await waitFor(() => {
 			expect(countRequests(fetchSpy, "/api/fpl-team/123")).toBe(2);
 		});
+		await flushFocusQueue();
 		expect(countRequests(fetchSpy, "/api/players/form")).toBe(2);
 		expect(countRequests(fetchSpy, "/api/players/current-context")).toBe(1);
 		expect(countRequests(fetchSpy, "/api/")).toBe(1);
@@ -240,7 +254,161 @@ describe("useDashboardQueries freshness", () => {
 		await waitFor(() => {
 			expect(countRequests(fetchSpy, "/api/")).toBe(3);
 		});
+		await flushFocusQueue();
 		expect(countRequests(fetchSpy, "/api/clubs/form")).toBe(2);
+
+		client.clear();
+	});
+
+	test("refetches club form and live-season validation when meta advances latest_gw", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		const start = new Date("2026-03-01T12:00:00Z");
+		vi.setSystemTime(start);
+
+		let currentLatestGw = 28;
+		const fetchSpy = vi.fn((input: RequestInfo | URL) => {
+			const url = new URL(String(input), "http://test");
+			if (url.pathname === "/api/") {
+				return Promise.resolve(
+					jsonResponse({
+						name: "fpl-analytics-engine",
+						season: "2026-27",
+						latest_gw: currentLatestGw,
+						data_status: "ready",
+						next_deadline: null,
+					}),
+				);
+			}
+			return mockDashboardFetch(input);
+		});
+		vi.stubGlobal("fetch", fetchSpy);
+
+		const client = createQueryClient();
+		const baseState = readUrlState();
+		const view = render(
+			<QueryClientProvider client={client}>
+				<DashboardHarness
+					urlState={{ ...baseState, tab: "evidence", compareOpen: true }}
+				/>
+			</QueryClientProvider>,
+		);
+
+		await waitFor(() => {
+			expect(
+				countRequests(fetchSpy, "/api/players/form-validation", "2026-27"),
+			).toBe(1);
+			expect(
+				countRequests(
+					fetchSpy,
+					"/api/players/defcon-probability-validation",
+					"2026-27",
+				),
+			).toBe(1);
+			expect(
+				countRequests(fetchSpy, "/api/clubs/form-validation", "2026-27"),
+			).toBe(1);
+			expect(countRequests(fetchSpy, "/api/clubs/form")).toBe(1);
+		});
+
+		// Cache an archived evidence season as well so we can verify it does not
+		// refetch when live latest_gw advances.
+		view.rerender(
+			<QueryClientProvider client={client}>
+				<DashboardHarness
+					urlState={{
+						...baseState,
+						tab: "evidence",
+						evidenceSeason: "2025-26",
+						compareOpen: true,
+					}}
+				/>
+			</QueryClientProvider>,
+		);
+		await waitFor(() => {
+			expect(
+				countRequests(fetchSpy, "/api/players/form-validation", "2025-26"),
+			).toBe(1);
+		});
+
+		// Return to the live evidence season, deploy GW29, and refocus past TTL.
+		view.rerender(
+			<QueryClientProvider client={client}>
+				<DashboardHarness
+					urlState={{
+						...baseState,
+						tab: "evidence",
+						evidenceSeason: "2026-27",
+						compareOpen: true,
+					}}
+				/>
+			</QueryClientProvider>,
+		);
+		currentLatestGw = 29;
+		vi.setSystemTime(new Date(start.getTime() + LIVE_OVERLAY_STALE_TIME_MS));
+		focusManager.setFocused(false);
+		focusManager.setFocused(true);
+
+		await waitFor(() => {
+			expect(
+				countRequests(fetchSpy, "/api/players/form-validation", "2026-27"),
+			).toBe(2);
+			expect(
+				countRequests(
+					fetchSpy,
+					"/api/players/defcon-probability-validation",
+					"2026-27",
+				),
+			).toBe(2);
+			expect(
+				countRequests(fetchSpy, "/api/clubs/form-validation", "2026-27"),
+			).toBe(2);
+			expect(countRequests(fetchSpy, "/api/clubs/form")).toBe(2);
+		});
+
+		// Archived evidence stays cached across the new GW deployment.
+		view.rerender(
+			<QueryClientProvider client={client}>
+				<DashboardHarness
+					urlState={{
+						...baseState,
+						tab: "evidence",
+						evidenceSeason: "2025-26",
+						compareOpen: false,
+					}}
+				/>
+			</QueryClientProvider>,
+		);
+		await flushFocusQueue();
+		expect(
+			countRequests(fetchSpy, "/api/players/form-validation", "2025-26"),
+		).toBe(1);
+
+		// Main Clubs tab also refetches when latest_gw advances to GW30.
+		view.rerender(
+			<QueryClientProvider client={client}>
+				<DashboardHarness
+					urlState={{
+						...baseState,
+						tab: "clubs",
+						windowSize: 6,
+						compareOpen: false,
+					}}
+				/>
+			</QueryClientProvider>,
+		);
+		await waitFor(() => {
+			expect(countRequests(fetchSpy, "/api/clubs/form")).toBe(3);
+		});
+
+		currentLatestGw = 30;
+		vi.setSystemTime(
+			new Date(start.getTime() + 2 * LIVE_OVERLAY_STALE_TIME_MS),
+		);
+		focusManager.setFocused(false);
+		focusManager.setFocused(true);
+		await waitFor(() => {
+			expect(countRequests(fetchSpy, "/api/clubs/form")).toBe(4);
+		});
 
 		client.clear();
 	});

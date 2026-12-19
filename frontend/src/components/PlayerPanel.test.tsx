@@ -683,15 +683,16 @@ test("refetches stale live-season player detail on focus but keeps archived seas
 	vi.setSystemTime(new Date(start.getTime() + LIVE_OVERLAY_STALE_TIME_MS - 1));
 	focusManager.setFocused(false);
 	focusManager.setFocused(true);
+	await new Promise((resolve) => setTimeout(resolve, 0));
 	expect(liveFetches).toBe(1);
 
 	// Refetch live-season detail once the 15-minute TTL expires.
 	vi.setSystemTime(new Date(start.getTime() + LIVE_OVERLAY_STALE_TIME_MS));
 	focusManager.setFocused(false);
 	focusManager.setFocused(true);
-	expect(await screen.findByRole("status")).toHaveTextContent(
-		"Hamstring injury",
-	);
+	await waitFor(() => {
+		expect(screen.getByRole("status")).toHaveTextContent("Hamstring injury");
+	});
 	expect(liveFetches).toBe(2);
 
 	// Switch to an archived season and verify it stays immutable on focus.

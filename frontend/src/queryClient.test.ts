@@ -65,6 +65,7 @@ describe("queryClient defaults", () => {
 		);
 		focusManager.setFocused(false);
 		focusManager.setFocused(true);
+		await new Promise((resolve) => setTimeout(resolve, 0));
 		expect(queryFn).toHaveBeenCalledTimes(1);
 
 		// Refetch on window focus once the TTL has elapsed.
@@ -105,6 +106,7 @@ describe("queryClient defaults", () => {
 		vi.setSystemTime(new Date(start.getTime() + 24 * 60 * 60_000));
 		focusManager.setFocused(false);
 		focusManager.setFocused(true);
+		await new Promise((resolve) => setTimeout(resolve, 0));
 		expect(queryFn).toHaveBeenCalledTimes(1);
 
 		// Remounting an observer after 24 hours still reuses the cached snapshot.
