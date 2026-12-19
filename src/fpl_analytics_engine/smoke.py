@@ -5,11 +5,32 @@ from __future__ import annotations
 import argparse
 import math
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 import polars as pl
 
-from fpl_analytics_engine import data, data_health, player
+from fpl_analytics_engine import data, data_health, defcon, player
+
+DEFCON_DIAGNOSTIC_MIN_MINUTES = 60
+DEFCON_DIAGNOSTIC_CALIBRATION_BINS = 10
+DEFCON_SEVERE_BRIER_DETERIORATION = 0.02
+DEFCON_SEVERE_MAX_ECE = 0.08
+
+
+@dataclass(frozen=True)
+class LiveDefconDiagnostic:
+    """Hold live-season DefCon Brier and calibration summary metrics."""
+
+    season: str
+    prior_season: str
+    max_round: int
+    predictions: int
+    prob_brier_prior: float
+    prob_brier_base: float
+    count_brier_prior: float
+    count_brier_base: float
+    ece_prior: float | None
 
 
 def _single_code(current: pl.DataFrame) -> int | None:
@@ -108,6 +129,146 @@ def smoke_failures(data_root: Path, player_name: str) -> list[str]:
     return []
 
 
+def live_defcon_diagnostic(data_root: Path) -> LiveDefconDiagnostic | None:
+    """Evaluate live-season DefCon Brier and calibration against its prior.
+
+    Args:
+        data_root: Root directory containing per-season enriched snapshots.
+
+    Returns:
+        Summary metrics for the latest enriched season when the immediately
+        preceding season has eligible DefCon history and the live season has
+        at least two gameweeks of scored appearances, else ``None``.
+    """
+    seasons = sorted(
+        (path.parent.name for path in data_root.glob("*/enriched.parquet")),
+        key=data.season_sort_key,
+    )
+    if len(seasons) < 2:
+        return None
+
+    prior_season, current_season = seasons[-2], seasons[-1]
+    prior_history = data.load_enriched(data_root / prior_season)
+    prior = defcon.prior_season_defcon(
+        prior_history, min_minutes=DEFCON_DIAGNOSTIC_MIN_MINUTES
+    )
+    if prior.is_empty():
+        return None
+
+    current_history = data.load_enriched(data_root / current_season)
+    if current_history.is_empty() or "round" not in current_history.columns:
+        return None
+    max_round = current_history["round"].max()
+    if not isinstance(max_round, int) or max_round < 2:
+        return None
+
+    base = defcon.backtest_defcon_count_probabilities(
+        current_history, min_minutes=DEFCON_DIAGNOSTIC_MIN_MINUTES
+    )
+    with_prior = defcon.backtest_defcon_count_probabilities(
+        current_history, min_minutes=DEFCON_DIAGNOSTIC_MIN_MINUTES, prior=prior
+    )
+    if base.is_empty() or with_prior.is_empty():
+        return None
+
+    ece_prior = defcon.expected_calibration_error(
+        defcon.calibration_table(with_prior, "prob", DEFCON_DIAGNOSTIC_CALIBRATION_BINS)
+    )
+    return LiveDefconDiagnostic(
+        season=current_season,
+        prior_season=prior_season,
+        max_round=max_round,
+        predictions=with_prior.height,
+        prob_brier_prior=defcon.brier_score(with_prior, "prob"),
+        prob_brier_base=defcon.brier_score(base, "prob"),
+        count_brier_prior=defcon.brier_score(with_prior, "count_prob"),
+        count_brier_base=defcon.brier_score(base, "count_prob"),
+        ece_prior=ece_prior,
+    )
+
+
+def defcon_diagnostic_failures(diagnostic: LiveDefconDiagnostic) -> list[str]:
+    """Return failure messages when live DefCon metrics severely degrade.
+
+    Args:
+        diagnostic: Live-season DefCon summary from
+            :func:`live_defcon_diagnostic`.
+
+    Returns:
+        Failure messages for non-finite scores or severe Brier/ECE
+        degradation. An empty list means the diagnostic passed.
+    """
+    failures: list[str] = []
+    prefix = f"{diagnostic.season} GW1-{diagnostic.max_round} DefCon"
+
+    brier_values = (
+        diagnostic.prob_brier_prior,
+        diagnostic.prob_brier_base,
+        diagnostic.count_brier_prior,
+        diagnostic.count_brier_base,
+    )
+    if not all(math.isfinite(value) for value in brier_values):
+        failures.append(f"{prefix} produced non-finite Brier scores.")
+    else:
+        if (
+            diagnostic.prob_brier_prior
+            > diagnostic.prob_brier_base + DEFCON_SEVERE_BRIER_DETERIORATION
+        ):
+            failures.append(
+                f"{prefix} prob Brier severely degraded "
+                f"(prior={diagnostic.prob_brier_prior:.4f}, "
+                f"base={diagnostic.prob_brier_base:.4f}, "
+                f"tolerance=+{DEFCON_SEVERE_BRIER_DETERIORATION:.2f})."
+            )
+        if (
+            diagnostic.count_brier_prior
+            > diagnostic.count_brier_base + DEFCON_SEVERE_BRIER_DETERIORATION
+        ):
+            failures.append(
+                f"{prefix} count_prob Brier severely degraded "
+                f"(prior={diagnostic.count_brier_prior:.4f}, "
+                f"base={diagnostic.count_brier_base:.4f}, "
+                f"tolerance=+{DEFCON_SEVERE_BRIER_DETERIORATION:.2f})."
+            )
+
+    if (
+        diagnostic.ece_prior is None
+        or not math.isfinite(diagnostic.ece_prior)
+        or diagnostic.ece_prior < 0.0
+        or diagnostic.ece_prior >= DEFCON_SEVERE_MAX_ECE
+    ):
+        failures.append(
+            f"{prefix} 10-bin ECE severely degraded "
+            f"(ece={diagnostic.ece_prior}, limit<{DEFCON_SEVERE_MAX_ECE:.2f})."
+        )
+
+    return failures
+
+
+def format_defcon_diagnostic(diagnostic: LiveDefconDiagnostic) -> str:
+    """Format a one-line summary of live DefCon Brier and ECE metrics.
+
+    Args:
+        diagnostic: Live-season DefCon summary from
+            :func:`live_defcon_diagnostic`.
+
+    Returns:
+        Human-readable single-line diagnostic string.
+    """
+    ece_text = (
+        f"{diagnostic.ece_prior:.4f}" if diagnostic.ece_prior is not None else "None"
+    )
+    return (
+        f"[INFO] Live DefCon ({diagnostic.season} GW1-{diagnostic.max_round}, "
+        f"prior {diagnostic.prior_season}, n={diagnostic.predictions}): "
+        f"prob Brier {diagnostic.prob_brier_prior:.4f} "
+        f"(base {diagnostic.prob_brier_base:.4f}), "
+        f"count Brier {diagnostic.count_brier_prior:.4f} "
+        f"(base {diagnostic.count_brier_base:.4f}), "
+        f"10-bin ECE {ece_text}."
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the real-data smoke command."""
     parser = argparse.ArgumentParser(
@@ -131,6 +292,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         for failure in failures:
             print(f"[FAIL] {failure}")
         return 1
+
+    diagnostic = live_defcon_diagnostic(args.data_root)
+    if diagnostic is not None:
+        defcon_failures = defcon_diagnostic_failures(diagnostic)
+        if defcon_failures:
+            for failure in defcon_failures:
+                print(f"[FAIL] {failure}")
+            return 1
+        print(format_defcon_diagnostic(diagnostic))
 
     print(f"[OK] Real-data smoke passed for {args.player}.")
     return 0

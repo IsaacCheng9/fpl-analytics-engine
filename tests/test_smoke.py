@@ -357,3 +357,166 @@ def test_main_uses_default_arguments_and_prints_multiple_failures(
         "[FAIL] First failure.",
         "[FAIL] Second failure.",
     ]
+
+
+def test_live_defcon_diagnostic_returns_none_without_prior_defcon(
+    tmp_path: Path,
+) -> None:
+    _write_valid_smoke_root(tmp_path)
+
+    assert smoke.live_defcon_diagnostic(tmp_path) is None
+
+
+def test_live_defcon_diagnostic_and_guardrails(tmp_path: Path) -> None:
+    _write_valid_smoke_root(tmp_path)
+    _write_enriched(
+        tmp_path,
+        "2025-26",
+        [
+            _row(
+                "2025-26",
+                round_=r,
+                element=7,
+                code=500,
+                web_name="Saka",
+                defcon_hit=(r % 2 == 0),
+                defcon_threshold=12,
+                defensive_contribution=13 if r % 2 == 0 else 8,
+            )
+            for r in range(1, 5)
+        ]
+        + [
+            _row(
+                "2025-26",
+                round_=r,
+                element=8,
+                code=501,
+                web_name="Rice",
+                defcon_hit=(r % 2 == 1),
+                defcon_threshold=12,
+                defensive_contribution=14 if r % 2 == 1 else 7,
+            )
+            for r in range(1, 5)
+        ],
+    )
+    _write_enriched(
+        tmp_path,
+        "2026-27",
+        [
+            _row(
+                "2026-27",
+                round_=r,
+                element=7,
+                code=500,
+                web_name="Saka",
+                defcon_hit=(r % 2 == 0),
+                defcon_threshold=12,
+                defensive_contribution=13 if r % 2 == 0 else 8,
+            )
+            for r in range(1, 4)
+        ]
+        + [
+            _row(
+                "2026-27",
+                round_=r,
+                element=8,
+                code=501,
+                web_name="Rice",
+                defcon_hit=(r % 2 == 1),
+                defcon_threshold=12,
+                defensive_contribution=14 if r % 2 == 1 else 7,
+            )
+            for r in range(1, 4)
+        ],
+    )
+
+    diagnostic = smoke.live_defcon_diagnostic(tmp_path)
+    assert diagnostic is not None
+    assert diagnostic.season == "2026-27"
+    assert diagnostic.prior_season == "2025-26"
+    assert diagnostic.max_round == 3
+    assert diagnostic.predictions > 0
+
+    # Verify formatting and guardrail evaluation directly against known healthy
+    # and degraded diagnostics (tiny synthetic fixtures have noisy ECE).
+    healthy = smoke.LiveDefconDiagnostic(
+        season="2026-27",
+        prior_season="2025-26",
+        max_round=3,
+        predictions=4,
+        prob_brier_prior=0.1305,
+        prob_brier_base=0.1324,
+        count_brier_prior=0.1301,
+        count_brier_base=0.1322,
+        ece_prior=0.0188,
+    )
+    assert smoke.defcon_diagnostic_failures(healthy) == []
+    line = smoke.format_defcon_diagnostic(healthy)
+    assert "[INFO] Live DefCon (2026-27 GW1-3, prior 2025-26, n=4):" in line
+    assert "prob Brier 0.1305 (base 0.1324)" in line
+    assert "count Brier 0.1301 (base 0.1322)" in line
+    assert "10-bin ECE 0.0188." in line
+
+    degraded = smoke.LiveDefconDiagnostic(
+        season="2026-27",
+        prior_season="2025-26",
+        max_round=3,
+        predictions=4,
+        prob_brier_prior=0.1650,
+        prob_brier_base=0.1324,
+        count_brier_prior=0.1600,
+        count_brier_base=0.1322,
+        ece_prior=0.0910,
+    )
+    failures = smoke.defcon_diagnostic_failures(degraded)
+    assert len(failures) == 3
+    assert any("prob Brier severely degraded" in msg for msg in failures)
+    assert any("count_prob Brier severely degraded" in msg for msg in failures)
+    assert any("10-bin ECE severely degraded" in msg for msg in failures)
+
+
+def test_main_prints_defcon_diagnostic_and_blocks_severe_degradation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _write_valid_smoke_root(tmp_path)
+    healthy = smoke.LiveDefconDiagnostic(
+        season="2026-27",
+        prior_season="2025-26",
+        max_round=15,
+        predictions=2425,
+        prob_brier_prior=0.1305,
+        prob_brier_base=0.1324,
+        count_brier_prior=0.1301,
+        count_brier_base=0.1322,
+        ece_prior=0.0188,
+    )
+    monkeypatch.setattr(smoke, "live_defcon_diagnostic", lambda _root: healthy)
+
+    exit_ok = smoke.main(["--data-root", str(tmp_path), "--player", "Saka"])
+    assert exit_ok == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines == [
+        smoke.format_defcon_diagnostic(healthy),
+        "[OK] Real-data smoke passed for Saka.",
+    ]
+
+    degraded = smoke.LiveDefconDiagnostic(
+        season="2026-27",
+        prior_season="2025-26",
+        max_round=15,
+        predictions=2425,
+        prob_brier_prior=float("nan"),
+        prob_brier_base=0.1324,
+        count_brier_prior=0.1301,
+        count_brier_base=0.1322,
+        ece_prior=0.09,
+    )
+    monkeypatch.setattr(smoke, "live_defcon_diagnostic", lambda _root: degraded)
+
+    exit_fail = smoke.main(["--data-root", str(tmp_path), "--player", "Saka"])
+    assert exit_fail == 1
+    fail_lines = capsys.readouterr().out.splitlines()
+    assert len(fail_lines) == 2
+    assert all(line.startswith("[FAIL] ") for line in fail_lines)
