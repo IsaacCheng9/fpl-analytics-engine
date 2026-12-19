@@ -476,6 +476,17 @@ export default function App() {
 		setShowShortlistedOnly(false);
 	}
 
+	function applySellingPrice(sellingPrice: number) {
+		if (replacingPlayer === null) {
+			return;
+		}
+		const nextMaxPrice = roundTo1Decimal(sellingPrice + replacingPlayer.bank);
+		setReplacingPlayer((current) =>
+			current ? { ...current, sellingPrice, maxPrice: nextMaxPrice } : null,
+		);
+		setTransferFilters((current) => ({ ...current, maxPrice: nextMaxPrice }));
+	}
+
 	function handleSellingPriceChange(value: string) {
 		setSellingPriceInput(value);
 		if (replacingPlayer === null) {
@@ -500,14 +511,7 @@ export default function App() {
 		if (parsed === null) {
 			return;
 		}
-		const rounded = roundTo1Decimal(parsed);
-		const nextMaxPrice = roundTo1Decimal(rounded + replacingPlayer.bank);
-		setReplacingPlayer((current) =>
-			current
-				? { ...current, sellingPrice: rounded, maxPrice: nextMaxPrice }
-				: null,
-		);
-		setTransferFilters((current) => ({ ...current, maxPrice: nextMaxPrice }));
+		applySellingPrice(roundTo1Decimal(parsed));
 	}
 
 	function handleSellingPriceBlur() {
@@ -527,22 +531,7 @@ export default function App() {
 				const marketPrice = replacingPlayer.marketPrice;
 				setSellingPriceInput(marketPrice.toFixed(1));
 				if (replacingPlayer.sellingPrice !== marketPrice) {
-					const nextMaxPrice = roundTo1Decimal(
-						marketPrice + replacingPlayer.bank,
-					);
-					setReplacingPlayer((current) =>
-						current
-							? {
-									...current,
-									sellingPrice: marketPrice,
-									maxPrice: nextMaxPrice,
-								}
-							: null,
-					);
-					setTransferFilters((current) => ({
-						...current,
-						maxPrice: nextMaxPrice,
-					}));
+					applySellingPrice(marketPrice);
 				}
 			} else {
 				setSellingPriceInput("");
@@ -552,13 +541,7 @@ export default function App() {
 		const rounded = roundTo1Decimal(parsed);
 		setSellingPriceInput(rounded.toFixed(1));
 		if (rounded !== replacingPlayer.sellingPrice) {
-			const nextMaxPrice = roundTo1Decimal(rounded + replacingPlayer.bank);
-			setReplacingPlayer((current) =>
-				current
-					? { ...current, sellingPrice: rounded, maxPrice: nextMaxPrice }
-					: null,
-			);
-			setTransferFilters((current) => ({ ...current, maxPrice: nextMaxPrice }));
+			applySellingPrice(rounded);
 		}
 	}
 
@@ -567,14 +550,8 @@ export default function App() {
 			return;
 		}
 		const marketPrice = replacingPlayer.marketPrice;
-		const nextMaxPrice = roundTo1Decimal(marketPrice + replacingPlayer.bank);
 		setSellingPriceInput(marketPrice.toFixed(1));
-		setReplacingPlayer((current) =>
-			current
-				? { ...current, sellingPrice: marketPrice, maxPrice: nextMaxPrice }
-				: null,
-		);
-		setTransferFilters((current) => ({ ...current, maxPrice: nextMaxPrice }));
+		applySellingPrice(marketPrice);
 	}
 
 	function returnToSquadView() {
@@ -657,40 +634,6 @@ export default function App() {
 	const canImportFplTeam =
 		Number.isInteger(parsedFplTeamInput) && parsedFplTeamInput > 0;
 
-	const formColumns = useMemo(
-		() =>
-			buildFormColumns(
-				computeRanges(formQuery.data ?? [], FORM_HEAT_KEYS),
-				attackingMetrics,
-			),
-		[formQuery.data, attackingMetrics],
-	);
-	const defconColumns = useMemo(
-		() =>
-			buildDefconColumns(
-				computeRanges(defconQuery.data ?? [], DEFCON_HEAT_KEYS),
-			),
-		[defconQuery.data],
-	);
-	const defconProbColumns = useMemo(
-		() =>
-			buildDefconProbColumns(
-				computeRanges(defconProbQuery.data ?? [], DEFCON_PROB_HEAT_KEYS),
-			),
-		[defconProbQuery.data],
-	);
-	const clubColumns = useMemo(
-		() =>
-			buildClubColumns(
-				computeRanges(clubQuery.data ?? [], CLUB_HEAT_KEYS),
-				clubColumnVisibility,
-			),
-		[clubQuery.data, clubColumnVisibility],
-	);
-
-	// Keep table pages stable when shortlist or ownership changes only affect styling.
-	const shortlistFilter = showShortlistedOnly ? shortlist : null;
-	const ownedFilter = ownershipFilter === "all" ? null : ownedElements;
 	const currentContextByElement = useMemo(
 		() =>
 			new Map(
@@ -717,6 +660,46 @@ export default function App() {
 		replacingPlayer !== null && currentPriceByElement.size > 0
 			? currentPriceByElement
 			: undefined;
+	const historicalReplacementPriceByElement =
+		asOfGw !== null ? replacementPriceByElement : undefined;
+
+	const formColumns = useMemo(
+		() =>
+			buildFormColumns(
+				computeRanges(formQuery.data ?? [], FORM_HEAT_KEYS),
+				attackingMetrics,
+				historicalReplacementPriceByElement,
+			),
+		[formQuery.data, attackingMetrics, historicalReplacementPriceByElement],
+	);
+	const defconColumns = useMemo(
+		() =>
+			buildDefconColumns(
+				computeRanges(defconQuery.data ?? [], DEFCON_HEAT_KEYS),
+				historicalReplacementPriceByElement,
+			),
+		[defconQuery.data, historicalReplacementPriceByElement],
+	);
+	const defconProbColumns = useMemo(
+		() =>
+			buildDefconProbColumns(
+				computeRanges(defconProbQuery.data ?? [], DEFCON_PROB_HEAT_KEYS),
+				historicalReplacementPriceByElement,
+			),
+		[defconProbQuery.data, historicalReplacementPriceByElement],
+	);
+	const clubColumns = useMemo(
+		() =>
+			buildClubColumns(
+				computeRanges(clubQuery.data ?? [], CLUB_HEAT_KEYS),
+				clubColumnVisibility,
+			),
+		[clubQuery.data, clubColumnVisibility],
+	);
+
+	// Keep table pages stable when shortlist or ownership changes only affect styling.
+	const shortlistFilter = showShortlistedOnly ? shortlist : null;
+	const ownedFilter = ownershipFilter === "all" ? null : ownedElements;
 	const blockedClubs = useMemo(() => {
 		if (replacingPlayer === null) {
 			return [];
@@ -970,7 +953,7 @@ export default function App() {
 	};
 
 	const showCompareFromReplace =
-		tab === "form" && !isSquadViewActive && replacingPlayer !== null;
+		isPlayerTab(tab) && !isSquadViewActive && replacingPlayer !== null;
 	const renderPlayerRowActions = (row: ShortlistablePlayer) => {
 		const shortlistButton = renderShortlistAction(row);
 		if (
@@ -1142,7 +1125,7 @@ export default function App() {
 								if (value !== tab) {
 									setTab(value);
 									setSort(null);
-									if (value !== "form") {
+									if (!isPlayerTab(value)) {
 										clearReplacingPlayer();
 									}
 								}
@@ -1401,26 +1384,26 @@ export default function App() {
 								: undefined
 						}
 					>
+						{isPlayerTab(tab) && replacingPlayer !== null ? (
+							<ReplacementBanner
+								replacingPlayer={replacingPlayer}
+								sellingPriceInput={sellingPriceInput}
+								activeMaxPrice={transferFilters.maxPrice}
+								blockedClubs={blockedClubs}
+								enforceClubLimit={enforceClubLimit}
+								asOfGw={asOfGw}
+								onSellingPriceChange={handleSellingPriceChange}
+								onSellingPriceBlur={handleSellingPriceBlur}
+								onResetSellingPrice={handleResetSellingPrice}
+								onToggleClubLimit={() =>
+									setEnforceClubLimit((current) => !current)
+								}
+								onBackToSquad={returnToSquadView}
+								onDismiss={clearReplacingPlayer}
+							/>
+						) : null}
 						{tab === "form" ? (
 							<>
-								{replacingPlayer !== null ? (
-									<ReplacementBanner
-										replacingPlayer={replacingPlayer}
-										sellingPriceInput={sellingPriceInput}
-										activeMaxPrice={transferFilters.maxPrice}
-										blockedClubs={blockedClubs}
-										enforceClubLimit={enforceClubLimit}
-										asOfGw={asOfGw}
-										onSellingPriceChange={handleSellingPriceChange}
-										onSellingPriceBlur={handleSellingPriceBlur}
-										onResetSellingPrice={handleResetSellingPrice}
-										onToggleClubLimit={() =>
-											setEnforceClubLimit((current) => !current)
-										}
-										onBackToSquad={returnToSquadView}
-										onDismiss={clearReplacingPlayer}
-									/>
-								) : null}
 								{/* A 200-point scatter is unreadable at phone widths. */}
 								<div className="hidden sm:block">
 									<FormScatter

@@ -255,8 +255,8 @@ function buildFormMetricColumns(
 
 // Player, position, team and price stay pinned on the left of every player table.
 function buildPlayerIdentityColumns<
-	T extends TransferFilterRow,
->(): ColumnDef<T>[] {
+	T extends TransferFilterRow & { element: number },
+>(currentPriceByElement?: ReadonlyMap<number, number | null>): ColumnDef<T>[] {
 	return [
 		{
 			accessorKey: "web_name",
@@ -278,7 +278,27 @@ function buildPlayerIdentityColumns<
 		{
 			...nullableNumericColumn<T, "price">("price"),
 			header: "Price",
-			cell: (info) => fmtPrice(info.getValue<number | null | undefined>()),
+			cell: (info) => {
+				const historical = info.getValue<number | null | undefined>();
+				const current = currentPriceByElement?.get(info.row.original.element);
+				if (
+					current !== undefined &&
+					current !== null &&
+					(historical === null ||
+						historical === undefined ||
+						Math.abs(current - historical) > 1e-6)
+				) {
+					return (
+						<span className="inline-flex flex-col items-end leading-tight">
+							<span>{fmtPrice(historical)}</span>
+							<span className="text-[11px] text-sky-700 dark:text-sky-300">
+								Now {fmtPrice(current)}
+							</span>
+						</span>
+					);
+				}
+				return fmtPrice(historical);
+			},
 			meta: { numeric: true },
 		},
 	];
@@ -340,9 +360,10 @@ function buildPlayerContextColumns<
 export function buildFormColumns(
 	ranges: Record<string, Range>,
 	visibleMetrics: AttackingMetricVisibility,
+	currentPriceByElement?: ReadonlyMap<number, number | null>,
 ): ColumnDef<FormPlayer>[] {
 	return [
-		...buildPlayerIdentityColumns<FormPlayer>(),
+		...buildPlayerIdentityColumns<FormPlayer>(currentPriceByElement),
 		{
 			...nullableNumericColumn<FormPlayer, "projected_xgi">("projected_xgi"),
 			header: "Projected xGI",
@@ -425,9 +446,10 @@ export function buildFormColumns(
 
 export function buildDefconColumns(
 	ranges: Record<string, Range>,
+	currentPriceByElement?: ReadonlyMap<number, number | null>,
 ): ColumnDef<DefconPlayer>[] {
 	return [
-		...buildPlayerIdentityColumns<DefconPlayer>(),
+		...buildPlayerIdentityColumns<DefconPlayer>(currentPriceByElement),
 		{
 			...nullableNumericColumn<DefconPlayer, "window_defcon_hit_rate">(
 				"window_defcon_hit_rate",
@@ -538,9 +560,12 @@ export function buildDefconColumns(
 
 export function buildDefconProbColumns(
 	ranges: Record<string, Range>,
+	currentPriceByElement?: ReadonlyMap<number, number | null>,
 ): ColumnDef<DefconProbabilityPlayer>[] {
 	return [
-		...buildPlayerIdentityColumns<DefconProbabilityPlayer>(),
+		...buildPlayerIdentityColumns<DefconProbabilityPlayer>(
+			currentPriceByElement,
+		),
 		{
 			...nullableNumericColumn<DefconProbabilityPlayer, "prob">("prob"),
 			header: "P(Hit | 60+ Mins)",

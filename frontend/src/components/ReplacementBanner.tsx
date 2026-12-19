@@ -123,7 +123,7 @@ export function ReplacementBanner({
 				{replacingPlayer.marketPrice !== undefined ? (
 					<span className="text-sky-800 dark:text-sky-300">
 						{isEstimated
-							? `Estimated from market price (\u00a3${replacingPlayer.marketPrice.toFixed(1)}m) + \u00a3${replacingPlayer.bank.toFixed(1)}m bank. FPL retains half of any price rise rounded down to \u00a30.1m.`
+							? `Estimated from market price (\u00a3${replacingPlayer.marketPrice.toFixed(1)}m) + \u00a3${replacingPlayer.bank.toFixed(1)}m bank. You keep half of any price rise, rounded down to \u00a30.1m, so your actual selling price may be lower.`
 							: `Selling \u00a3${(replacingPlayer.sellingPrice ?? replacingPlayer.marketPrice).toFixed(1)}m + \u00a3${replacingPlayer.bank.toFixed(1)}m bank (market \u00a3${replacingPlayer.marketPrice.toFixed(1)}m).`}
 					</span>
 				) : (
@@ -154,8 +154,8 @@ export function ReplacementBanner({
 					) : null}
 					{asOfGw !== null ? (
 						<span>
-							Budget and club filters use current prices and clubs (metrics as
-							of GW {asOfGw}).
+							Budget and club filters use current prices and clubs; the Price
+							column and metrics below are as of GW {asOfGw}.
 						</span>
 					) : null}
 				</div>

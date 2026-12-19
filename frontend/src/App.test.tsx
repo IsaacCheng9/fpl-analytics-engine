@@ -3559,12 +3559,12 @@ test("compares replacement candidates directly against the outgoing squad player
 	await screen.findByText("Next-GW Squad Inspection");
 	expect(screen.queryByRole("status")).not.toBeInTheDocument();
 
-	// Re-enter replacement flow and verify switching away from Attacking Form clears it.
+	// Re-enter replacement flow and verify switching to a non-player tab clears it.
 	fireEvent.click(
 		screen.getByRole("button", { name: "Find replacement for Saka" }),
 	);
 	await screen.findByRole("status");
-	fireEvent.click(screen.getByRole("button", { name: "DefCon Form" }));
+	fireEvent.click(screen.getByRole("button", { name: "Club Form" }));
 	fireEvent.click(screen.getByRole("button", { name: "Attacking Form" }));
 	await waitFor(() => {
 		expect(
@@ -4586,14 +4586,16 @@ test("filters replacement candidates by current market price instead of historic
 		"Finding replacements for Mbeumo up to \u00a38.0m (est.)",
 	);
 	expect(banner).toHaveTextContent(
-		"Budget and club filters use current prices and clubs (metrics as of GW 30).",
+		"Budget and club filters use current prices and clubs; the Price column and metrics below are as of GW 30.",
 	);
 
 	// RisenMid (7.5m in GW30, 8.5m now) is excluded; FallenMid (9.0m in GW30, 7.8m now)
-	// and AbsentFromCurrentMid (7.9m fallback) are included.
+	// and AbsentFromCurrentMid (7.9m fallback) are included, and FallenMid shows
+	// both its historical GW30 price and its current price ("Now £7.8m").
 	await waitFor(() => {
 		const table = screen.getByRole("table");
 		expect(within(table).getByText("FallenMid")).toBeInTheDocument();
+		expect(within(table).getByText("Now \u00a37.8m")).toBeInTheDocument();
 		expect(within(table).getByText("AbsentFromCurrentMid")).toBeInTheDocument();
 		expect(within(table).queryByText("RisenMid")).not.toBeInTheDocument();
 	});
@@ -4604,5 +4606,268 @@ test("filters replacement candidates by current market price instead of historic
 		const table = screen.getByRole("table");
 		expect(within(table).getByText("RisenMid")).toBeInTheDocument();
 		expect(within(table).queryByText("FallenMid")).not.toBeInTheDocument();
+		expect(within(table).queryByText("Now \u00a37.8m")).not.toBeInTheDocument();
+	});
+});
+
+test("preserves replacement banner, club limit, and live price filter across DefCon tabs and clears on non-player tabs", async () => {
+	const team = {
+		entry_id: 123,
+		as_of_gw: 38,
+		bank: 1.0,
+		owned_elements: [1, 30, 31, 32],
+		picks: [
+			{
+				element: 1,
+				web_name: "Mbeumo",
+				position: "MID",
+				team_name: "Man Utd",
+				squad_position: 1,
+				multiplier: 1,
+				is_captain: false,
+				is_vice_captain: false,
+				is_starting: true,
+			},
+			{
+				element: 30,
+				web_name: "Salah",
+				position: "MID",
+				team_name: "Liverpool",
+				squad_position: 2,
+				multiplier: 1,
+				is_captain: false,
+				is_vice_captain: false,
+				is_starting: true,
+			},
+			{
+				element: 31,
+				web_name: "VanDijk",
+				position: "DEF",
+				team_name: "Liverpool",
+				squad_position: 3,
+				multiplier: 1,
+				is_captain: false,
+				is_vice_captain: false,
+				is_starting: true,
+			},
+			{
+				element: 32,
+				web_name: "Trent",
+				position: "DEF",
+				team_name: "Liverpool",
+				squad_position: 4,
+				multiplier: 1,
+				is_captain: false,
+				is_vice_captain: false,
+				is_starting: true,
+			},
+		],
+	};
+
+	const tabFormRows = [
+		{ ...formRows[0], element: 1, web_name: "Mbeumo", price: 8.0 },
+		{
+			...formRows[0],
+			element: 40,
+			web_name: "Diaz",
+			team_name: "Liverpool",
+			price: 7.5,
+		},
+		{
+			...formRows[0],
+			element: 41,
+			web_name: "Gordon",
+			team_name: "Newcastle",
+			price: 7.5,
+		},
+	];
+	const tabDefconRows = [
+		{
+			...defconRows[0],
+			element: 1,
+			web_name: "Mbeumo",
+			position: "MID",
+			price: 8.0,
+		},
+		{
+			...defconRows[0],
+			element: 40,
+			web_name: "Diaz",
+			position: "MID",
+			team_name: "Liverpool",
+			price: 7.5,
+			window_defcon_hit_rate: 0.6,
+		},
+		{
+			...defconRows[0],
+			element: 41,
+			web_name: "Gordon",
+			position: "MID",
+			team_name: "Newcastle",
+			price: 7.5,
+			window_defcon_hit_rate: 0.5,
+		},
+	];
+	const tabDefconProbRows = [
+		{
+			...probRows[0],
+			element: 1,
+			web_name: "Mbeumo",
+			position: "MID",
+			price: 8.0,
+		},
+		{
+			...probRows[0],
+			element: 40,
+			web_name: "Diaz",
+			position: "MID",
+			team_name: "Liverpool",
+			price: 7.5,
+			games: 10,
+		},
+		{
+			...probRows[0],
+			element: 41,
+			web_name: "Gordon",
+			position: "MID",
+			team_name: "Newcastle",
+			price: 7.5,
+			games: 10,
+		},
+	];
+	const tabContexts: CurrentPlayerContext[] = [
+		{
+			...currentPlayerContexts[0],
+			element: 1,
+			web_name: "Mbeumo",
+			position: "MID",
+			team_name: "Man Utd",
+			price: 8.0,
+		},
+		{
+			...currentPlayerContexts[0],
+			element: 30,
+			web_name: "Salah",
+			position: "MID",
+			team_name: "Liverpool",
+			price: 12.5,
+		},
+		{
+			...currentPlayerContexts[0],
+			element: 31,
+			web_name: "VanDijk",
+			position: "DEF",
+			team_name: "Liverpool",
+			price: 6.0,
+		},
+		{
+			...currentPlayerContexts[0],
+			element: 32,
+			web_name: "Trent",
+			position: "DEF",
+			team_name: "Liverpool",
+			price: 7.0,
+		},
+		{
+			...currentPlayerContexts[0],
+			element: 40,
+			web_name: "Diaz",
+			position: "MID",
+			team_name: "Liverpool",
+			price: 7.5,
+		},
+		{
+			...currentPlayerContexts[0],
+			element: 41,
+			web_name: "Gordon",
+			position: "MID",
+			team_name: "Newcastle",
+			price: 7.5,
+		},
+	];
+
+	vi.mocked(fetch).mockImplementation((input) => {
+		const url = String(input);
+		if (url.includes("/fpl-team/123")) {
+			return Promise.resolve(
+				new Response(JSON.stringify(team), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+		}
+		if (url.includes("/players/current-context")) {
+			return Promise.resolve(
+				new Response(JSON.stringify(tabContexts), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+		}
+		if (url.includes("/players/form")) {
+			return Promise.resolve(
+				new Response(JSON.stringify(tabFormRows), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+		}
+		if (url.includes("/players/defcon-probability")) {
+			return Promise.resolve(
+				new Response(JSON.stringify(tabDefconProbRows), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+		}
+		if (url.includes("/players/defcon")) {
+			return Promise.resolve(
+				new Response(JSON.stringify(tabDefconRows), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+		}
+		return mockApiFetch(input);
+	});
+
+	window.history.replaceState(null, "", "/?fpl_team=123&squad_view=1");
+	render(withProviders(<App />));
+
+	fireEvent.click(
+		await screen.findByRole("button", { name: "Find replacement for Mbeumo" }),
+	);
+	await waitFor(() => {
+		const table = screen.getByRole("table");
+		expect(within(table).getByText("Gordon")).toBeInTheDocument();
+		expect(within(table).queryByText("Diaz")).not.toBeInTheDocument();
+	});
+
+	// Switching to DefCon Form preserves the banner and 3-club exclusion.
+	fireEvent.click(screen.getByRole("button", { name: "DefCon Form" }));
+	await waitFor(() => {
+		expect(screen.getByRole("status")).toHaveTextContent(
+			"3-club limit: Liverpool excluded",
+		);
+		const table = screen.getByRole("table");
+		expect(within(table).getByText("Gordon")).toBeInTheDocument();
+		expect(within(table).queryByText("Diaz")).not.toBeInTheDocument();
+	});
+
+	// Switching to DefCon Probability also preserves the banner and exclusion.
+	fireEvent.click(screen.getByRole("button", { name: "DefCon Probability" }));
+	await waitFor(() => {
+		expect(screen.getByRole("status")).toHaveTextContent(
+			"3-club limit: Liverpool excluded",
+		);
+		const table = screen.getByRole("table");
+		expect(within(table).getByText("Gordon")).toBeInTheDocument();
+		expect(within(table).queryByText("Diaz")).not.toBeInTheDocument();
+	});
+
+	// Switching to a non-player tab (Club Form) clears replacement mode.
+	fireEvent.click(screen.getByRole("button", { name: "Club Form" }));
+	await waitFor(() => {
+		expect(screen.queryByRole("status")).not.toBeInTheDocument();
 	});
 });
