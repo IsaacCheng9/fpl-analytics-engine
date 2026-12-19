@@ -19,6 +19,7 @@ from fastapi import Path as ApiPath
 
 from fpl_analytics_engine import app as fpl_client
 from fpl_analytics_engine import (
+    archive,
     club,
     data,
     defcon,
@@ -277,11 +278,16 @@ _INT64_MIN = -(2**63)
 _INT64_MAX = 2**63 - 1
 
 
+class _BootstrapSeasonMismatchError(ValueError):
+    """Raised when live bootstrap events belong to a different season."""
+
+
 @dataclass
 class _LiveBootstrapCacheState:
     """Thread-safe cache state for the live bootstrap snapshot."""
 
     fetcher: BootstrapFetcher | None = None
+    season: str | None = None
     snapshot: pl.DataFrame | None = None
     events: pl.DataFrame | None = None
     expires_at: float | None = None
@@ -417,6 +423,7 @@ def _clear_live_bootstrap_cache() -> None:
     """Reset the in-memory live bootstrap snapshot cache."""
     with _LIVE_BOOTSTRAP_CONDITION:
         _LIVE_BOOTSTRAP_CACHE.fetcher = None
+        _LIVE_BOOTSTRAP_CACHE.season = None
         _LIVE_BOOTSTRAP_CACHE.snapshot = None
         _LIVE_BOOTSTRAP_CACHE.events = None
         _LIVE_BOOTSTRAP_CACHE.expires_at = None
@@ -478,11 +485,42 @@ def _coerce_optional_str(value: object) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _parse_bootstrap_players(payload: object) -> pl.DataFrame:
+def _validate_bootstrap_season(payload: dict, expected_season: str | None) -> None:
+    """Reject live bootstrap payloads whose events belong to another season.
+
+    Minimal synthetic payloads that omit ``events`` skip season validation so
+    compact test stubs keep working. When ``events`` is present, require a
+    valid season label from :func:`archive.detect_season` and verify it matches
+    ``expected_season``.
+    """
+    if "events" not in payload:
+        return
+    events = payload["events"]
+    if (
+        not isinstance(events, list)
+        or not events
+        or not all(isinstance(event, dict) for event in events)
+    ):
+        raise ValueError("Bootstrap payload events must be a non-empty list of dicts")
+    detected_season = archive.detect_season(events)
+    if not re.fullmatch(SEASON_PATTERN, detected_season):
+        raise ValueError(f"Bootstrap payload yielded invalid season: {detected_season}")
+    if expected_season is not None and detected_season != expected_season:
+        raise _BootstrapSeasonMismatchError(
+            f"Bootstrap season {detected_season} does not match expected "
+            f"archived season {expected_season}"
+        )
+
+
+def _parse_bootstrap_players(
+    payload: object, expected_season: str | None = None
+) -> pl.DataFrame:
     """Parse live bootstrap-static elements into a typed Polars DataFrame.
 
     Args:
         payload: Decoded JSON payload returned by ``bootstrap-static``.
+        expected_season: Archived season label that live ``events`` must match
+            when present. Pass ``None`` to skip season comparison.
 
     Returns:
         A Polars DataFrame containing the player columns needed by API
@@ -491,11 +529,13 @@ def _parse_bootstrap_players(payload: object) -> pl.DataFrame:
         inference.
 
     Raises:
-        ValueError: If ``payload`` is not a dict, ``elements`` is missing or
+        ValueError: If ``payload`` is not a dict, ``events`` is present with
+            malformed or mismatched season metadata, ``elements`` is missing or
             empty, or any element is not a dict with a positive Int64 ``id``.
     """
     if not isinstance(payload, dict):
         raise ValueError("Bootstrap payload must be a dict")
+    _validate_bootstrap_season(payload, expected_season)
     elements = payload.get("elements")
     if not isinstance(elements, list) or not elements:
         raise ValueError("Bootstrap payload must contain a non-empty elements list")
@@ -515,7 +555,7 @@ def _parse_bootstrap_players(payload: object) -> pl.DataFrame:
         columns["id"].append(raw_id)
         for name in _BOOTSTRAP_INT_COLUMNS:
             coerced = _coerce_optional_int(item.get(name))
-            if name == "now_cost" and coerced is not None and coerced <= 0:
+            if name in {"code", "now_cost"} and coerced is not None and coerced <= 0:
                 coerced = None
             columns[name].append(coerced)
         for name in _BOOTSTRAP_FLOAT_COLUMNS:
@@ -532,7 +572,8 @@ def _parse_bootstrap_events(payload: dict) -> pl.DataFrame | None:
     """Parse live bootstrap-static events into typed gameweek metadata.
 
     Return ``None`` instead of raising when the events are unusable, so bad
-    deadline metadata falls back to disk without discarding live players.
+    deadline metadata falls back to disk without discarding live players whose
+    season :func:`_validate_bootstrap_season` has already verified.
 
     Args:
         payload: Decoded JSON payload returned by ``bootstrap-static``.
@@ -575,20 +616,31 @@ def _cached_live_bootstrap() -> _LiveBootstrap:
     )
 
 
-def _load_live_bootstrap(fetcher: BootstrapFetcher) -> _LiveBootstrap:
+def _load_live_bootstrap(
+    fetcher: BootstrapFetcher, expected_season: str | None = None
+) -> _LiveBootstrap:
     """Return TTL-cached live player and event frames, or ``None`` for each.
 
     Release the cache lock before performing network I/O. Warm refreshes serve
-    the last good live snapshot immediately to concurrent callers while one
-    worker refreshes, cold concurrent callers coalesce on a condition variable,
-    and failures keep serving the last good frames (or ``None``, so callers use
-    the on-disk snapshot) for the error-backoff window.
+    the last good same-season frames immediately to concurrent callers while
+    one worker refreshes, cold concurrent callers coalesce on a condition
+    variable, and transient failures keep serving the last good frames (or
+    ``None``, so callers use the on-disk snapshots) for the error-backoff
+    window. Season mismatches count as failures that also discard the cached
+    players and events, so callers fall back to disk for both.
     """
+    resolved_season = (
+        expected_season if expected_season is not None else _current_season()
+    )
     with _LIVE_BOOTSTRAP_CONDITION:
         while True:
             now = time.monotonic()
-            if _LIVE_BOOTSTRAP_CACHE.fetcher != fetcher:
+            if (
+                _LIVE_BOOTSTRAP_CACHE.fetcher != fetcher
+                or _LIVE_BOOTSTRAP_CACHE.season != resolved_season
+            ):
                 _LIVE_BOOTSTRAP_CACHE.fetcher = fetcher
+                _LIVE_BOOTSTRAP_CACHE.season = resolved_season
                 _LIVE_BOOTSTRAP_CACHE.snapshot = None
                 _LIVE_BOOTSTRAP_CACHE.events = None
                 _LIVE_BOOTSTRAP_CACHE.expires_at = None
@@ -620,10 +672,14 @@ def _load_live_bootstrap(fetcher: BootstrapFetcher) -> _LiveBootstrap:
     snapshot: pl.DataFrame | None = None
     events: pl.DataFrame | None = None
     failed = False
+    season_mismatch = False
     try:
         payload = fetcher()
-        snapshot = _parse_bootstrap_players(payload)
+        snapshot = _parse_bootstrap_players(payload, expected_season=resolved_season)
         events = _parse_bootstrap_events(payload)
+    except _BootstrapSeasonMismatchError:
+        failed = True
+        season_mismatch = True
     except requests.RequestException, ValueError, TypeError, OverflowError:
         failed = True
     finally:
@@ -638,11 +694,16 @@ def _load_live_bootstrap(fetcher: BootstrapFetcher) -> _LiveBootstrap:
                         time.monotonic() + LIVE_BOOTSTRAP_TTL_SECONDS
                     )
                 elif failed:
+                    if season_mismatch:
+                        _LIVE_BOOTSTRAP_CACHE.snapshot = None
+                        _LIVE_BOOTSTRAP_CACHE.events = None
                     _LIVE_BOOTSTRAP_CACHE.expires_at = (
                         time.monotonic() + LIVE_BOOTSTRAP_ERROR_BACKOFF_SECONDS
                     )
                 _LIVE_BOOTSTRAP_CONDITION.notify_all()
 
+    if season_mismatch:
+        return _LiveBootstrap(None, None, failed=True)
     if snapshot is None:
         return stale._replace(failed=True)
     return _LiveBootstrap(snapshot, events, failed=False)
@@ -656,6 +717,7 @@ def get_bootstrap_fetcher() -> BootstrapFetcher:
 def get_players_snapshot(
     request: Request,
     fetch_bootstrap: Annotated[BootstrapFetcher, Depends(get_bootstrap_fetcher)],
+    current_season: Annotated[str, Depends(get_current_season)],
 ) -> pl.DataFrame:
     """Return the current player metadata (dependency; overridden in tests).
 
@@ -663,7 +725,7 @@ def get_players_snapshot(
     ``request.state.live_data_degraded`` when the live fetch failed, so the
     deployment can shorten the response's edge cache lifetime.
     """
-    live = _load_live_bootstrap(fetch_bootstrap)
+    live = _load_live_bootstrap(fetch_bootstrap, expected_season=current_season)
     if live.failed or live.players is None:
         request.state.live_data_degraded = True
     return live.players if live.players is not None else _load_players_snapshot()
@@ -672,6 +734,7 @@ def get_players_snapshot(
 def get_events(
     request: Request,
     fetch_bootstrap: Annotated[BootstrapFetcher, Depends(get_bootstrap_fetcher)],
+    current_season: Annotated[str, Depends(get_current_season)],
 ) -> pl.DataFrame:
     """Return the live gameweek metadata (dependency; overridden in tests).
 
@@ -679,7 +742,7 @@ def get_events(
     degraded responses as in :func:`get_players_snapshot`. Unusable events
     also count as degraded, even when the live players are healthy.
     """
-    live = _load_live_bootstrap(fetch_bootstrap)
+    live = _load_live_bootstrap(fetch_bootstrap, expected_season=current_season)
     if live.failed or live.events is None:
         request.state.live_data_degraded = True
     return live.events if live.events is not None else _load_events()
@@ -919,30 +982,126 @@ def _live_status_exprs(players: pl.DataFrame) -> list[pl.Expr]:
     ]
 
 
+def _optional_code_col(
+    frame: pl.DataFrame, name: str = "code", *, alias: str = "code"
+) -> pl.Expr:
+    """Select a positive Int64 player ``code`` column, else typed nulls."""
+    if name not in frame.columns:
+        return pl.lit(None, dtype=pl.Int64).alias(alias)
+    casted = pl.col(name).cast(pl.Int64, strict=False)
+    return (
+        pl.when(casted.is_not_null() & (casted > 0))
+        .then(casted)
+        .otherwise(None)
+        .alias(alias)
+    )
+
+
+def _element_codes_from_history(history: pl.DataFrame, gw: int) -> pl.DataFrame:
+    """Extract each element's latest positive stable ``code`` up to ``gw``."""
+    empty = pl.DataFrame(schema={"element": pl.Int64, "code": pl.Int64})
+    if (
+        history.is_empty()
+        or "element" not in history.columns
+        or "code" not in history.columns
+    ):
+        return empty
+    filtered = (
+        history.filter(pl.col("round") <= gw) if "round" in history.columns else history
+    )
+    if filtered.is_empty():
+        return empty
+    sort_cols = [col for col in ("round", "kickoff_time") if col in filtered.columns]
+    ordered = filtered.sort(sort_cols) if sort_cols else filtered
+    return (
+        ordered.select(
+            pl.col("element").cast(pl.Int64, strict=False).alias("element"),
+            _optional_code_col(ordered, "code"),
+        )
+        .filter(pl.col("element").is_not_null())
+        .group_by("element")
+        .agg(pl.col("code").drop_nulls().last().alias("code"))
+    )
+
+
+def _with_base_code(
+    table: pl.DataFrame, element_codes: pl.DataFrame | None
+) -> pl.DataFrame:
+    """Attach a temporary ``_base_code`` column from ``table`` or history."""
+    if "code" in table.columns:
+        return table.with_columns(_optional_code_col(table, "code", alias="_base_code"))
+    if (
+        element_codes is None
+        or element_codes.is_empty()
+        or not {"element", "code"}.issubset(element_codes.columns)
+    ):
+        return table.with_columns(pl.lit(None, dtype=pl.Int64).alias("_base_code"))
+    codes = (
+        element_codes.select(
+            pl.col("element").cast(pl.Int64, strict=False).alias("element"),
+            _optional_code_col(element_codes, "code", alias="_base_code"),
+        )
+        .filter(pl.col("element").is_not_null())
+        .unique(subset=["element"], keep="last")
+    )
+    return table.join(codes, on="element", how="left")
+
+
+def _live_code_matches() -> pl.Expr:
+    """Return whether a joined live row matches the base player's ``code``.
+
+    Require equality only when both sides carry a non-null ``code`` so minimal
+    synthetic snapshots that omit ``code`` continue matching by element id.
+    """
+    return (
+        pl.col("_base_code").is_null()
+        | pl.col("_live_code").is_null()
+        | (pl.col("_base_code") == pl.col("_live_code"))
+    )
+
+
 def _empty_live_status() -> dict[str, str | int | None]:
     """Return an all-null live-status payload when a snapshot row is absent."""
     return {column: None for column in LIVE_STATUS_COLUMNS}
 
 
 def _live_player_status(
-    players: pl.DataFrame, element: int
+    players: pl.DataFrame,
+    element: int,
+    *,
+    expected_code: int | None = None,
 ) -> dict[str, str | int | None]:
-    """Extract live availability, card, and set-piece fields for one player."""
+    """Extract live availability, card, and set-piece fields for one player.
+
+    When both ``expected_code`` and the matched snapshot row carry a positive
+    ``code`` and they disagree, return an empty live-status payload rather than
+    attaching another player's state.
+    """
     if players.is_empty() or "id" not in players.columns:
         return _empty_live_status()
     matched = players.filter(pl.col("id").cast(pl.Int64) == element)
     if matched.is_empty():
         return _empty_live_status()
-    return matched.head(1).select(_live_status_exprs(matched)).row(0, named=True)
+    row_frame = matched.tail(1)
+    if expected_code is not None and expected_code > 0 and "code" in row_frame.columns:
+        live_code = row_frame.select(_optional_code_col(row_frame, "code"))["code"][0]
+        if live_code is not None and live_code != expected_code:
+            return _empty_live_status()
+    return row_frame.select(_live_status_exprs(row_frame)).row(0, named=True)
 
 
-def _overlay_live_prices(table: pl.DataFrame, players: pl.DataFrame) -> pl.DataFrame:
+def _overlay_live_prices(
+    table: pl.DataFrame,
+    players: pl.DataFrame,
+    element_codes: pl.DataFrame | None = None,
+) -> pl.DataFrame:
     """Overlay live bootstrap prices onto a form table and refresh ratios.
 
     Keep the historical price whenever the live snapshot is empty, a player is
-    absent from it, or ``now_cost`` is null or non-positive. Recompute every
-    price-derived value ratio present on ``table`` so ratios stay consistent
-    with the displayed ``price``.
+    absent from it, ``now_cost`` is null or non-positive, or both sides carry
+    non-null ``code`` values that disagree. Recompute every price-derived value
+    ratio present on ``table`` so ratios stay consistent with the displayed
+    ``price``.
     """
     if (
         table.is_empty()
@@ -955,6 +1114,7 @@ def _overlay_live_prices(table: pl.DataFrame, players: pl.DataFrame) -> pl.DataF
     live_prices = (
         players.select(
             pl.col("id").cast(pl.Int64).alias("element"),
+            _optional_code_col(players, "code", alias="_live_code"),
             (pl.col("now_cost").cast(pl.Float64) / 10).alias("_live_price"),
         )
         .filter(pl.col("_live_price").is_finite() & (pl.col("_live_price") > 0))
@@ -964,11 +1124,15 @@ def _overlay_live_prices(table: pl.DataFrame, players: pl.DataFrame) -> pl.DataF
         return table
 
     updated = (
-        table.join(live_prices, on="element", how="left")
+        _with_base_code(table, element_codes)
+        .join(live_prices, on="element", how="left")
         .with_columns(
-            pl.coalesce(pl.col("_live_price"), pl.col("price")).alias("price")
+            pl.when(_live_code_matches())
+            .then(pl.coalesce(pl.col("_live_price"), pl.col("price")))
+            .otherwise(pl.col("price"))
+            .alias("price")
         )
-        .drop("_live_price")
+        .drop("_base_code", "_live_code", "_live_price")
     )
     ratio_exprs = [
         pl.when(pl.col("price") > 0)
@@ -983,13 +1147,21 @@ def _overlay_live_prices(table: pl.DataFrame, players: pl.DataFrame) -> pl.DataF
     return updated.with_columns(ratio_exprs)
 
 
-def _attach_overlay(table: pl.DataFrame, players: pl.DataFrame) -> pl.DataFrame:
+def _attach_overlay(
+    table: pl.DataFrame,
+    players: pl.DataFrame,
+    element_codes: pl.DataFrame | None = None,
+) -> pl.DataFrame:
     """Attach present-day ownership, availability, card, and set-piece fields.
 
     These bootstrap fields have no per-gameweek history, so they are
     deliberately not point-in-time: the same current snapshot is attached
-    regardless of ``as_of_gw``.
+    regardless of ``as_of_gw``. When both the base table (or ``element_codes``)
+    and ``players`` carry non-null ``code`` values that disagree for the same
+    ``element``, leave the overlay fields null rather than attaching another
+    player's live state.
     """
+    overlay_columns = ("current_ownership", *LIVE_STATUS_COLUMNS)
     if players.is_empty() or "id" not in players.columns:
         return table.with_columns(
             pl.lit(None, dtype=pl.Float64).alias("current_ownership"),
@@ -1003,6 +1175,7 @@ def _attach_overlay(table: pl.DataFrame, players: pl.DataFrame) -> pl.DataFrame:
         )
     overlay = players.select(
         pl.col("id").cast(pl.Int64).alias("element"),
+        _optional_code_col(players, "code", alias="_live_code"),
         _optional_col(
             players,
             "selected_by_percent",
@@ -1010,8 +1183,17 @@ def _attach_overlay(table: pl.DataFrame, players: pl.DataFrame) -> pl.DataFrame:
             alias="current_ownership",
         ),
         *_live_status_exprs(players),
+    ).unique(subset=["element"], keep="last")
+    matches = _live_code_matches()
+    return (
+        _with_base_code(table, element_codes)
+        .join(overlay, on="element", how="left")
+        .with_columns(
+            pl.when(matches).then(pl.col(col)).otherwise(None).alias(col)
+            for col in overlay_columns
+        )
+        .drop("_base_code", "_live_code")
     )
-    return table.join(overlay, on="element", how="left")
 
 
 def _resolve_fixtures_as_of(
@@ -1117,6 +1299,7 @@ def _attach_context(
     players: pl.DataFrame,
     gw: int,
     horizon: int,
+    element_codes: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
     """Attach fixture difficulty and the live-snapshot overlay to a table."""
     point_in_time_fixtures = _resolve_fixtures_as_of(
@@ -1125,7 +1308,7 @@ def _attach_context(
     with_fdr = fixtures.attach_team_fdr(
         table, point_in_time_fixtures, teams, gw, horizon
     )
-    with_overlay = _attach_overlay(with_fdr, players)
+    with_overlay = _attach_overlay(with_fdr, players, element_codes=element_codes)
     return _attach_club_matches(with_overlay, fixtures_data, teams, players)
 
 
@@ -1881,10 +2064,18 @@ def players_form(
         position=position.value if position is not None else None,
         top_k=top_k,
     )
+    element_codes = _element_codes_from_history(history, gw)
     if as_of_gw is None:
-        flagged = _overlay_live_prices(flagged, players)
+        flagged = _overlay_live_prices(flagged, players, element_codes=element_codes)
     flagged = _attach_context(
-        flagged, fixtures_data, fixture_snapshots, teams, players, gw, fdr_horizon
+        flagged,
+        fixtures_data,
+        fixture_snapshots,
+        teams,
+        players,
+        gw,
+        fdr_horizon,
+        element_codes=element_codes,
     )
     is_live = as_of_gw is None
     planning_gw = _resolve_planning_start_gw(events, now) if is_live else None
@@ -1992,10 +2183,18 @@ def players_defcon(
         position=position.value if position is not None else None,
         top_k=top_k,
     )
+    element_codes = _element_codes_from_history(history, gw)
     if as_of_gw is None:
-        flagged = _overlay_live_prices(flagged, players)
+        flagged = _overlay_live_prices(flagged, players, element_codes=element_codes)
     flagged = _attach_context(
-        flagged, fixtures_data, fixture_snapshots, teams, players, gw, fdr_horizon
+        flagged,
+        fixtures_data,
+        fixture_snapshots,
+        teams,
+        players,
+        gw,
+        fdr_horizon,
+        element_codes=element_codes,
     )
     return [DefconPlayer(**row) for row in flagged.select(DEFCON_COLUMNS).to_dicts()]
 
@@ -2142,13 +2341,23 @@ def players_defcon_probability(
     )
     # Join the price and value/playing-time context (over the default window) so
     # the probability table matches the DefCon form columns.
+    element_codes = _element_codes_from_history(history, gw)
     context_table = form.compute_form_table(history, gw, form.DEFAULT_WINDOW)
     if as_of_gw is None:
-        context_table = _overlay_live_prices(context_table, players)
+        context_table = _overlay_live_prices(
+            context_table, players, element_codes=element_codes
+        )
     context = context_table.select(PROBABILITY_CONTEXT_COLUMNS)
     ranked = ranked.join(context, on="element", how="left")
     ranked = _attach_context(
-        ranked, fixtures_data, fixture_snapshots, teams, players, gw, fdr_horizon
+        ranked,
+        fixtures_data,
+        fixture_snapshots,
+        teams,
+        players,
+        gw,
+        fdr_horizon,
+        element_codes=element_codes,
     )
     return [
         DefconProbabilityPlayer(**row)
@@ -2506,7 +2715,6 @@ def player_detail(
     )
     if current.is_empty() and snapshot_row.is_empty():
         raise HTTPException(status_code=404, detail="Player not found")
-
     code = (
         current.sort("round")["code"][-1]
         if not current.is_empty() and "code" in current.columns
@@ -2624,8 +2832,11 @@ def player_detail(
             for item in items
         ]
 
+    expected_code = (
+        code if isinstance(code, int) and not isinstance(code, bool) else None
+    )
     live_status = (
-        _live_player_status(players, element)
+        _live_player_status(players, element, expected_code=expected_code)
         if is_current_season
         else _empty_live_status()
     )

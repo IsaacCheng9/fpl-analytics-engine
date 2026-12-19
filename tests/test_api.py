@@ -1508,6 +1508,7 @@ def test_root_follows_live_events_and_keeps_latest_gw_archived(
 ) -> None:
     api.app.dependency_overrides.pop(api.get_events)
     api.app.dependency_overrides.pop(api.get_players_snapshot)
+    api.app.dependency_overrides[api.get_current_season] = lambda: "2026-27"
     disk = pl.DataFrame([_event(5, "2026-09-19T10:00:00Z", next_=True)])
     monkeypatch.setattr(api, "_load_events", lambda: disk)
     calls = 0
@@ -1541,21 +1542,39 @@ def test_root_follows_live_events_and_keeps_latest_gw_archived(
 
 
 @pytest.mark.parametrize(
-    "events",
+    ("events", "expected_price"),
     [
-        None,
-        [],
-        "invalid",
-        ["invalid"],
-        [{"id": None, "is_next": True}],
-        [_event(9, "2026-10-17T10:00:00Z")],
+        # Events that cannot identify the season reject the whole payload.
+        (None, 9.0),
+        ([], 9.0),
+        ("invalid", 9.0),
+        (["invalid"], 9.0),
+        ([{"id": None, "is_next": True}], 9.0),
+        ([_event(9, "2025-10-18T10:00:00Z", next_=True)], 9.0),
+        # Unusable gameweek metadata from the right season keeps live players.
+        ([_event(9, "2026-10-17T10:00:00Z")], 10.0),
+        ([{**_event(9, "2026-10-17T10:00:00Z", next_=True), "id": None}], 10.0),
     ],
 )
 def test_root_falls_back_to_time_aware_disk_events(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, events: object
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    events: object,
+    expected_price: float,
 ) -> None:
     api.app.dependency_overrides.pop(api.get_events)
     api.app.dependency_overrides.pop(api.get_players_snapshot)
+    api.app.dependency_overrides[api.get_current_season] = lambda: "2026-27"
+    disk_players = pl.DataFrame(
+        {
+            "id": [1],
+            "web_name": ["Saka"],
+            "element_type": [3],
+            "team": [10],
+            "now_cost": [90],
+        }
+    )
+    monkeypatch.setattr(api, "_load_players_snapshot", lambda: disk_players)
     disk = pl.DataFrame(
         [
             _event(4, "2026-09-12T10:00:00Z", current=True),
@@ -1577,9 +1596,8 @@ def test_root_falls_back_to_time_aware_disk_events(
     assert body["next_gw"] == 6
     assert body["next_deadline"] == "2026-09-26T10:00:00Z"
 
-    # Malformed events must not discard the live players payload.
     row = client.get("/players/current-context").json()[0]
-    assert row["price"] == 10.0
+    assert row["price"] == expected_price
 
 
 def test_current_context_skips_locked_fixtures_from_stale_metadata(
@@ -4308,7 +4326,7 @@ def test_live_dependencies_flag_stale_data_during_inflight_refresh(
         }
 
     initial_req = Request({"type": "http"})
-    initial_players = api.get_players_snapshot(initial_req, bootstrap)
+    initial_players = api.get_players_snapshot(initial_req, bootstrap, "2026-27")
     assert initial_players["now_cost"].to_list() == [76]
     assert getattr(initial_req.state, "live_data_degraded", False) is False
 
@@ -4317,7 +4335,7 @@ def test_live_dependencies_flag_stale_data_during_inflight_refresh(
 
     def run_refresh() -> None:
         req = Request({"type": "http"})
-        players = api.get_players_snapshot(req, bootstrap)
+        players = api.get_players_snapshot(req, bootstrap, "2026-27")
         refresher_outcome.append(
             (
                 int(players["now_cost"][0]),
@@ -4332,8 +4350,8 @@ def test_live_dependencies_flag_stale_data_during_inflight_refresh(
 
         players_req = Request({"type": "http"})
         events_req = Request({"type": "http"})
-        stale_players = api.get_players_snapshot(players_req, bootstrap)
-        stale_events = api.get_events(events_req, bootstrap)
+        stale_players = api.get_players_snapshot(players_req, bootstrap, "2026-27")
+        stale_events = api.get_events(events_req, bootstrap, "2026-27")
 
         assert stale_players["now_cost"].to_list() == [76]
         assert getattr(players_req.state, "live_data_degraded", False) is True
@@ -4346,7 +4364,7 @@ def test_live_dependencies_flag_stale_data_during_inflight_refresh(
     assert refresher_outcome == [(79, False)]
 
     recovered_req = Request({"type": "http"})
-    recovered_players = api.get_players_snapshot(recovered_req, bootstrap)
+    recovered_players = api.get_players_snapshot(recovered_req, bootstrap, "2026-27")
     assert recovered_players["now_cost"].to_list() == [79]
     assert getattr(recovered_req.state, "live_data_degraded", False) is False
 
@@ -4373,8 +4391,8 @@ def test_live_dependencies_flag_only_degraded_data(
         """Return each dependency's value with whether it flagged the request."""
         players_request = Request({"type": "http"})
         events_request = Request({"type": "http"})
-        players = api.get_players_snapshot(players_request, bootstrap)
-        events = api.get_events(events_request, bootstrap)
+        players = api.get_players_snapshot(players_request, bootstrap, "2026-27")
+        events = api.get_events(events_request, bootstrap, "2026-27")
         return (
             players["now_cost"][0],
             getattr(players_request.state, "live_data_degraded", False),
@@ -4400,8 +4418,23 @@ def test_live_dependencies_flag_only_degraded_data(
 
     # Unusable events only degrade the views that read them.
     clock["now"] += api.LIVE_BOOTSTRAP_ERROR_BACKOFF_SECONDS + 1
-    state["payload"] = _live_bootstrap([])
+    state["payload"] = _live_bootstrap([_event(2, "2026-08-21T17:30:00Z")])
     assert load() == (100, False, 1, True)
+
+    # Another season's payload discards cached live players and events alike,
+    # and stays degraded on disk data through the error backoff.
+    clock["now"] += api.LIVE_BOOTSTRAP_TTL_SECONDS + 1
+    state["payload"] = _live_bootstrap(live_events)
+    assert load() == (100, False, 2, False)
+    clock["now"] += api.LIVE_BOOTSTRAP_TTL_SECONDS + 1
+    state["payload"] = _live_bootstrap([_event(3, "2027-08-20T17:30:00Z", next_=True)])
+    assert load() == (70, True, 1, True)
+    assert load() == (70, True, 1, True)
+
+    # A later outage must not resurrect the discarded frames.
+    clock["now"] += api.LIVE_BOOTSTRAP_ERROR_BACKOFF_SECONDS + 1
+    state["payload"] = None
+    assert load() == (70, True, 1, True)
 
 
 def test_historical_endpoints_never_fill_snapshot_gaps_with_current_fixtures(
@@ -5113,3 +5146,549 @@ def test_defcon_probability_live_venue_follows_planning_gameweek(
             assert live_row["prob"] > hist_row["prob"]
         else:
             assert live_row["prob"] < hist_row["prob"]
+
+
+def test_live_bootstrap_season_mismatch_falls_back_to_archived_snapshot(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Archived 2025-26 data where element 1 is Setford (4.0m) and element 2 is
+    # Saka (10.0m historical, 10.1m on-disk players.parquet).
+    history = pl.DataFrame(
+        [
+            {
+                **_game(1, r, xgi=0.0, defcon_hit=None, position="GK"),
+                "web_name": "Setford",
+                "team_name": "Arsenal",
+                "value": 40,
+                "total_points": 2,
+                "code": 5001,
+                "season": "2025-26",
+            }
+            for r in (1, 2, 3, 4)
+        ]
+        + [
+            {
+                **_game(2, r, xgi=0.6, defcon_hit=True, position="MID"),
+                "web_name": "Saka",
+                "team_name": "Arsenal",
+                "value": 100,
+                "total_points": 8,
+                "code": 5002,
+                "season": "2025-26",
+            }
+            for r in (1, 2, 3, 4)
+        ],
+        schema_overrides={"defcon_hit": pl.Boolean},
+    )
+    disk_2025_players = pl.DataFrame(
+        {
+            "id": [1, 2],
+            "code": [5001, 5002],
+            "web_name": ["Setford", "Saka"],
+            "element_type": [1, 3],
+            "team": [10, 10],
+            "now_cost": [40, 101],
+            "selected_by_percent": ["0.3", "34.0"],
+            "status": ["a", "a"],
+            "news": ["", ""],
+        }
+    )
+    monkeypatch.setattr(api, "_load_players_snapshot", lambda: disk_2025_players)
+    api.app.dependency_overrides.pop(api.get_players_snapshot, None)
+    api.app.dependency_overrides[api.get_current_season] = lambda: "2025-26"
+    api.app.dependency_overrides[api.get_history] = lambda: history
+    api.app.dependency_overrides[api.get_all_seasons] = lambda: history
+    api.app.dependency_overrides[api.get_teams] = lambda: pl.DataFrame(
+        {"id": [10], "name": ["Arsenal"]}
+    )
+    api.app.dependency_overrides[api.get_entry_picks_fetcher] = lambda: (
+        lambda _entry_id, _event: {
+            "picks": [
+                {
+                    "element": 1,
+                    "position": 1,
+                    "multiplier": 1,
+                    "is_captain": False,
+                    "is_vice_captain": False,
+                }
+            ]
+        }
+    )
+
+    # Live bootstrap has rolled over to 2026-27 where element 1 is now Gabriel.
+    def live_2026_bootstrap() -> dict:
+        return {
+            "events": [
+                {"id": 1, "deadline_time": "2026-08-14T18:30:00Z"},
+                {"id": 2, "deadline_time": "2026-08-21T18:30:00Z"},
+            ],
+            "elements": [
+                {
+                    "id": 1,
+                    "code": 9001,
+                    "web_name": "Gabriel",
+                    "element_type": 2,
+                    "team": 10,
+                    "now_cost": 83,
+                    "selected_by_percent": "42.0",
+                    "status": "i",
+                    "news": "Knee injury",
+                },
+                {
+                    "id": 2,
+                    "code": 9002,
+                    "web_name": "Haaland",
+                    "element_type": 4,
+                    "team": 10,
+                    "now_cost": 150,
+                    "selected_by_percent": "65.0",
+                    "status": "d",
+                },
+            ],
+        }
+
+    api.app.dependency_overrides[api.get_bootstrap_fetcher] = lambda: (
+        live_2026_bootstrap
+    )
+
+    form_by_el = {
+        row["element"]: row
+        for row in client.get("/players/form", params={"window": 2}).json()
+    }
+    assert form_by_el[1]["web_name"] == "Setford"
+    assert form_by_el[1]["price"] == pytest.approx(4.0)
+    assert form_by_el[1]["current_ownership"] == pytest.approx(0.3)
+    assert form_by_el[1]["status"] == "a"
+    assert form_by_el[1]["news"] is None
+    assert form_by_el[2]["price"] == pytest.approx(10.1)
+    assert form_by_el[2]["current_ownership"] == pytest.approx(34.0)
+
+    defcon_by_el = {
+        row["element"]: row
+        for row in client.get("/players/defcon", params={"window": 2}).json()
+    }
+    assert defcon_by_el[2]["price"] == pytest.approx(10.1)
+    assert defcon_by_el[2]["status"] == "a"
+    assert defcon_by_el[2]["current_ownership"] == pytest.approx(34.0)
+
+    prob_by_el = {
+        row["element"]: row for row in client.get("/players/defcon-probability").json()
+    }
+    assert prob_by_el[2]["price"] == pytest.approx(10.1)
+    assert prob_by_el[2]["status"] == "a"
+
+    detail = client.get("/players/1").json()
+    assert detail["web_name"] == "Setford"
+    assert detail["status"] == "a"
+    assert detail["news"] is None
+
+    ctx_by_el = {
+        row["element"]: row for row in client.get("/players/current-context").json()
+    }
+    assert ctx_by_el[1]["web_name"] == "Setford"
+    assert ctx_by_el[1]["price"] == pytest.approx(4.0)
+
+    team = client.get("/fpl-team/123").json()
+    assert team["picks"][0]["web_name"] == "Setford"
+
+    # When live bootstrap matches the archived season (2025-26), apply it.
+    def live_2025_bootstrap() -> dict:
+        return {
+            "events": [{"id": 1, "deadline_time": "2025-08-15T17:30:00Z"}],
+            "elements": [
+                {
+                    "id": 1,
+                    "code": 5001,
+                    "web_name": "Setford",
+                    "element_type": 1,
+                    "team": 10,
+                    "now_cost": 41,
+                    "selected_by_percent": "0.5",
+                    "status": "d",
+                }
+            ],
+        }
+
+    api.app.dependency_overrides[api.get_bootstrap_fetcher] = lambda: (
+        live_2025_bootstrap
+    )
+    matched_form = {
+        row["element"]: row
+        for row in client.get("/players/form", params={"window": 2}).json()
+    }
+    assert matched_form[1]["price"] == pytest.approx(4.1)
+    assert matched_form[1]["status"] == "d"
+
+
+@pytest.mark.parametrize(
+    "bad_events",
+    [
+        None,
+        [],
+        "not-a-list",
+        ["not-a-dict"],
+        [{"id": 1, "deadline_time": None}],
+        [{"id": 1, "deadline_time": "not-a-date"}],
+        [{"id": 1, "deadline_time": "202"}],
+        [{"id": 1, "deadline_time": 20250815}],
+    ],
+)
+def test_live_bootstrap_malformed_events_falls_back_to_disk(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    bad_events: object,
+) -> None:
+    api.app.dependency_overrides.pop(api.get_players_snapshot, None)
+    disk_snapshot = pl.DataFrame(
+        {
+            "id": [1],
+            "code": [5001],
+            "web_name": ["DiskPlayer"],
+            "element_type": [3],
+            "team": [10],
+            "now_cost": [74],
+        }
+    )
+    monkeypatch.setattr(api, "_load_players_snapshot", lambda: disk_snapshot)
+    api.app.dependency_overrides[api.get_teams] = lambda: pl.DataFrame(
+        {"id": [10], "name": ["Arsenal"]}
+    )
+    api.app.dependency_overrides[api.get_bootstrap_fetcher] = lambda: (
+        lambda: {"events": bad_events, "elements": [{"id": 1, "now_cost": 99}]}
+    )
+
+    rows = client.get("/players/current-context").json()
+    assert len(rows) == 1
+    assert rows[0]["web_name"] == "DiskPlayer"
+    assert rows[0]["price"] == pytest.approx(7.4)
+
+
+def test_live_bootstrap_cache_isolates_seasons_and_clears_stale_on_rollover(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api.app.dependency_overrides.pop(api.get_players_snapshot, None)
+    api.app.dependency_overrides[api.get_teams] = lambda: pl.DataFrame(
+        {"id": [10], "name": ["Arsenal"]}
+    )
+    disk_snapshot = pl.DataFrame(
+        {
+            "id": [1],
+            "code": [5001],
+            "web_name": ["DiskSetford"],
+            "element_type": [1],
+            "team": [10],
+            "now_cost": [40],
+        }
+    )
+    monkeypatch.setattr(api, "_load_players_snapshot", lambda: disk_snapshot)
+
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(api.time, "monotonic", lambda: clock["now"])
+
+    calls = 0
+    state = {"season": "2025-26"}
+
+    def rollover_bootstrap() -> dict:
+        nonlocal calls
+        calls += 1
+        if state["season"] == "2025-26":
+            return {
+                "events": [{"id": 1, "deadline_time": "2025-08-15T17:30:00Z"}],
+                "elements": [
+                    {
+                        "id": 1,
+                        "code": 5001,
+                        "web_name": "LiveSetford",
+                        "element_type": 1,
+                        "team": 10,
+                        "now_cost": 42,
+                    }
+                ],
+            }
+        return {
+            "events": [{"id": 1, "deadline_time": "2026-08-14T18:30:00Z"}],
+            "elements": [
+                {
+                    "id": 1,
+                    "code": 9001,
+                    "web_name": "LiveGabriel",
+                    "element_type": 2,
+                    "team": 10,
+                    "now_cost": 83,
+                }
+            ],
+        }
+
+    api.app.dependency_overrides[api.get_bootstrap_fetcher] = lambda: rollover_bootstrap
+    api.app.dependency_overrides[api.get_current_season] = lambda: "2025-26"
+
+    # Initial 2025-26 fetch populates cache.
+    first = client.get("/players/current-context").json()
+    assert first[0]["web_name"] == "LiveSetford"
+    assert first[0]["price"] == pytest.approx(4.2)
+    assert calls == 1
+
+    # After TTL expires, upstream rolls over to 2026-27 while archive is still
+    # 2025-26: reject the new-season payload, clear cached snapshot, and fall
+    # back to on-disk 2025-26 players.parquet.
+    state["season"] = "2026-27"
+    clock["now"] += api.LIVE_BOOTSTRAP_TTL_SECONDS + 1
+    rolled = client.get("/players/current-context").json()
+    assert rolled[0]["web_name"] == "DiskSetford"
+    assert rolled[0]["price"] == pytest.approx(4.0)
+    assert calls == 2
+
+    # During backoff, keep returning disk fallback without re-fetching.
+    clock["now"] += api.LIVE_BOOTSTRAP_ERROR_BACKOFF_SECONDS - 5
+    backed_off = client.get("/players/current-context").json()
+    assert backed_off[0]["web_name"] == "DiskSetford"
+    assert calls == 2
+
+    # Once the archived season switches to 2026-27, cache invalidates for the
+    # new expected season and accepts the 2026-27 live bootstrap immediately.
+    api.app.dependency_overrides[api.get_current_season] = lambda: "2026-27"
+    upgraded = client.get("/players/current-context").json()
+    assert upgraded[0]["web_name"] == "LiveGabriel"
+    assert upgraded[0]["price"] == pytest.approx(8.3)
+    assert calls == 3
+
+
+def test_live_overlay_skips_mismatched_player_code_and_applies_matching_code(
+    client: TestClient,
+) -> None:
+    history = _priced_history().with_columns(pl.lit("2025-26").alias("season"))
+    api.app.dependency_overrides[api.get_history] = lambda: history
+    api.app.dependency_overrides[api.get_all_seasons] = lambda: history
+    api.app.dependency_overrides.pop(api.get_players_snapshot, None)
+    api.app.dependency_overrides[api.get_bootstrap_fetcher] = lambda: (
+        lambda: {
+            "events": [{"id": 1, "deadline_time": "2025-08-15T17:30:00Z"}],
+            "elements": [
+                # Element 1 has mismatched code (9999 vs history 1001): skip.
+                {
+                    "id": 1,
+                    "code": 9999,
+                    "now_cost": 83,
+                    "selected_by_percent": "42.0",
+                    "status": "i",
+                    "chance_of_playing_next_round": 0,
+                    "news": "Wrong player news",
+                    "yellow_cards": 5,
+                    "penalties_order": 1,
+                    "corners_and_indirect_freekicks_order": 1,
+                    "direct_freekicks_order": 1,
+                },
+                # Element 2 has matching code (1002 == 1002): apply overlay.
+                {
+                    "id": 2,
+                    "code": 1002,
+                    "now_cost": 55,
+                    "selected_by_percent": "22.0",
+                    "status": "d",
+                    "chance_of_playing_next_round": 75,
+                    "news": "Minor knock",
+                    "yellow_cards": 2,
+                    "penalties_order": 2,
+                },
+                # Element 3 omits code (0 coerced to null): keep element match.
+                {
+                    "id": 3,
+                    "code": 0,
+                    "now_cost": 47,
+                    "selected_by_percent": "8.0",
+                    "status": "a",
+                },
+            ],
+        }
+    )
+
+    # /players/form: element 1 keeps historical price and null live overlay;
+    # element 2 and element 3 get their live overlays.
+    form_rows = {
+        row["element"]: row
+        for row in client.get("/players/form", params={"window": 2}).json()
+    }
+    p1 = form_rows[1]
+    assert p1["price"] == pytest.approx(7.3)
+    assert p1["window_xgi90_per_million"] == pytest.approx(0.75 / 7.3)
+    assert p1["season_points_per_million"] == pytest.approx(32 / 7.3)
+    assert p1["current_ownership"] is None
+    assert p1["status"] is None
+    assert p1["chance_of_playing_next_round"] is None
+    assert p1["news"] is None
+    assert p1["yellow_cards"] is None
+    assert p1["penalties_order"] is None
+    assert p1["corners_order"] is None
+    assert p1["direct_freekicks_order"] is None
+
+    p2 = form_rows[2]
+    assert p2["price"] == pytest.approx(5.5)
+    assert p2["window_xgi90_per_million"] == pytest.approx(0.2 / 5.5)
+    assert p2["season_points_per_million"] == pytest.approx(24 / 5.5)
+    assert p2["current_ownership"] == pytest.approx(22.0)
+    assert p2["status"] == "d"
+    assert p2["chance_of_playing_next_round"] == 75
+    assert p2["news"] == "Minor knock"
+    assert p2["yellow_cards"] == 2
+    assert p2["penalties_order"] == 2
+
+    p3 = form_rows[3]
+    assert p3["price"] == pytest.approx(4.7)
+    assert p3["current_ownership"] == pytest.approx(8.0)
+    assert p3["status"] == "a"
+
+    # /players/defcon: same code-validation behaviour.
+    defcon_rows = {
+        row["element"]: row
+        for row in client.get("/players/defcon", params={"window": 2}).json()
+    }
+    assert defcon_rows[1]["price"] == pytest.approx(7.3)
+    assert defcon_rows[1]["status"] is None
+    assert defcon_rows[1]["current_ownership"] is None
+    assert defcon_rows[2]["price"] == pytest.approx(5.5)
+    assert defcon_rows[2]["status"] == "d"
+    assert defcon_rows[2]["current_ownership"] == pytest.approx(22.0)
+
+    # /players/defcon-probability: same code-validation behaviour.
+    prob_rows = {
+        row["element"]: row for row in client.get("/players/defcon-probability").json()
+    }
+    assert prob_rows[1]["price"] == pytest.approx(7.3)
+    assert prob_rows[1]["status"] is None
+    assert prob_rows[1]["current_ownership"] is None
+    assert prob_rows[2]["price"] == pytest.approx(5.5)
+    assert prob_rows[2]["status"] == "d"
+    assert prob_rows[2]["current_ownership"] == pytest.approx(22.0)
+
+    # /players/{element}: skips mismatched status, applies matching status.
+    detail_1 = client.get("/players/1").json()
+    assert detail_1["status"] is None
+    assert detail_1["chance_of_playing_next_round"] is None
+    assert detail_1["news"] is None
+    assert detail_1["yellow_cards"] is None
+    assert detail_1["penalties_order"] is None
+    assert detail_1["corners_order"] is None
+    assert detail_1["direct_freekicks_order"] is None
+
+    detail_2 = client.get("/players/2").json()
+    assert detail_2["status"] == "d"
+    assert detail_2["chance_of_playing_next_round"] == 75
+    assert detail_2["news"] == "Minor knock"
+    assert detail_2["yellow_cards"] == 2
+    assert detail_2["penalties_order"] == 2
+
+
+def test_parse_bootstrap_players_coerces_non_positive_code_to_null() -> None:
+    parsed = api._parse_bootstrap_players(
+        {
+            "elements": [
+                {"id": 1, "code": 12345},
+                {"id": 2, "code": 0},
+                {"id": 3, "code": -7},
+                {"id": 4},
+            ]
+        }
+    )
+    assert parsed.schema["code"] == pl.Int64
+    assert parsed["code"].to_list() == [12345, None, None, None]
+
+
+def test_real_2025_26_archive_rejects_2026_27_live_bootstrap_rollover(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dir_2025 = Path("data/2025-26")
+    dir_2026 = Path("data/2026-27")
+    history_2025 = data.load_enriched(dir_2025)
+    players_2025 = data.load_players(dir_2025)
+    teams_2025 = data.load_teams(dir_2025)
+    fixtures_2025 = data.load_fixtures(dir_2025)
+    events_2025 = data.load_events(dir_2025)
+
+    players_2026 = data.load_players(dir_2026)
+    events_2026 = data.load_events(dir_2026)
+
+    # Find an element id present in 2025-26 history whose 2026-27 occupant is
+    # a different player (different code and different price).
+    history_elements = set(history_2025["element"].unique().to_list())
+    overlap = (
+        players_2025.select(
+            "id",
+            pl.col("code").alias("code_25"),
+            pl.col("web_name").alias("name_25"),
+            pl.col("now_cost").alias("cost_25"),
+            pl.col("status").alias("status_25"),
+        )
+        .join(
+            players_2026.select(
+                "id",
+                pl.col("code").alias("code_26"),
+                pl.col("web_name").alias("name_26"),
+                pl.col("now_cost").alias("cost_26"),
+            ),
+            on="id",
+            how="inner",
+        )
+        .filter(
+            pl.col("id").is_in(history_elements)
+            & (pl.col("code_25") != pl.col("code_26"))
+            & (pl.col("cost_25") != pl.col("cost_26"))
+        )
+        .sort("id")
+    )
+    assert not overlap.is_empty()
+    sample = overlap.row(0, named=True)
+    colliding_id = int(sample["id"])
+    expected_2025_price = sample["cost_25"] / 10
+    expected_2025_name = sample["name_25"]
+    wrong_2026_price = sample["cost_26"] / 10
+
+    live_2026_payload = {
+        "events": events_2026.to_dicts(),
+        "elements": players_2026.to_dicts(),
+    }
+    stripped_2026_payload = {"elements": players_2026.to_dicts()}
+
+    api.app.dependency_overrides.clear()
+    api._clear_live_bootstrap_cache()
+    monkeypatch.setattr(api, "_load_players_snapshot", lambda: players_2025)
+    api.app.dependency_overrides[api.get_current_season] = lambda: "2025-26"
+    api.app.dependency_overrides[api.get_history] = lambda: history_2025
+    api.app.dependency_overrides[api.get_all_seasons] = lambda: history_2025
+    api.app.dependency_overrides[api.get_teams] = lambda: teams_2025
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: fixtures_2025
+    api.app.dependency_overrides[api.get_events] = lambda: events_2025
+    api.app.dependency_overrides[api.get_bootstrap_fetcher] = lambda: (
+        lambda: live_2026_payload
+    )
+    try:
+        with TestClient(api.app) as rollover_client:
+            # Season guard rejects 2026-27 bootstrap and uses 2025-26 disk data.
+            form_rows = rollover_client.get("/players/form").json()
+            row = next(item for item in form_rows if item["element"] == colliding_id)
+            assert row["web_name"] == expected_2025_name
+            assert row["price"] == pytest.approx(expected_2025_price)
+            assert row["price"] != pytest.approx(wrong_2026_price)
+            assert row["status"] == sample["status_25"]
+
+            ctx_rows = rollover_client.get("/players/current-context").json()
+            ctx = next(item for item in ctx_rows if item["element"] == colliding_id)
+            assert ctx["web_name"] == expected_2025_name
+            assert ctx["price"] == pytest.approx(expected_2025_price)
+
+            # Even without events, the per-player code guard refuses to attach
+            # the 2026-27 occupant's price or status onto the 2025-26 player.
+            api.app.dependency_overrides[api.get_bootstrap_fetcher] = lambda: (
+                lambda: stripped_2026_payload
+            )
+            guarded_form = rollover_client.get("/players/form").json()
+            guarded_row = next(
+                item for item in guarded_form if item["element"] == colliding_id
+            )
+            assert guarded_row["price"] != pytest.approx(wrong_2026_price)
+            assert guarded_row["status"] is None
+
+            guarded_detail = rollover_client.get(f"/players/{colliding_id}").json()
+            assert guarded_detail["status"] is None
+    finally:
+        api.app.dependency_overrides.clear()
+        api._clear_live_bootstrap_cache()
