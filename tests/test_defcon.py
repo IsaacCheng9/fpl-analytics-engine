@@ -1056,7 +1056,7 @@ def test_backtest_real_snapshots_improve_2026_27_and_preserve_2025_26() -> None:
 
 
 def test_live_2026_27_count_model_has_no_material_deterioration() -> None:
-    """Guard full live 2026-27 DefCon health without brittle strict dominance."""
+    """Guard live 2026-27 DefCon health without brittle strict dominance."""
     data_root = Path("data")
     h25 = pl.read_parquet(data_root / "2025-26" / "enriched.parquet")
     h26 = pl.read_parquet(data_root / "2026-27" / "enriched.parquet")

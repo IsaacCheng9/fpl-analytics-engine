@@ -14,6 +14,7 @@ from fpl_analytics_engine import data, data_health, defcon, player
 
 DEFCON_DIAGNOSTIC_MIN_MINUTES = 60
 DEFCON_DIAGNOSTIC_CALIBRATION_BINS = 10
+DEFCON_SEVERE_MIN_PREDICTIONS = 500
 DEFCON_SEVERE_BRIER_DETERIORATION = 0.02
 DEFCON_SEVERE_MAX_ECE = 0.08
 
@@ -136,9 +137,9 @@ def live_defcon_diagnostic(data_root: Path) -> LiveDefconDiagnostic | None:
         data_root: Root directory containing per-season enriched snapshots.
 
     Returns:
-        Summary metrics for the latest enriched season when the immediately
-        preceding season has eligible DefCon history and the live season has
-        at least two gameweeks of scored appearances, else ``None``.
+        Summary metrics for the latest enriched season when the latest earlier
+        archived season has eligible DefCon history and the live season has at
+        least two gameweeks of scored appearances, else ``None``.
     """
     seasons = sorted(
         (path.parent.name for path in data_root.glob("*/enriched.parquet")),
@@ -190,6 +191,11 @@ def live_defcon_diagnostic(data_root: Path) -> LiveDefconDiagnostic | None:
 def defcon_diagnostic_failures(diagnostic: LiveDefconDiagnostic) -> list[str]:
     """Return failure messages when live DefCon metrics severely degrade.
 
+    Finiteness and non-negativity checks always run; Brier deterioration and
+    10-bin ECE threshold checks activate once ``diagnostic.predictions``
+    reaches ``DEFCON_SEVERE_MIN_PREDICTIONS`` to avoid small-sample noise in
+    early gameweeks (for example GW2 after a season rollover).
+
     Args:
         diagnostic: Live-season DefCon summary from
             :func:`live_defcon_diagnostic`.
@@ -200,6 +206,7 @@ def defcon_diagnostic_failures(diagnostic: LiveDefconDiagnostic) -> list[str]:
     """
     failures: list[str] = []
     prefix = f"{diagnostic.season} GW1-{diagnostic.max_round} DefCon"
+    enforce_thresholds = diagnostic.predictions >= DEFCON_SEVERE_MIN_PREDICTIONS
 
     brier_values = (
         diagnostic.prob_brier_prior,
@@ -209,7 +216,7 @@ def defcon_diagnostic_failures(diagnostic: LiveDefconDiagnostic) -> list[str]:
     )
     if not all(math.isfinite(value) for value in brier_values):
         failures.append(f"{prefix} produced non-finite Brier scores.")
-    else:
+    elif enforce_thresholds:
         if (
             diagnostic.prob_brier_prior
             > diagnostic.prob_brier_base + DEFCON_SEVERE_BRIER_DETERIORATION
@@ -235,11 +242,14 @@ def defcon_diagnostic_failures(diagnostic: LiveDefconDiagnostic) -> list[str]:
         diagnostic.ece_prior is None
         or not math.isfinite(diagnostic.ece_prior)
         or diagnostic.ece_prior < 0.0
-        or diagnostic.ece_prior >= DEFCON_SEVERE_MAX_ECE
     ):
         failures.append(
+            f"{prefix} produced invalid 10-bin ECE (ece={diagnostic.ece_prior})."
+        )
+    elif enforce_thresholds and diagnostic.ece_prior >= DEFCON_SEVERE_MAX_ECE:
+        failures.append(
             f"{prefix} 10-bin ECE severely degraded "
-            f"(ece={diagnostic.ece_prior}, limit<{DEFCON_SEVERE_MAX_ECE:.2f})."
+            f"(ece={diagnostic.ece_prior:.4f}, limit<{DEFCON_SEVERE_MAX_ECE:.2f})."
         )
 
     return failures
