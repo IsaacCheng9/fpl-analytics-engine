@@ -16,6 +16,7 @@ import { DashboardFilterBar } from "./components/DashboardFilterBar";
 import { DataTable } from "./components/DataTable";
 import { FormScatter } from "./components/FormScatter";
 import { PlayerToolbar } from "./components/PlayerToolbar";
+import { ReplacementBanner } from "./components/ReplacementBanner";
 import { SeasonStatus } from "./components/SeasonStatus";
 import {
 	type ReplacementRequest,
@@ -30,7 +31,9 @@ import {
 } from "./lib/activeFilterChips";
 import { evidenceSeasons } from "./lib/evidenceSeason";
 import {
+	computeBlockedClubs,
 	filterAttackingThreatCandidates,
+	filterBlockedClubPlayers,
 	filterOwnedPlayers,
 	filterPlayers,
 	filterShortlistedPlayers,
@@ -61,6 +64,10 @@ import {
 	type FilterPreset,
 	isPlayerTab,
 	POSITIONS,
+	parseOptionalInputNumber,
+	roundTo1Decimal,
+	SELLING_PRICE_MAX,
+	SELLING_PRICE_MIN,
 	type ShortlistablePlayer,
 	TAB_LABELS,
 	TABS,
@@ -103,9 +110,16 @@ export default function App() {
 	const [showMoreFilters, setShowMoreFilters] = useState(false);
 	const [replacingPlayer, setReplacingPlayer] =
 		useState<ReplacementRequest | null>(null);
+	const [sellingPriceInput, setSellingPriceInput] = useState("");
+	const [enforceClubLimit, setEnforceClubLimit] = useState(true);
+	function clearReplacingPlayer() {
+		setReplacingPlayer(null);
+		setSellingPriceInput("");
+		setEnforceClubLimit(true);
+	}
 	const [urlState, setUrlState] = useUrlState((restored) => {
 		setFplTeamInput(restored.fplTeamId?.toString() ?? "");
-		setReplacingPlayer(null);
+		clearReplacingPlayer();
 	});
 	const {
 		tab,
@@ -209,7 +223,7 @@ export default function App() {
 		compareOptionElements,
 		active,
 		teamOptions,
-	} = useDashboardQueries(urlState);
+	} = useDashboardQueries(urlState, { isReplacing: replacingPlayer !== null });
 
 	useEffect(() => {
 		if (shortlist.length === 0 && showShortlistedOnly) {
@@ -372,7 +386,7 @@ export default function App() {
 		setOwnershipFilter(DEFAULT_OWNERSHIP_FILTER);
 		setShowSquadView(DEFAULT_SHOW_SQUAD_VIEW);
 		setShowShortlistedOnly(false);
-		setReplacingPlayer(null);
+		clearReplacingPlayer();
 	}
 
 	function importFplTeam() {
@@ -384,7 +398,7 @@ export default function App() {
 			setOwnershipFilter(DEFAULT_OWNERSHIP_FILTER);
 			setShowSquadView(DEFAULT_SHOW_SQUAD_VIEW);
 			setSquadBank(DEFAULT_SQUAD_BANK);
-			setReplacingPlayer(null);
+			clearReplacingPlayer();
 		}
 		setFplTeamId(parsed);
 	}
@@ -395,7 +409,7 @@ export default function App() {
 		setOwnershipFilter(DEFAULT_OWNERSHIP_FILTER);
 		setShowSquadView(DEFAULT_SHOW_SQUAD_VIEW);
 		setSquadBank(DEFAULT_SQUAD_BANK);
-		setReplacingPlayer(null);
+		clearReplacingPlayer();
 	}
 
 	function applyFilterPreset(preset: FilterPreset) {
@@ -441,6 +455,10 @@ export default function App() {
 
 	function findReplacement(request: ReplacementRequest) {
 		setReplacingPlayer(request);
+		setSellingPriceInput(
+			request.sellingPrice !== undefined ? request.sellingPrice.toFixed(1) : "",
+		);
+		setEnforceClubLimit(true);
 		if (tab !== "form") {
 			setTab("form");
 			setSort(null);
@@ -458,11 +476,112 @@ export default function App() {
 		setShowShortlistedOnly(false);
 	}
 
+	function handleSellingPriceChange(value: string) {
+		setSellingPriceInput(value);
+		if (replacingPlayer === null) {
+			return;
+		}
+		const trimmed = value.trim();
+		if (trimmed === "") {
+			if (replacingPlayer.marketPrice === undefined) {
+				setReplacingPlayer((current) =>
+					current
+						? { ...current, sellingPrice: undefined, maxPrice: undefined }
+						: null,
+				);
+				setTransferFilters((current) => ({ ...current, maxPrice: null }));
+			}
+			return;
+		}
+		const parsed = parseOptionalInputNumber(trimmed, {
+			min: SELLING_PRICE_MIN,
+			max: SELLING_PRICE_MAX,
+		});
+		if (parsed === null) {
+			return;
+		}
+		const rounded = roundTo1Decimal(parsed);
+		const nextMaxPrice = roundTo1Decimal(rounded + replacingPlayer.bank);
+		setReplacingPlayer((current) =>
+			current
+				? { ...current, sellingPrice: rounded, maxPrice: nextMaxPrice }
+				: null,
+		);
+		setTransferFilters((current) => ({ ...current, maxPrice: nextMaxPrice }));
+	}
+
+	function handleSellingPriceBlur() {
+		if (replacingPlayer === null) {
+			return;
+		}
+		const trimmed = sellingPriceInput.trim();
+		const parsed =
+			trimmed === ""
+				? null
+				: parseOptionalInputNumber(trimmed, {
+						min: SELLING_PRICE_MIN,
+						max: SELLING_PRICE_MAX,
+					});
+		if (parsed === null) {
+			if (replacingPlayer.marketPrice !== undefined) {
+				const marketPrice = replacingPlayer.marketPrice;
+				setSellingPriceInput(marketPrice.toFixed(1));
+				if (replacingPlayer.sellingPrice !== marketPrice) {
+					const nextMaxPrice = roundTo1Decimal(
+						marketPrice + replacingPlayer.bank,
+					);
+					setReplacingPlayer((current) =>
+						current
+							? {
+									...current,
+									sellingPrice: marketPrice,
+									maxPrice: nextMaxPrice,
+								}
+							: null,
+					);
+					setTransferFilters((current) => ({
+						...current,
+						maxPrice: nextMaxPrice,
+					}));
+				}
+			} else {
+				setSellingPriceInput("");
+			}
+			return;
+		}
+		const rounded = roundTo1Decimal(parsed);
+		setSellingPriceInput(rounded.toFixed(1));
+		if (rounded !== replacingPlayer.sellingPrice) {
+			const nextMaxPrice = roundTo1Decimal(rounded + replacingPlayer.bank);
+			setReplacingPlayer((current) =>
+				current
+					? { ...current, sellingPrice: rounded, maxPrice: nextMaxPrice }
+					: null,
+			);
+			setTransferFilters((current) => ({ ...current, maxPrice: nextMaxPrice }));
+		}
+	}
+
+	function handleResetSellingPrice() {
+		if (replacingPlayer === null || replacingPlayer.marketPrice === undefined) {
+			return;
+		}
+		const marketPrice = replacingPlayer.marketPrice;
+		const nextMaxPrice = roundTo1Decimal(marketPrice + replacingPlayer.bank);
+		setSellingPriceInput(marketPrice.toFixed(1));
+		setReplacingPlayer((current) =>
+			current
+				? { ...current, sellingPrice: marketPrice, maxPrice: nextMaxPrice }
+				: null,
+		);
+		setTransferFilters((current) => ({ ...current, maxPrice: nextMaxPrice }));
+	}
+
 	function returnToSquadView() {
 		setShowSquadView(true);
 		setShowShortlistedOnly(false);
 		setOwnershipFilter("all");
-		setReplacingPlayer(null);
+		clearReplacingPlayer();
 	}
 
 	function openCompareWithPlayers(left: number, right: number) {
@@ -572,6 +691,49 @@ export default function App() {
 	// Keep table pages stable when shortlist or ownership changes only affect styling.
 	const shortlistFilter = showShortlistedOnly ? shortlist : null;
 	const ownedFilter = ownershipFilter === "all" ? null : ownedElements;
+	const currentContextByElement = useMemo(
+		() =>
+			new Map(
+				(squadCurrentContextQuery.data ?? []).map((player) => [
+					player.element,
+					player,
+				]),
+			),
+		[squadCurrentContextQuery.data],
+	);
+	const currentPriceByElement = useMemo(
+		() =>
+			new Map(
+				(squadCurrentContextQuery.data ?? []).map((player) => [
+					player.element,
+					player.price,
+				]),
+			),
+		[squadCurrentContextQuery.data],
+	);
+	// In replacement mode, evaluate maxPrice against live market prices rather
+	// than historical point-in-time prices when asOfGw is in the past.
+	const replacementPriceByElement =
+		replacingPlayer !== null && currentPriceByElement.size > 0
+			? currentPriceByElement
+			: undefined;
+	const blockedClubs = useMemo(() => {
+		if (replacingPlayer === null) {
+			return [];
+		}
+		return computeBlockedClubs(
+			squadPicks,
+			replacingPlayer.element,
+			currentContextByElement,
+		);
+	}, [replacingPlayer, squadPicks, currentContextByElement]);
+	const activeBlockedClubs = useMemo(
+		() =>
+			replacingPlayer !== null && enforceClubLimit && blockedClubs.length > 0
+				? new Set(blockedClubs)
+				: null,
+		[replacingPlayer, enforceClubLimit, blockedClubs],
+	);
 	const visibleFormRows = useMemo(() => {
 		const players = filterPlayers(
 			formQuery.data ?? [],
@@ -579,7 +741,9 @@ export default function App() {
 			teamFilter,
 			position,
 		);
-		const transfers = filterTransferCandidates(players, transferFilters);
+		const transfers = filterTransferCandidates(players, transferFilters, {
+			priceByElement: replacementPriceByElement,
+		});
 		const threats = filterAttackingThreatCandidates(
 			transfers,
 			attackingThreatFilters,
@@ -588,8 +752,15 @@ export default function App() {
 		const owned = ownedFilter
 			? filterOwnedPlayers(threats, ownedFilter, ownershipFilter)
 			: threats;
+		const clubAllowed = activeBlockedClubs
+			? filterBlockedClubPlayers(
+					owned,
+					activeBlockedClubs,
+					currentContextByElement,
+				)
+			: owned;
 		return filterShortlistedPlayers(
-			owned,
+			clubAllowed,
 			shortlistFilter ?? [],
 			shortlistFilter !== null,
 		);
@@ -599,10 +770,13 @@ export default function App() {
 		teamFilter,
 		position,
 		transferFilters,
+		replacementPriceByElement,
 		attackingThreatFilters,
 		attackingMetrics,
 		ownedFilter,
 		ownershipFilter,
+		activeBlockedClubs,
+		currentContextByElement,
 		shortlistFilter,
 	]);
 	const visibleDefconRows = useMemo(() => {
@@ -616,12 +790,21 @@ export default function App() {
 			(row) =>
 				hasPlayerSearch || (row.window_defcon_hit_rate ?? 0) >= minHitRate,
 		);
-		const transfers = filterTransferCandidates(players, transferFilters);
+		const transfers = filterTransferCandidates(players, transferFilters, {
+			priceByElement: replacementPriceByElement,
+		});
 		const owned = ownedFilter
 			? filterOwnedPlayers(transfers, ownedFilter, ownershipFilter)
 			: transfers;
+		const clubAllowed = activeBlockedClubs
+			? filterBlockedClubPlayers(
+					owned,
+					activeBlockedClubs,
+					currentContextByElement,
+				)
+			: owned;
 		return filterShortlistedPlayers(
-			owned,
+			clubAllowed,
 			shortlistFilter ?? [],
 			shortlistFilter !== null,
 		);
@@ -633,8 +816,11 @@ export default function App() {
 		hasPlayerSearch,
 		minHitRate,
 		transferFilters,
+		replacementPriceByElement,
 		ownedFilter,
 		ownershipFilter,
+		activeBlockedClubs,
+		currentContextByElement,
 		shortlistFilter,
 	]);
 	const visibleDefconProbRows = useMemo(() => {
@@ -645,12 +831,21 @@ export default function App() {
 			teamFilter,
 			position,
 		).filter((row) => hasPlayerSearch || row.games >= minGames);
-		const transfers = filterTransferCandidates(players, transferFilters);
+		const transfers = filterTransferCandidates(players, transferFilters, {
+			priceByElement: replacementPriceByElement,
+		});
 		const owned = ownedFilter
 			? filterOwnedPlayers(transfers, ownedFilter, ownershipFilter)
 			: transfers;
+		const clubAllowed = activeBlockedClubs
+			? filterBlockedClubPlayers(
+					owned,
+					activeBlockedClubs,
+					currentContextByElement,
+				)
+			: owned;
 		return filterShortlistedPlayers(
-			owned,
+			clubAllowed,
 			shortlistFilter ?? [],
 			shortlistFilter !== null,
 		);
@@ -662,8 +857,11 @@ export default function App() {
 		hasPlayerSearch,
 		minGames,
 		transferFilters,
+		replacementPriceByElement,
 		ownedFilter,
 		ownershipFilter,
+		activeBlockedClubs,
+		currentContextByElement,
 		shortlistFilter,
 	]);
 	const filteredClubs = useMemo(
@@ -945,7 +1143,7 @@ export default function App() {
 									setTab(value);
 									setSort(null);
 									if (value !== "form") {
-										setReplacingPlayer(null);
+										clearReplacingPlayer();
 									}
 								}
 							}}
@@ -1206,36 +1404,22 @@ export default function App() {
 						{tab === "form" ? (
 							<>
 								{replacingPlayer !== null ? (
-									<div
-										role="status"
-										className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-900 dark:border-sky-800/70 dark:bg-sky-950/60 dark:text-sky-200"
-									>
-										<span>
-											Finding replacements for{" "}
-											<strong className="font-semibold">
-												{replacingPlayer.webName}
-											</strong>
-											{replacingPlayer.maxPrice !== undefined
-												? ` up to \u00a3${replacingPlayer.maxPrice.toFixed(1)}m`
-												: ""}
-										</span>
-										<div className="flex items-center gap-2">
-											<button
-												type="button"
-												className="cursor-pointer rounded-md border border-sky-300 bg-white px-2.5 py-1 font-medium text-xs text-sky-900 hover:bg-sky-100 focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-sky-700 dark:bg-zinc-900 dark:text-sky-200 dark:hover:bg-sky-950"
-												onClick={returnToSquadView}
-											>
-												Back to Squad
-											</button>
-											<button
-												type="button"
-												className="cursor-pointer rounded-md border border-zinc-300 bg-white px-2.5 py-1 font-medium text-xs text-zinc-700 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
-												onClick={() => setReplacingPlayer(null)}
-											>
-												Dismiss
-											</button>
-										</div>
-									</div>
+									<ReplacementBanner
+										replacingPlayer={replacingPlayer}
+										sellingPriceInput={sellingPriceInput}
+										activeMaxPrice={transferFilters.maxPrice}
+										blockedClubs={blockedClubs}
+										enforceClubLimit={enforceClubLimit}
+										asOfGw={asOfGw}
+										onSellingPriceChange={handleSellingPriceChange}
+										onSellingPriceBlur={handleSellingPriceBlur}
+										onResetSellingPrice={handleResetSellingPrice}
+										onToggleClubLimit={() =>
+											setEnforceClubLimit((current) => !current)
+										}
+										onBackToSquad={returnToSquadView}
+										onDismiss={clearReplacingPlayer}
+									/>
 								) : null}
 								{/* A 200-point scatter is unreadable at phone widths. */}
 								<div className="hidden sm:block">

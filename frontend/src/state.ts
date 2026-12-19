@@ -49,6 +49,7 @@ export type TransferFilters = {
 	penaltiesOnly: boolean;
 };
 export type TransferFilterRow = {
+	element?: number;
 	price?: number | null;
 	avg_fdr?: number | null;
 	next_fixtures?: UpcomingFixture[];
@@ -112,6 +113,8 @@ export const DEFAULT_FPL_TEAM_ID: number | null = null;
 export const DEFAULT_SQUAD_BANK: number | null = null;
 export const SQUAD_BANK_MIN = 0;
 export const SQUAD_BANK_MAX = 100;
+export const SELLING_PRICE_MIN = 0;
+export const SELLING_PRICE_MAX = 100;
 export const DEFAULT_OWNERSHIP_FILTER: OwnershipFilter = "all";
 export const DEFAULT_SHOW_SQUAD_VIEW = false;
 export const DEFAULT_COMPARE_OPEN = false;
@@ -342,6 +345,10 @@ export function defaultMinGames(gameweeksPlayed: number): number {
 		return DEFAULT_MIN_GAMES;
 	}
 	return Math.max(1, Math.min(DEFAULT_MIN_GAMES, gameweeksPlayed - 1));
+}
+
+export function roundTo1Decimal(value: number): number {
+	return Math.round(value * 10) / 10;
 }
 
 // Clamp to the same bounds the URL parser enforces, so a typed value always
