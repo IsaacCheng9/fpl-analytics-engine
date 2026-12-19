@@ -138,11 +138,12 @@ export function useDashboardQueries(urlState: UrlState) {
 		enabled: analyticsReady && tab === "defconProb",
 	});
 	// Club form reads only archived snapshots with no live bootstrap overlay.
-	// Key by season and resolved gameweek so snapshot queries stay cached until
-	// a new deployment advances latest_gw.
+	// Key by season and resolved gameweek, and send the same explicit cutoff
+	// so a mid-deployment refresh never stores a newer GW under an older key.
 	const clubQuery = useQuery({
 		queryKey: ["clubs", liveSeason, windowSize, resolvedAsOfGw],
-		queryFn: () => fetchClubForm({ window: windowSize, asOfGw }),
+		queryFn: () =>
+			fetchClubForm({ window: windowSize, asOfGw: resolvedAsOfGw }),
 		enabled: analyticsReady && tab === "clubs",
 		placeholderData: keepSameAsOfGwData(resolvedAsOfGw),
 		...SNAPSHOT_QUERY_OPTIONS,
@@ -161,7 +162,7 @@ export function useDashboardQueries(urlState: UrlState) {
 	// Keep the previous season on screen while a newly selected one loads, so
 	// the season selector stays put. Validation endpoints read archived
 	// snapshots only and never carry live bootstrap overlays; include latestGw
-	// only for the live season so archived seasons stay cached permanently.
+	// only for the live season so archived seasons stay cached while active.
 	const defconValidationQuery = useQuery({
 		queryKey: ["defconValidation", evidenceSeason, validationSnapshotGw],
 		queryFn: () => fetchDefconProbabilityValidation({ season: evidenceSeason }),
@@ -247,7 +248,10 @@ export function useDashboardQueries(urlState: UrlState) {
 			resolvedCompareAsOfGw,
 		],
 		queryFn: () =>
-			fetchClubForm({ window: effectiveCompareWindow, asOfGw: compareAsOfGw }),
+			fetchClubForm({
+				window: effectiveCompareWindow,
+				asOfGw: resolvedCompareAsOfGw,
+			}),
 		enabled: analyticsReady && compareOpen,
 		...SNAPSHOT_QUERY_OPTIONS,
 	});

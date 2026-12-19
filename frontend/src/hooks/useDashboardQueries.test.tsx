@@ -222,6 +222,7 @@ describe("useDashboardQueries freshness", () => {
 		await waitFor(() => {
 			expect(countRequests(fetchSpy, "/api/players/form")).toBe(2);
 		});
+		await flushFocusQueue();
 		expect(countRequests(fetchSpy, "/api/players/form-validation")).toBe(1);
 		expect(
 			countRequests(fetchSpy, "/api/players/defcon-probability-validation"),
@@ -409,6 +410,19 @@ describe("useDashboardQueries freshness", () => {
 		await waitFor(() => {
 			expect(countRequests(fetchSpy, "/api/clubs/form")).toBe(4);
 		});
+
+		// Every club-form request sends the explicit resolved as_of_gw matching
+		// its cache key so a mid-deployment refresh never stores a newer GW under
+		// an older key.
+		const clubUrls = fetchSpy.mock.calls
+			.map(([input]) => new URL(String(input), "http://test"))
+			.filter((url) => url.pathname === "/api/clubs/form");
+		expect(clubUrls.map((url) => url.searchParams.get("as_of_gw"))).toEqual([
+			"28",
+			"29",
+			"29",
+			"30",
+		]);
 
 		client.clear();
 	});

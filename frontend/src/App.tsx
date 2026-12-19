@@ -1032,7 +1032,10 @@ export default function App() {
 					<PlayerToolbar
 						fplTeamId={fplTeamId}
 						teamImportPending={fplTeamQuery.isPending}
-						teamImportError={fplTeamQuery.isError || teamImportIdentityError}
+						teamImportError={
+							(fplTeamQuery.isError && fplTeamQuery.data === undefined) ||
+							teamImportIdentityError
+						}
 						ownedCount={ownedCount}
 						hasImportedTeam={hasImportedTeam}
 						ownershipFilter={ownershipFilter}

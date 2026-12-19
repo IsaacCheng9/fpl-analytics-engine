@@ -3853,7 +3853,7 @@ test("passes meta.next_gw to SquadInspection so mid-GW snapshots avoid false BGW
 	expect(startSitPanel).not.toHaveTextContent("BGW");
 });
 
-test("keeps cached dashboard and table visible when a focus refetch fails", async () => {
+test("keeps cached dashboard, table, and team badge visible when a focus refetch fails", async () => {
 	vi.useFakeTimers({ toFake: ["Date"] });
 	const start = new Date("2026-03-01T12:00:00Z");
 	vi.setSystemTime(start);
@@ -3864,7 +3864,9 @@ test("keeps cached dashboard and table visible when a focus refetch fails", asyn
 		const pathname = new URL(String(input), "http://test").pathname;
 		if (
 			failRefetch &&
-			(pathname === "/api/" || pathname === "/api/players/form")
+			(pathname === "/api/" ||
+				pathname === "/api/players/form" ||
+				pathname === "/api/fpl-team/123")
 		) {
 			return Promise.resolve(new Response(null, { status: 503 }));
 		}
@@ -3881,6 +3883,8 @@ test("keeps cached dashboard and table visible when a focus refetch fails", asyn
 		},
 	});
 
+	window.history.replaceState(null, "", "/?fpl_team=123");
+
 	try {
 		render(
 			<QueryClientProvider client={client}>
@@ -3889,6 +3893,7 @@ test("keeps cached dashboard and table visible when a focus refetch fails", asyn
 		);
 
 		expect(await screen.findByText("Mbeumo")).toBeInTheDocument();
+		expect(await screen.findByText("Currently Owned (2)")).toBeInTheDocument();
 
 		failRefetch = true;
 		vi.setSystemTime(new Date(start.getTime() + LIVE_OVERLAY_STALE_TIME_MS));
@@ -3904,11 +3909,19 @@ test("keeps cached dashboard and table visible when a focus refetch fails", asyn
 					new URL(String(input), "http://test").pathname ===
 					"/api/players/form",
 			).length;
+			const teamCalls = fetchMock.mock.calls.filter(
+				([input]) =>
+					new URL(String(input), "http://test").pathname ===
+					"/api/fpl-team/123",
+			).length;
 			expect(metaCalls).toBe(2);
 			expect(formCalls).toBe(2);
+			expect(teamCalls).toBe(2);
 		});
 
 		expect(screen.getByText("Mbeumo")).toBeInTheDocument();
+		expect(screen.getByText("Currently Owned (2)")).toBeInTheDocument();
+		expect(screen.queryByText("Team Import Failed")).not.toBeInTheDocument();
 		expect(
 			screen.queryByText("Season Status Unavailable"),
 		).not.toBeInTheDocument();
