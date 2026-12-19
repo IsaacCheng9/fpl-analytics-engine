@@ -70,6 +70,16 @@ class FixtureContext(BaseModel):
             "point-in-time."
         ),
     )
+    club_matches_played: int | None = Field(
+        default=None,
+        description=(
+            "Club's current completed Premier League matches from "
+            "fixtures.parquet. Present-day live disciplinary context "
+            "(independent of as_of_gw) used to evaluate yellow-card "
+            "suspension cutoffs (5 yellows through club match 19; 10 yellows "
+            "through club match 32)."
+        ),
+    )
     penalties_order: int | None = Field(
         default=None,
         description=(
@@ -364,6 +374,15 @@ class PlayerDetail(BaseModel):
         description=(
             "Live season yellow-card count. Present-day live snapshot for the "
             "current season; null for historical seasons."
+        ),
+    )
+    club_matches_played: int | None = Field(
+        default=None,
+        description=(
+            "Club's current completed Premier League matches from "
+            "fixtures.parquet. Present-day live disciplinary context for the "
+            "current season (independent of as_of_gw); null for historical "
+            "seasons."
         ),
     )
     penalties_order: int | None = Field(
