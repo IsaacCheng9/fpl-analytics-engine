@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowLeftRight } from "lucide-react";
 import { Fragment, useEffect, useMemo, useRef } from "react";
 import {
+	ApiError,
 	type ClubForm,
 	type DefconPlayer,
 	type DefconProbabilityPlayer,
@@ -23,6 +24,10 @@ import {
 import { FixtureStrip } from "./FixtureStrip";
 import { PlayerCombobox, type PlayerOption } from "./PlayerCombobox";
 import { PlayerStatusBadges } from "./PlayerStatusBadges";
+
+function isNotFoundError(error: unknown): boolean {
+	return error instanceof ApiError && error.status === 404;
+}
 
 function valueCellClass(row: CompareRow, side: "left" | "right"): string {
 	return winningSide(row) === side
@@ -73,7 +78,8 @@ export function PlayerComparePanel({
 	onRetryContext?: () => void;
 	onClose: () => void;
 }) {
-	const maxWindow = maxWindowSize(asOfGw ?? latestGw);
+	const comparisonGw = asOfGw ?? latestGw;
+	const maxWindow = maxWindowSize(comparisonGw);
 	const effectiveWindow = clampWindowSize(window, maxWindow);
 	const windowOptions = useMemo(
 		() =>
@@ -95,19 +101,29 @@ export function PlayerComparePanel({
 			fetchPlayerDetail(rightElement as number, effectiveWindow, null, asOfGw),
 		enabled: rightElement !== null,
 	});
+	const leftNotFound = leftQuery.isError && isNotFoundError(leftQuery.error);
+	const rightNotFound = rightQuery.isError && isNotFoundError(rightQuery.error);
+	const leftFatalError = leftQuery.isError && !leftNotFound;
+	const rightFatalError = rightQuery.isError && !rightNotFound;
+	const leftDetail = leftQuery.isError ? undefined : leftQuery.data;
+	const rightDetail = rightQuery.isError ? undefined : rightQuery.data;
 
 	const left = useMemo<CompareSide>(() => {
+		const option = playerOptions.find(
+			(player) => player.element === leftElement,
+		);
 		const form = formPlayers.find((player) => player.element === leftElement);
-		const teamName = form?.team_name ?? leftQuery.data?.team_name;
+		const teamName =
+			form?.team_name ?? leftDetail?.team_name ?? option?.team_name;
 		return {
-			option: playerOptions.find((player) => player.element === leftElement),
+			option,
 			form,
 			defcon: defconPlayers.find((player) => player.element === leftElement),
 			defconProb: defconProbabilityPlayers.find(
 				(player) => player.element === leftElement,
 			),
 			club: clubForms.find((club) => club.team_name === teamName),
-			detail: leftQuery.data,
+			detail: leftDetail,
 		};
 	}, [
 		playerOptions,
@@ -116,20 +132,24 @@ export function PlayerComparePanel({
 		defconProbabilityPlayers,
 		clubForms,
 		leftElement,
-		leftQuery.data,
+		leftDetail,
 	]);
 	const right = useMemo<CompareSide>(() => {
+		const option = playerOptions.find(
+			(player) => player.element === rightElement,
+		);
 		const form = formPlayers.find((player) => player.element === rightElement);
-		const teamName = form?.team_name ?? rightQuery.data?.team_name;
+		const teamName =
+			form?.team_name ?? rightDetail?.team_name ?? option?.team_name;
 		return {
-			option: playerOptions.find((player) => player.element === rightElement),
+			option,
 			form,
 			defcon: defconPlayers.find((player) => player.element === rightElement),
 			defconProb: defconProbabilityPlayers.find(
 				(player) => player.element === rightElement,
 			),
 			club: clubForms.find((club) => club.team_name === teamName),
-			detail: rightQuery.data,
+			detail: rightDetail,
 		};
 	}, [
 		playerOptions,
@@ -138,7 +158,7 @@ export function PlayerComparePanel({
 		defconProbabilityPlayers,
 		clubForms,
 		rightElement,
-		rightQuery.data,
+		rightDetail,
 	]);
 	const rows = useMemo(
 		() => buildCompareRows(left, right, effectiveWindow, asOfGw, latestGw),
@@ -148,10 +168,18 @@ export function PlayerComparePanel({
 	const leftName = left.detail?.web_name ?? left.option?.web_name ?? "Player 1";
 	const rightName =
 		right.detail?.web_name ?? right.option?.web_name ?? "Player 2";
+	const leftHasNoHistory =
+		left.form?.as_of_gw !== comparisonGw &&
+		(leftNotFound ||
+			(leftDetail !== undefined && leftDetail.gameweeks.length === 0));
+	const rightHasNoHistory =
+		right.form?.as_of_gw !== comparisonGw &&
+		(rightNotFound ||
+			(rightDetail !== undefined && rightDetail.gameweeks.length === 0));
 	const isLoading =
 		canCompare &&
 		(contextLoading || leftQuery.isPending || rightQuery.isPending);
-	const isError = contextError || leftQuery.isError || rightQuery.isError;
+	const isError = contextError || leftFatalError || rightFatalError;
 	const dialogRef = useRef<HTMLDivElement>(null);
 	const onCloseRef = useRef(onClose);
 	onCloseRef.current = onClose;
@@ -292,10 +320,10 @@ export function PlayerComparePanel({
 								if (contextError) {
 									onRetryContext?.();
 								}
-								if (leftQuery.isError) {
+								if (leftFatalError) {
 									void leftQuery.refetch();
 								}
-								if (rightQuery.isError) {
+								if (rightFatalError) {
 									void rightQuery.refetch();
 								}
 							}}
@@ -336,6 +364,11 @@ export function PlayerComparePanel({
 													mode="full"
 												/>
 											</span>
+											{leftHasNoHistory ? (
+												<p className="mt-1 font-normal text-amber-700 text-xs dark:text-amber-300">
+													No appearances by GW {comparisonGw}
+												</p>
+											) : null}
 										</th>
 										<th className="w-1/3 px-3 py-2 font-medium">
 											<span className="inline-flex flex-wrap items-center gap-1.5">
@@ -357,6 +390,11 @@ export function PlayerComparePanel({
 													mode="full"
 												/>
 											</span>
+											{rightHasNoHistory ? (
+												<p className="mt-1 font-normal text-amber-700 text-xs dark:text-amber-300">
+													No appearances by GW {comparisonGw}
+												</p>
+											) : null}
 										</th>
 									</tr>
 								</thead>
