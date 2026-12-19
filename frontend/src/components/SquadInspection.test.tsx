@@ -936,7 +936,7 @@ describe("SquadInspection", () => {
 		);
 		expect(within(palmerRow).getByText("Card Risk")).toHaveAttribute(
 			"title",
-			"4 yellow cards - suspension watch",
+			"4 yellow cards - 1 away from suspension (through club match 19)",
 		);
 
 		const gustoRow = screen
@@ -948,8 +948,59 @@ describe("SquadInspection", () => {
 		);
 		expect(within(gustoRow).getByText("Card Risk")).toHaveAttribute(
 			"title",
-			"9 yellow cards - suspension watch",
+			"9 yellow cards - 1 away from suspension (through club match 32)",
 		);
+	});
+
+	test("clears Card Risk once a club passes the 19-match yellow-card cutoff", () => {
+		const currentPlayers: CurrentPlayerContext[] = [
+			makeCurrent({
+				element: 1,
+				web_name: "Saka",
+				position: "MID",
+				team_name: "Arsenal",
+				status: "a",
+				yellow_cards: 4,
+				club_matches_played: 19,
+			}),
+			makeCurrent({
+				element: 2,
+				web_name: "Palmer",
+				position: "MID",
+				team_name: "Chelsea",
+				status: "a",
+				yellow_cards: 4,
+				club_matches_played: 18,
+			}),
+		];
+
+		render(
+			<SquadInspection
+				picks={picks.slice(0, 2)}
+				formPlayers={[]}
+				currentPlayers={currentPlayers}
+				defconPlayers={[]}
+				window={5}
+				asOfGw={19}
+				latestGw={19}
+				loading={false}
+				error={false}
+				onPlayerClick={() => {}}
+				onFindReplacement={() => {}}
+			/>,
+		);
+
+		const sakaRow = screen
+			.getByRole("button", { name: "Saka" })
+			.closest("tr") as HTMLElement;
+		expect(within(sakaRow).queryByText("Card Risk")).not.toBeInTheDocument();
+		expect(within(sakaRow).queryByText("4 YC")).not.toBeInTheDocument();
+
+		const palmerRow = screen
+			.getByRole("button", { name: "Palmer" })
+			.closest("tr") as HTMLElement;
+		expect(within(palmerRow).getByText("Card Risk")).toBeInTheDocument();
+		expect(within(palmerRow).getByText("4 YC")).toBeInTheDocument();
 	});
 
 	test("suppresses Good Hold for flagged starters with strong form and flags bench players", () => {

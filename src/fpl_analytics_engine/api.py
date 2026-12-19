@@ -73,6 +73,7 @@ FIXTURE_CONTEXT_COLUMNS = [
     "next_fdr",
     "next_fixtures",
     "current_ownership",
+    "club_matches_played",
     *LIVE_STATUS_COLUMNS,
 ]
 # Adds point-in-time value efficiency and playing time, for the form-derived
@@ -899,6 +900,93 @@ def _resolve_fixtures_as_of(
     return fixtures.fixtures_as_of(fixtures_data, fixture_snapshots, gw)
 
 
+def _attach_club_matches(
+    table: pl.DataFrame,
+    fixtures_data: pl.DataFrame,
+    teams: pl.DataFrame,
+    players: pl.DataFrame,
+) -> pl.DataFrame:
+    """Attach each player's current club completed league matches.
+
+    Always compute from the present-day ``fixtures_data`` snapshot
+    (independent of ``as_of_gw``) to match live ``yellow_cards`` disciplinary
+    context. Prefer the player's live club id from ``players`` (for mid-season
+    transfers) and fall back to resolving ``team_name`` via ``teams``.
+    """
+    club_matches = fixtures.club_completed_matches(fixtures_data)
+    if table.is_empty() or club_matches.is_empty():
+        return table.with_columns(
+            pl.lit(None, dtype=pl.Int64).alias("club_matches_played")
+        )
+
+    live_teams = (
+        players.select(
+            pl.col("id").cast(pl.Int64).alias("element"),
+            pl.col("team").cast(pl.Int64).alias("_live_team"),
+        )
+        .filter(pl.col("element").is_not_null())
+        .unique(subset=["element"], keep="last")
+        if not players.is_empty() and {"id", "team"}.issubset(players.columns)
+        else pl.DataFrame(schema={"element": pl.Int64, "_live_team": pl.Int64})
+    )
+    labels = fixtures.team_labels(teams)
+    name_teams = (
+        labels.select(
+            pl.col("name").alias("team_name"),
+            pl.col("id").alias("_name_team"),
+        ).unique(subset=["team_name"], keep="first")
+        if not labels.is_empty()
+        else pl.DataFrame(schema={"team_name": pl.String, "_name_team": pl.Int64})
+    )
+
+    with_team = table.join(live_teams, on="element", how="left")
+    if "team_name" in with_team.columns:
+        with_team = with_team.join(name_teams, on="team_name", how="left")
+        team_expr = pl.coalesce(pl.col("_live_team"), pl.col("_name_team"))
+        drop_cols = ["_live_team", "_name_team", "_club_team"]
+    else:
+        team_expr = pl.col("_live_team")
+        drop_cols = ["_live_team", "_club_team"]
+
+    return (
+        with_team.with_columns(team_expr.alias("_club_team"))
+        .join(
+            club_matches.rename({"team": "_club_team"}),
+            on="_club_team",
+            how="left",
+        )
+        .drop(drop_cols)
+    )
+
+
+def _live_club_matches_played(
+    fixtures_data: pl.DataFrame,
+    players: pl.DataFrame,
+    teams: pl.DataFrame,
+    element: int,
+    latest: dict,
+) -> int | None:
+    """Return a player's current club's completed league match count."""
+    club_matches = fixtures.club_completed_matches(fixtures_data)
+    if club_matches.is_empty():
+        return None
+    team_id: int | None = None
+    if not players.is_empty() and {"id", "team"}.issubset(players.columns):
+        matched = players.filter(pl.col("id").cast(pl.Int64) == element)
+        if not matched.is_empty():
+            raw_team = matched["team"].cast(pl.Int64)[0]
+            if isinstance(raw_team, int) and not isinstance(raw_team, bool):
+                team_id = raw_team
+    if team_id is None:
+        team_id = _resolve_team_id(latest, teams)
+    if team_id is None:
+        return None
+    matched_club = club_matches.filter(pl.col("team") == team_id)
+    if matched_club.is_empty():
+        return None
+    return cast(int, matched_club["club_matches_played"][0])
+
+
 def _attach_context(
     table: pl.DataFrame,
     fixtures_data: pl.DataFrame,
@@ -915,7 +1003,8 @@ def _attach_context(
     with_fdr = fixtures.attach_team_fdr(
         table, point_in_time_fixtures, teams, gw, horizon
     )
-    return _attach_overlay(with_fdr, players)
+    with_overlay = _attach_overlay(with_fdr, players)
+    return _attach_club_matches(with_overlay, fixtures_data, teams, players)
 
 
 def _attach_club_fdr(
@@ -1197,6 +1286,7 @@ def players_current_context(
             fixtures_data, teams, window_start_gw=actionable_gw
         )
     )
+    club_matches = fixtures.club_completed_matches(fixtures_data)
     opponents = teams.select(
         pl.col("id").alias("next_opponent"),
         pl.col("name").alias("next_opponent_name"),
@@ -1217,6 +1307,7 @@ def players_current_context(
         metadata.join(snapshot, on="element", how="left")
         .join(fdr, on="team", how="left")
         .join(upcoming, on="team", how="left")
+        .join(club_matches, on="team", how="left")
         .join(opponents, on="next_opponent", how="left")
         .with_columns(
             pl.col("next_fixtures").fill_null(
@@ -1767,6 +1858,11 @@ def player_detail(
         if selected_season == current_season
         else _empty_live_status()
     )
+    club_matches_played = (
+        _live_club_matches_played(fixtures_data, players, teams, element, latest)
+        if selected_season == current_season
+        else None
+    )
     return PlayerDetail(
         element=element,
         code=code,
@@ -1790,6 +1886,7 @@ def player_detail(
         ),
         news=cast(str | None, live_status["news"]),
         yellow_cards=cast(int | None, live_status["yellow_cards"]),
+        club_matches_played=club_matches_played,
         penalties_order=cast(int | None, live_status["penalties_order"]),
         corners_order=cast(int | None, live_status["corners_order"]),
         direct_freekicks_order=cast(int | None, live_status["direct_freekicks_order"]),

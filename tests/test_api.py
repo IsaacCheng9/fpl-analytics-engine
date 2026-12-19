@@ -338,6 +338,7 @@ def test_current_context_uses_snapshot_club_and_includes_new_signings(
         "chance_of_playing_next_round": None,
         "news": None,
         "yellow_cards": None,
+        "club_matches_played": 1,
         "penalties_order": None,
         "corners_order": None,
         "direct_freekicks_order": None,
@@ -2210,6 +2211,154 @@ def test_player_detail_omits_live_snapshot_on_archived_seasons(
     assert archived_body["selected_season"] == "2025-26"
     for key in api.LIVE_STATUS_COLUMNS:
         assert archived_body[key] is None
+    assert archived_body["club_matches_played"] is None
+
+
+def test_club_matches_played_attached_across_endpoints_and_independent_of_as_of_gw(
+    client: TestClient,
+) -> None:
+    # Club 10 (Arsenal) has 19 finished league matches; Club 20 (Chelsea) has
+    # 18 finished matches plus one postponed (unfinished) match.
+    fixture_rows: list[dict] = []
+    for gw in range(1, 19):
+        fixture_rows.append(
+            {
+                "id": gw,
+                "event": gw,
+                "kickoff_time": f"2025-09-{gw:02d}T15:00:00Z",
+                "finished": True,
+                "started": True,
+                "team_h": 10 if gw % 2 == 1 else 20,
+                "team_a": 20 if gw % 2 == 1 else 10,
+                "team_h_difficulty": 3,
+                "team_a_difficulty": 3,
+            }
+        )
+    # Club 10 finishes match 19 against Club 30; Club 20's match 19 is postponed.
+    fixture_rows.extend(
+        [
+            {
+                "id": 100,
+                "event": 19,
+                "kickoff_time": "2025-12-29T15:00:00Z",
+                "finished": True,
+                "started": True,
+                "team_h": 10,
+                "team_a": 30,
+                "team_h_difficulty": 2,
+                "team_a_difficulty": 4,
+            },
+            {
+                "id": 101,
+                "event": None,
+                "kickoff_time": None,
+                "finished": False,
+                "started": False,
+                "team_h": 20,
+                "team_a": 30,
+                "team_h_difficulty": 2,
+                "team_a_difficulty": 4,
+            },
+        ]
+    )
+    current_fixtures = pl.DataFrame(fixture_rows)
+    # Point-in-time snapshot at GW2 only shows 2 finished matches - live
+    # disciplinary club_matches_played must ignore it and use current_fixtures.
+    gw2_snapshot = current_fixtures.head(2).with_columns(pl.lit(2).alias("as_of_gw"))
+
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: current_fixtures
+    api.app.dependency_overrides[api.get_fixture_snapshots] = lambda: gw2_snapshot
+    api.app.dependency_overrides[api.get_teams] = lambda: pl.DataFrame(
+        {"id": [10, 20, 30], "name": ["Arsenal", "Chelsea", "Wolves"]}
+    )
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame(
+        {
+            "id": [1, 2, 3],
+            "web_name": ["P1", "P2", "P3"],
+            "element_type": [3, 3, 2],
+            "team": [10, 20, 20],
+            "now_cost": [80, 65, 50],
+            "selected_by_percent": ["24.5", "8.0", "11.2"],
+            "yellow_cards": [4, 4, 9],
+        }
+    )
+    all_seasons = _history().with_columns(
+        pl.lit("2025-26").alias("season"),
+        pl.col("element").alias("code"),
+    )
+    api.app.dependency_overrides[api.get_all_seasons] = lambda: all_seasons
+
+    expected = {1: 19, 2: 18, 3: 18}
+    for path, params in [
+        ("/players/current-context", {}),
+        ("/players/form", {"window": 2}),
+        ("/players/form", {"window": 2, "as_of_gw": 2}),
+        ("/players/defcon", {"window": 2}),
+        ("/players/defcon-probability", {}),
+    ]:
+        response = client.get(path, params=params)
+        assert response.status_code == 200
+        by_element = {row["element"]: row for row in response.json()}
+        for element, expected_matches in expected.items():
+            assert by_element[element]["club_matches_played"] == expected_matches, (
+                path,
+                params,
+                element,
+            )
+
+    for element, expected_matches in expected.items():
+        detail = client.get(f"/players/{element}", params={"as_of_gw": 2})
+        assert detail.status_code == 200
+        assert detail.json()["club_matches_played"] == expected_matches
+
+
+def test_club_matches_played_is_none_on_archived_seasons_and_without_finished(
+    historical_client: TestClient,
+) -> None:
+    fixtures_with_finished = pl.DataFrame(
+        [
+            {
+                "id": 1,
+                "event": 1,
+                "kickoff_time": "2026-08-15T15:00:00Z",
+                "finished": True,
+                "started": True,
+                "team_h": 10,
+                "team_a": 20,
+                "team_h_difficulty": 2,
+                "team_a_difficulty": 4,
+            }
+        ]
+    )
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: fixtures_with_finished
+    api.app.dependency_overrides[api.get_teams] = lambda: pl.DataFrame(
+        {"id": [10, 20], "name": ["Arsenal", "Chelsea"]}
+    )
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame(
+        {"id": [7], "code": [500], "team": [10], "yellow_cards": [4]}
+    )
+
+    live = historical_client.get("/players/7")
+    assert live.status_code == 200
+    assert live.json()["club_matches_played"] == 1
+
+    archived = historical_client.get("/players/7", params={"season": "2025-26"})
+    assert archived.status_code == 200
+    assert archived.json()["club_matches_played"] is None
+
+    # Fixtures lacking the finished column degrade cleanly to None.
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: pl.DataFrame(
+        {
+            "event": [1],
+            "team_h": [10],
+            "team_a": [20],
+            "team_h_difficulty": [2],
+            "team_a_difficulty": [4],
+        }
+    )
+    no_finished = historical_client.get("/players/7")
+    assert no_finished.status_code == 200
+    assert no_finished.json()["club_matches_played"] is None
 
 
 def _defcon_cross_season_rows() -> tuple[pl.DataFrame, pl.DataFrame]:

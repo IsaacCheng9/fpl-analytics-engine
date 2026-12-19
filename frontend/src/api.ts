@@ -35,6 +35,7 @@ export interface FixtureContext {
 	chance_of_playing_next_round: number | null;
 	news: string | null;
 	yellow_cards: number | null;
+	club_matches_played?: number | null;
 	penalties_order: number | null;
 	corners_order: number | null;
 	direct_freekicks_order: number | null;
@@ -270,6 +271,7 @@ export interface PlayerDetail {
 	chance_of_playing_next_round: number | null;
 	news: string | null;
 	yellow_cards: number | null;
+	club_matches_played?: number | null;
 	penalties_order: number | null;
 	corners_order: number | null;
 	direct_freekicks_order: number | null;
