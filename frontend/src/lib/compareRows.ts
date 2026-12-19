@@ -57,10 +57,10 @@ type GameweekRange = {
 };
 
 type PeriodSummary = {
-	games: number;
-	minutes: number;
+	games: number | null;
+	minutes: number | null;
 	minsPerAppearance: number | null;
-	points: number;
+	points: number | null;
 	price: number | null;
 	xg: number | null;
 	xa: number | null;
@@ -75,7 +75,31 @@ type PeriodSummary = {
 	defcon: number | null;
 	defconGames: number | null;
 	defconHits: number | null;
-	defconHitRate: number | null;
+	defconHitRate: number | null | undefined;
+};
+
+// Placeholder used when a player has no gameweek history at the selected
+// cutoff so every current-season metric renders as "-" rather than 0.
+const EMPTY_PERIOD_SUMMARY: PeriodSummary = {
+	games: null,
+	minutes: null,
+	minsPerAppearance: null,
+	points: null,
+	price: null,
+	xg: null,
+	xa: null,
+	xgi: null,
+	xg90: null,
+	xa90: null,
+	xgi90: null,
+	xg90PerMillion: null,
+	xa90PerMillion: null,
+	xgi90PerMillion: null,
+	pointsPerMillion: null,
+	defcon: null,
+	defconGames: null,
+	defconHits: null,
+	defconHitRate: undefined,
 };
 
 type DeltaMetricKey = "delta_xgi90" | "delta_xg90" | "delta_xa90";
@@ -265,13 +289,16 @@ function buildWindowSummary(
 	comparisonGw: number,
 ): PeriodSummary {
 	const seasonGws = seasonGameweeks(side.detail, comparisonGw);
+	const form = side.form?.as_of_gw === comparisonGw ? side.form : undefined;
+	const defcon =
+		side.defcon?.as_of_gw === comparisonGw ? side.defcon : undefined;
+	if (seasonGws.length === 0 && form === undefined && defcon === undefined) {
+		return EMPTY_PERIOD_SUMMARY;
+	}
 	const fallback = summariseGameweeks(
 		gameweeksInRange(side.detail, windowRange),
 		seasonGws,
 	);
-	const form = side.form?.as_of_gw === comparisonGw ? side.form : undefined;
-	const defcon =
-		side.defcon?.as_of_gw === comparisonGw ? side.defcon : undefined;
 	const price = form !== undefined ? form.price : fallback.price;
 	// Backend window_defcon_games/hits return 0 when no appearances qualify;
 	// map zero qualifying appearances to null to match the empty-state display.
@@ -327,9 +354,7 @@ function buildSeasonSummary(
 	side: CompareSide,
 	comparisonGw: number,
 ): PeriodSummary {
-	const fallback = summariseGameweeks(
-		seasonGameweeks(side.detail, comparisonGw),
-	);
+	const seasonGws = seasonGameweeks(side.detail, comparisonGw);
 	const form = side.form?.as_of_gw === comparisonGw ? side.form : undefined;
 	const backendSeason =
 		side.detail?.as_of_gw === comparisonGw
@@ -337,6 +362,14 @@ function buildSeasonSummary(
 					(summary) => summary.season === side.detail?.selected_season,
 				)
 			: undefined;
+	if (
+		seasonGws.length === 0 &&
+		form === undefined &&
+		backendSeason === undefined
+	) {
+		return EMPTY_PERIOD_SUMMARY;
+	}
+	const fallback = summariseGameweeks(seasonGws);
 	const price = form !== undefined ? form.price : fallback.price;
 	const minutes =
 		backendSeason !== undefined ? backendSeason.minutes : fallback.minutes;
@@ -370,7 +403,10 @@ function buildSeasonSummary(
 		// Keep games and minsPerAppearance scoped to minutes > 0 appearances
 		// (backend season_summaries.games counts all fixture rows including DNPs).
 		minutes,
-		minsPerAppearance: fallback.games === 0 ? null : minutes / fallback.games,
+		minsPerAppearance:
+			fallback.games === null || fallback.games === 0 || minutes === null
+				? null
+				: minutes / fallback.games,
 		points:
 			backendSeason !== undefined ? backendSeason.points : fallback.points,
 		price,
@@ -409,6 +445,41 @@ function sideUpcomingFixtures(
 		return side.club.next_fixtures;
 	}
 	return [];
+}
+
+function sideAvgFdr(
+	side: CompareSide,
+	upcomingFixtures: readonly UpcomingFixture[],
+	comparisonGw: number,
+): number | null {
+	if (side.form?.as_of_gw === comparisonGw) {
+		return side.form.avg_fdr;
+	}
+	if (side.club?.as_of_gw === comparisonGw) {
+		return side.club.avg_fdr;
+	}
+	if (side.detail?.as_of_gw === comparisonGw && upcomingFixtures.length > 0) {
+		const total = upcomingFixtures.reduce((sum, item) => sum + item.fdr, 0);
+		return total / upcomingFixtures.length;
+	}
+	return null;
+}
+
+function sideUpcomingCount(
+	side: CompareSide,
+	upcomingFixtures: readonly UpcomingFixture[],
+	comparisonGw: number,
+): number | null {
+	if (side.form?.as_of_gw === comparisonGw) {
+		return side.form.upcoming_fixtures;
+	}
+	if (side.club?.as_of_gw === comparisonGw) {
+		return side.club.upcoming_fixtures;
+	}
+	if (side.detail?.as_of_gw === comparisonGw && upcomingFixtures.length > 0) {
+		return upcomingFixtures.length;
+	}
+	return null;
 }
 
 function formatFixtureSummary(fixtures: readonly UpcomingFixture[]): string {
@@ -489,10 +560,8 @@ export function buildCompareRows(
 		add(
 			section,
 			label,
-			leftValue === null || leftValue === undefined ? "n/a" : fmtPct(leftValue),
-			rightValue === null || rightValue === undefined
-				? "n/a"
-				: fmtPct(rightValue),
+			leftValue === null ? "n/a" : fmtPct(leftValue),
+			rightValue === null ? "n/a" : fmtPct(rightValue),
 			{
 				leftValue: comparable(leftValue),
 				rightValue: comparable(rightValue),
@@ -599,14 +668,26 @@ export function buildCompareRows(
 	add(
 		"Player",
 		"Position",
-		left.detail?.position ?? "-",
-		right.detail?.position ?? "-",
+		left.detail?.position ??
+			left.form?.position ??
+			left.option?.position ??
+			"-",
+		right.detail?.position ??
+			right.form?.position ??
+			right.option?.position ??
+			"-",
 	);
 	add(
 		"Player",
 		"Team",
-		left.detail?.team_name ?? "-",
-		right.detail?.team_name ?? "-",
+		left.detail?.team_name ??
+			left.form?.team_name ??
+			left.option?.team_name ??
+			"-",
+		right.detail?.team_name ??
+			right.form?.team_name ??
+			right.option?.team_name ??
+			"-",
 	);
 	addNumber("Player", "Price", left.form?.price, right.form?.price, {
 		format: fmtPrice,
@@ -635,8 +716,8 @@ export function buildCompareRows(
 	addNumber(
 		"Fixtures",
 		"FDR (Next 5)",
-		left.form?.avg_fdr,
-		right.form?.avg_fdr,
+		sideAvgFdr(left, leftFixtures, comparisonGw),
+		sideAvgFdr(right, rightFixtures, comparisonGw),
 		{
 			format: (value) => fmtNum(value, 1),
 			lowerIsBetter: true,
@@ -645,8 +726,8 @@ export function buildCompareRows(
 	addNumber(
 		"Fixtures",
 		"Upcoming Fixtures",
-		left.form?.upcoming_fixtures,
-		right.form?.upcoming_fixtures,
+		sideUpcomingCount(left, leftFixtures, comparisonGw),
+		sideUpcomingCount(right, rightFixtures, comparisonGw),
 		{ format: (value) => fmtNum(value, 0) },
 	);
 

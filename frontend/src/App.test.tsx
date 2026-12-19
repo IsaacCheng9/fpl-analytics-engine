@@ -3615,12 +3615,25 @@ test("keeps an outgoing squad player without form history selected in Compare-fr
 		},
 	];
 	const ghostDetail = {
-		...playerDetail,
 		element: 99,
+		code: 9900,
+		as_of_gw: 38,
 		web_name: "NewSigning",
 		position: "MID",
 		team_name: "Arsenal",
+		rolling_window: 5,
+		selected_season: "2025-26",
+		available_seasons: ["2025-26"],
+		next_fixtures: [],
 		gameweeks: [],
+		seasons: [],
+		status: "a",
+		chance_of_playing_next_round: null,
+		news: null,
+		yellow_cards: 0,
+		penalties_order: null,
+		corners_order: null,
+		direct_freekicks_order: null,
 	};
 
 	vi.mocked(fetch).mockImplementation((input) => {
@@ -3676,9 +3689,120 @@ test("keeps an outgoing squad player without form history selected in Compare-fr
 			within(compareDialog).getByDisplayValue("Mbeumo - Man Utd - MID"),
 		).toBeInTheDocument();
 	});
+	expect(
+		await within(compareDialog).findByText("No gameweek data by GW 38"),
+	).toBeInTheDocument();
+	const seasonPointsRow = within(compareDialog)
+		.getByText("Season Points")
+		.closest("tr") as HTMLElement;
+	expect(within(seasonPointsRow).getAllByRole("cell")[0]).toHaveTextContent(
+		"-",
+	);
+	expect(within(seasonPointsRow).getAllByRole("cell")[1]).toHaveTextContent(
+		"6",
+	);
 	const params = new URLSearchParams(window.location.search);
 	expect(params.get("compare_a")).toBe("99");
 	expect(params.get("compare_b")).toBe("1");
+});
+
+test("keeps Compare-from-Replace working when the outgoing player detail returns 404", async () => {
+	const ghostTeam = {
+		entry_id: 123,
+		as_of_gw: 10,
+		bank: 1.0,
+		owned_elements: [99, 2],
+		picks: [
+			{
+				element: 99,
+				web_name: "NewSigning",
+				position: "MID",
+				team_name: "Arsenal",
+				squad_position: 1,
+				multiplier: 1,
+				is_captain: false,
+				is_vice_captain: false,
+				is_starting: true,
+			},
+			...importedTeam.picks.slice(1),
+		],
+	};
+	const ghostCurrent = [
+		...currentPlayerContexts,
+		{
+			...currentPlayerContexts[0],
+			element: 99,
+			web_name: "NewSigning",
+			position: "MID",
+			team_name: "Arsenal",
+			price: 8.5,
+		},
+	];
+
+	vi.mocked(fetch).mockImplementation((input) => {
+		const url = String(input);
+		if (url.includes("/fpl-team/123")) {
+			return Promise.resolve(
+				new Response(JSON.stringify(ghostTeam), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+		}
+		if (url.includes("/players/current-context")) {
+			return Promise.resolve(
+				new Response(JSON.stringify(ghostCurrent), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+		}
+		if (url.includes("/players/99?")) {
+			return Promise.resolve(
+				new Response(
+					JSON.stringify({ detail: "Season not found for player" }),
+					{
+						status: 404,
+						headers: { "Content-Type": "application/json" },
+					},
+				),
+			);
+		}
+		return mockApiFetch(input);
+	});
+
+	window.history.replaceState(null, "", "/?fpl_team=123&squad_view=1");
+	render(withProviders(<App />));
+
+	fireEvent.click(
+		await screen.findByRole("button", {
+			name: "Find replacement for NewSigning",
+		}),
+	);
+	fireEvent.click(
+		await screen.findByRole("button", {
+			name: "Compare NewSigning with Mbeumo",
+		}),
+	);
+
+	const compareDialog = await screen.findByRole("dialog", {
+		name: "Compare Players",
+	});
+	expect(
+		await within(compareDialog).findByText("No gameweek data by GW 38"),
+	).toBeInTheDocument();
+	expect(
+		within(compareDialog).queryByText("Failed to load player comparison."),
+	).not.toBeInTheDocument();
+	const seasonPointsRow = within(compareDialog)
+		.getByText("Season Points")
+		.closest("tr") as HTMLElement;
+	expect(within(seasonPointsRow).getAllByRole("cell")[0]).toHaveTextContent(
+		"-",
+	);
+	expect(within(seasonPointsRow).getAllByRole("cell")[1]).toHaveTextContent(
+		"6",
+	);
 });
 
 test("passes meta.next_gw to SquadInspection so mid-GW snapshots avoid false BGW cues", async () => {

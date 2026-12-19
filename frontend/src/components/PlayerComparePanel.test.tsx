@@ -187,11 +187,13 @@ function makeFormPlayer(
 function renderCompare({
 	leftElement = 1,
 	rightElement = 2,
+	asOfGw = 5,
 	onSwap,
 	onOpenPlayer = vi.fn(),
 }: {
 	leftElement?: number | null;
 	rightElement?: number | null;
+	asOfGw?: number | null;
 	onSwap?: () => void;
 	onOpenPlayer?: (element: number) => void;
 } = {}) {
@@ -214,7 +216,7 @@ function renderCompare({
 				leftElement={left}
 				rightElement={right}
 				window={5}
-				asOfGw={5}
+				asOfGw={asOfGw}
 				latestGw={5}
 				onWindowChange={() => {}}
 				onAsOfGwChange={() => {}}
@@ -550,4 +552,194 @@ test("caps the compare window selector to gameweeks played and clamps oversized 
 		expect(calls).toContain("/api/players/1?window=3&as_of_gw=3");
 		expect(calls).toContain("/api/players/2?window=3&as_of_gw=3");
 	});
+});
+
+test("renders per-side no-appearances notice and dashes for metadata-only 200 detail", async () => {
+	vi.stubGlobal(
+		"fetch",
+		vi.fn((input: RequestInfo | URL) => {
+			const url = String(input);
+			const detail = url.includes("/api/players/1?")
+				? makeDetail(1, "Mbeumo", "Man Utd", [], { asOfGw: 2 })
+				: makeDetail(
+						2,
+						"Saka",
+						"Arsenal",
+						[
+							makeGameweek(1, {
+								total_points: 9,
+								rolling_xgi90: 0.65,
+								rolling_defcon: 5,
+							}),
+							makeGameweek(2, {
+								total_points: 6,
+								rolling_xgi90: 0.72,
+								rolling_defcon: 6,
+							}),
+						],
+						{ asOfGw: 2 },
+					);
+			return Promise.resolve(
+				new Response(JSON.stringify(detail), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+		}),
+	);
+
+	renderCompare({ asOfGw: 2 });
+
+	const dialog = await screen.findByRole("dialog", { name: "Compare Players" });
+	const trendsSection = await within(dialog).findByRole("region", {
+		name: "Rolling Trend Comparison",
+	});
+	expect(
+		within(dialog).queryByText("Failed to load player comparison."),
+	).not.toBeInTheDocument();
+
+	const headers = within(dialog).getAllByRole("columnheader");
+	expect(
+		within(headers[1]).getByText("No gameweek data by GW 2"),
+	).toBeInTheDocument();
+	expect(
+		within(headers[2]).queryByText("No gameweek data by GW 2"),
+	).not.toBeInTheDocument();
+
+	const seasonPointsRow = within(dialog)
+		.getByText("Season Points")
+		.closest("tr") as HTMLElement;
+	const cells = within(seasonPointsRow).getAllByRole("cell");
+	expect(cells[0]).toHaveTextContent("-");
+	expect(cells[1]).toHaveTextContent("15");
+
+	const xgiHeading = within(trendsSection).getByRole("heading", {
+		name: "Rolling xGI Per 90",
+	});
+	const xgiStrokes = Array.from(
+		xgiHeading.parentElement?.querySelectorAll("path.recharts-line-curve") ??
+			[],
+	).map((path) => path.getAttribute("stroke"));
+	expect(xgiStrokes).toEqual(["#ea580c"]);
+});
+
+test("handles an independent 404 on one side without failing the comparison modal", async () => {
+	vi.stubGlobal(
+		"fetch",
+		vi.fn((input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url.includes("/api/players/1?")) {
+				return Promise.resolve(
+					new Response(
+						JSON.stringify({ detail: "Season not found for player" }),
+						{
+							status: 404,
+							headers: { "Content-Type": "application/json" },
+						},
+					),
+				);
+			}
+			return Promise.resolve(
+				new Response(
+					JSON.stringify(
+						makeDetail(
+							2,
+							"Saka",
+							"Arsenal",
+							[
+								makeGameweek(1, {
+									total_points: 11,
+									rolling_xgi90: 0.72,
+									rolling_defcon: 6,
+								}),
+							],
+							{ asOfGw: 1 },
+						),
+					),
+					{
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					},
+				),
+			);
+		}),
+	);
+
+	renderCompare({ asOfGw: 1 });
+
+	const dialog = await screen.findByRole("dialog", { name: "Compare Players" });
+	const trendsSection = await within(dialog).findByRole("region", {
+		name: "Rolling Trend Comparison",
+	});
+	expect(
+		within(dialog).queryByText("Failed to load player comparison."),
+	).not.toBeInTheDocument();
+
+	const headers = within(dialog).getAllByRole("columnheader");
+	expect(within(headers[1]).getByText("Mbeumo")).toBeInTheDocument();
+	expect(
+		within(headers[1]).getByText("No gameweek data by GW 1"),
+	).toBeInTheDocument();
+	expect(
+		within(headers[2]).queryByText("No gameweek data by GW 1"),
+	).not.toBeInTheDocument();
+
+	const teamRow = within(dialog).getByText("Team").closest("tr") as HTMLElement;
+	expect(within(teamRow).getAllByRole("cell")[0]).toHaveTextContent("Man Utd");
+
+	const seasonPointsRow = within(dialog)
+		.getByText("Season Points")
+		.closest("tr") as HTMLElement;
+	const cells = within(seasonPointsRow).getAllByRole("cell");
+	expect(cells[0]).toHaveTextContent("-");
+	expect(cells[1]).toHaveTextContent("11");
+
+	const xgiHeading = within(trendsSection).getByRole("heading", {
+		name: "Rolling xGI Per 90",
+	});
+	expect(
+		within(xgiHeading.parentElement as HTMLElement).queryByText(
+			"No rolling data available for either player.",
+		),
+	).not.toBeInTheDocument();
+	const xgiDotFills = Array.from(
+		xgiHeading.parentElement?.querySelectorAll("circle.recharts-dot") ?? [],
+	).map((dot) => dot.getAttribute("fill"));
+	expect(xgiDotFills).toEqual(["#ea580c"]);
+});
+
+test("still renders the whole-panel error state on non-404 player detail failures", async () => {
+	vi.stubGlobal(
+		"fetch",
+		vi.fn((input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url.includes("/api/players/1?")) {
+				return Promise.resolve(
+					new Response(JSON.stringify({ detail: "Internal server error" }), {
+						status: 500,
+						headers: { "Content-Type": "application/json" },
+					}),
+				);
+			}
+			return Promise.resolve(
+				new Response(
+					JSON.stringify(makeDetail(2, "Saka", "Arsenal", [makeGameweek(1)])),
+					{
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					},
+				),
+			);
+		}),
+	);
+
+	renderCompare();
+
+	const dialog = await screen.findByRole("dialog", { name: "Compare Players" });
+	expect(
+		await within(dialog).findByText("Failed to load player comparison."),
+	).toBeInTheDocument();
+	expect(
+		within(dialog).getByRole("button", { name: "Retry" }),
+	).toBeInTheDocument();
 });
