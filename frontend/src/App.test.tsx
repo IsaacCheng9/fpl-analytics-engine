@@ -1,4 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	focusManager,
+	QueryClient,
+	QueryClientProvider,
+} from "@tanstack/react-query";
 import {
 	fireEvent,
 	render,
@@ -10,6 +14,7 @@ import type { ReactNode } from "react";
 import { beforeEach, expect, test, vi } from "vitest";
 import App from "./App";
 import type { CurrentPlayerContext } from "./api";
+import { LIVE_OVERLAY_STALE_TIME_MS } from "./queryClient";
 
 const meta = {
 	name: "fpl-analytics-engine",
@@ -4025,6 +4030,88 @@ test("surfaces picks GW provenance, Free Hit caveat, and historical GW distincti
 	expect(warning).toHaveTextContent(
 		"GW38 used a Free Hit chip, so these 2 picks and the imported bank reflect the temporary Free Hit squad rather than the manager's permanent squad.",
 	);
+});
+
+test("keeps cached dashboard, table, and team badge visible when a focus refetch fails", async () => {
+	vi.useFakeTimers({ toFake: ["Date"] });
+	const start = new Date("2026-03-01T12:00:00Z");
+	vi.setSystemTime(start);
+
+	let failRefetch = false;
+	const fetchMock = vi.mocked(fetch);
+	fetchMock.mockImplementation((input) => {
+		const pathname = new URL(String(input), "http://test").pathname;
+		if (
+			failRefetch &&
+			(pathname === "/api/" ||
+				pathname === "/api/players/form" ||
+				pathname === "/api/fpl-team/123")
+		) {
+			return Promise.resolve(new Response(null, { status: 503 }));
+		}
+		return mockApiFetch(input);
+	});
+
+	const client = new QueryClient({
+		defaultOptions: {
+			queries: {
+				retry: false,
+				staleTime: LIVE_OVERLAY_STALE_TIME_MS,
+				refetchOnWindowFocus: true,
+			},
+		},
+	});
+
+	window.history.replaceState(null, "", "/?fpl_team=123");
+
+	try {
+		render(
+			<QueryClientProvider client={client}>
+				<App />
+			</QueryClientProvider>,
+		);
+
+		expect(await screen.findByText("Mbeumo")).toBeInTheDocument();
+		expect(await screen.findByText("GW38 Picks (2)")).toBeInTheDocument();
+
+		failRefetch = true;
+		vi.setSystemTime(new Date(start.getTime() + LIVE_OVERLAY_STALE_TIME_MS));
+		focusManager.setFocused(false);
+		focusManager.setFocused(true);
+
+		await waitFor(() => {
+			const metaCalls = fetchMock.mock.calls.filter(
+				([input]) => new URL(String(input), "http://test").pathname === "/api/",
+			).length;
+			const formCalls = fetchMock.mock.calls.filter(
+				([input]) =>
+					new URL(String(input), "http://test").pathname ===
+					"/api/players/form",
+			).length;
+			const teamCalls = fetchMock.mock.calls.filter(
+				([input]) =>
+					new URL(String(input), "http://test").pathname ===
+					"/api/fpl-team/123",
+			).length;
+			expect(metaCalls).toBe(2);
+			expect(formCalls).toBe(2);
+			expect(teamCalls).toBe(2);
+		});
+
+		expect(screen.getByText("Mbeumo")).toBeInTheDocument();
+		expect(screen.getByText("GW38 Picks (2)")).toBeInTheDocument();
+		expect(screen.queryByText("Team Import Failed")).not.toBeInTheDocument();
+		expect(
+			screen.queryByText("Season Status Unavailable"),
+		).not.toBeInTheDocument();
+		expect(
+			screen.queryByText("Failed to load data. Try again in a moment."),
+		).not.toBeInTheDocument();
+	} finally {
+		client.clear();
+		focusManager.setFocused(undefined);
+		vi.useRealTimers();
+	}
 });
 
 test("labels default replacement budget as an estimate and recalculates ceiling when editing selling price", async () => {

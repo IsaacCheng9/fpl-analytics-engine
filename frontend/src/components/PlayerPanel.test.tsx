@@ -1,4 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	focusManager,
+	QueryClient,
+	QueryClientProvider,
+} from "@tanstack/react-query";
 import {
 	act,
 	fireEvent,
@@ -7,8 +11,9 @@ import {
 	waitFor,
 } from "@testing-library/react";
 import { useState } from "react";
-import { beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { PlayerDetail } from "../api";
+import { createQueryClient, LIVE_OVERLAY_STALE_TIME_MS } from "../queryClient";
 import { PlayerPanel } from "./PlayerPanel";
 
 const currentSeason = "2026-27";
@@ -103,6 +108,11 @@ function renderPanel(
 
 beforeEach(() => {
 	vi.stubGlobal("fetch", vi.fn(mockApiFetch));
+});
+
+afterEach(() => {
+	focusManager.setFocused(undefined);
+	vi.useRealTimers();
 });
 
 test("uses the historical season's latest cutoff and restores the current cutoff", async () => {
@@ -658,4 +668,79 @@ test("clears yellow-card suspension watch once club passes the 19-match cutoff",
 	expect(await screen.findByText("Yellow Cards: 4")).toBeInTheDocument();
 	expect(screen.queryByText(/suspension watch/)).not.toBeInTheDocument();
 	expect(screen.queryByText("4 YC")).not.toBeInTheDocument();
+});
+
+test("refetches stale live-season player detail on focus but keeps archived seasons immutable", async () => {
+	vi.useFakeTimers({ toFake: ["Date"] });
+	const start = new Date("2026-09-01T12:00:00Z");
+	vi.setSystemTime(start);
+
+	let liveFetches = 0;
+	let archivedFetches = 0;
+	vi.mocked(fetch).mockImplementation(async (input) => {
+		const url = new URL(String(input), "http://test");
+		const response = await mockApiFetch(input);
+		if (url.pathname === "/api/") {
+			return response;
+		}
+		if (url.searchParams.get("season") === previousSeason) {
+			archivedFetches += 1;
+			return response;
+		}
+		liveFetches += 1;
+		const detail = (await response.json()) as PlayerDetail;
+		return new Response(
+			JSON.stringify({
+				...detail,
+				status: liveFetches === 1 ? "d" : "i",
+				chance_of_playing_next_round: liveFetches === 1 ? 75 : 0,
+				news: liveFetches === 1 ? "Knock" : "Hamstring injury",
+			}),
+			{ status: 200, headers: { "Content-Type": "application/json" } },
+		);
+	});
+
+	const client = renderPanel(null, createQueryClient());
+	expect(await screen.findByRole("status")).toHaveTextContent("Knock");
+	expect(liveFetches).toBe(1);
+
+	// Stay cached on window focus while fresh.
+	vi.setSystemTime(new Date(start.getTime() + LIVE_OVERLAY_STALE_TIME_MS - 1));
+	focusManager.setFocused(false);
+	focusManager.setFocused(true);
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	expect(liveFetches).toBe(1);
+
+	// Refetch live-season detail once the 15-minute TTL expires.
+	vi.setSystemTime(new Date(start.getTime() + LIVE_OVERLAY_STALE_TIME_MS));
+	focusManager.setFocused(false);
+	focusManager.setFocused(true);
+	await waitFor(() => {
+		expect(screen.getByRole("status")).toHaveTextContent("Hamstring injury");
+	});
+	expect(liveFetches).toBe(2);
+
+	// Switch to an archived season and verify it stays immutable on focus.
+	fireEvent.change(screen.getByLabelText("Season"), {
+		target: { value: previousSeason },
+	});
+	await screen.findByRole("heading", { name: `${previousSeason} by Gameweek` });
+	expect(archivedFetches).toBe(1);
+
+	vi.setSystemTime(new Date(start.getTime() + 24 * 60 * 60_000));
+	focusManager.setFocused(false);
+	focusManager.setFocused(true);
+	await waitFor(() => {
+		expect(
+			vi
+				.mocked(fetch)
+				.mock.calls.filter(
+					([input]) =>
+						new URL(String(input), "http://test").pathname === "/api/",
+				).length,
+		).toBeGreaterThanOrEqual(3);
+	});
+	expect(archivedFetches).toBe(1);
+
+	client.clear();
 });
