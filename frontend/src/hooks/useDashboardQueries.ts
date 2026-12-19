@@ -43,7 +43,10 @@ function keepSameAsOfGwData<T>(asOfGw: number | null) {
 	};
 }
 
-export function useDashboardQueries(urlState: UrlState) {
+export function useDashboardQueries(
+	urlState: UrlState,
+	options: { isReplacing?: boolean } = {},
+) {
 	const {
 		tab,
 		windowSize: windowSizeChoice,
@@ -194,7 +197,8 @@ export function useDashboardQueries(urlState: UrlState) {
 	const squadCurrentContextQuery = useQuery({
 		queryKey: ["squadCurrentContext"],
 		queryFn: fetchCurrentPlayerContext,
-		enabled: analyticsReady && isSquadViewActive,
+		enabled:
+			analyticsReady && (isSquadViewActive || Boolean(options.isReplacing)),
 	});
 	const squadDefconProbabilityQuery = useQuery({
 		queryKey: ["defconProb", asOfGw],

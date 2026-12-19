@@ -1,4 +1,9 @@
-import type { FormPlayer, Position } from "../api";
+import type {
+	CurrentPlayerContext,
+	FormPlayer,
+	FplTeamPick,
+	Position,
+} from "../api";
 import {
 	ATTACKING_METRICS,
 	ATTACKING_THREAT_FILTER_KEYS,
@@ -44,6 +49,25 @@ function passesMin(value: number | null | undefined, min: number | null) {
 	return min === null || (typeof value === "number" && value >= min);
 }
 
+export const MAX_PLAYERS_PER_CLUB = 3;
+
+export type TransferCandidateFilterOptions = {
+	priceByElement?: ReadonlyMap<number, number | null>;
+};
+
+function effectivePrice(
+	row: TransferFilterRow,
+	priceByElement?: ReadonlyMap<number, number | null>,
+): number | null | undefined {
+	if (priceByElement && row.element !== undefined) {
+		const currentPrice = priceByElement.get(row.element);
+		if (typeof currentPrice === "number" && Number.isFinite(currentPrice)) {
+			return currentPrice;
+		}
+	}
+	return row.price;
+}
+
 // Transfer filters are hard candidate-pool constraints (price ceiling, minutes
 // floor, ownership band), so they apply even when a player search is active,
 // unlike the form-quality filters that the search box deliberately bypasses. A
@@ -51,13 +75,15 @@ function passesMin(value: number | null | undefined, min: number | null) {
 export function filterTransferCandidates<T extends TransferFilterRow>(
 	rows: T[],
 	filters: TransferFilters,
+	options?: TransferCandidateFilterOptions,
 ): T[] {
 	if (transferFiltersMatchDefault(filters)) {
 		return rows;
 	}
+	const priceByElement = options?.priceByElement;
 	return rows.filter(
 		(row) =>
-			passesMax(row.price, filters.maxPrice) &&
+			passesMax(effectivePrice(row, priceByElement), filters.maxPrice) &&
 			passesMax(row.avg_fdr, filters.maxFdr) &&
 			passesMin(
 				typeof row.window_start_rate === "number"
@@ -120,6 +146,48 @@ export function filterOwnedPlayers<T extends { element: number }>(
 	return rows.filter((row) => {
 		const isOwned = ownedElements.has(row.element);
 		return ownershipFilter === "owned" ? isOwned : !isOwned;
+	});
+}
+
+// Identify clubs that still have at least 3 owned players after removing the
+// outgoing pick, enriching each pick with its live club for mid-season moves.
+export function computeBlockedClubs(
+	picks: readonly FplTeamPick[],
+	outgoingElement: number,
+	currentByElement: ReadonlyMap<number, CurrentPlayerContext>,
+): string[] {
+	const counts = new Map<string, number>();
+	for (const pick of picks) {
+		if (pick.element === outgoingElement) {
+			continue;
+		}
+		const teamName =
+			currentByElement.get(pick.element)?.team_name ?? pick.team_name;
+		if (!teamName) {
+			continue;
+		}
+		counts.set(teamName, (counts.get(teamName) ?? 0) + 1);
+	}
+	return Array.from(counts.entries())
+		.filter(([, count]) => count >= MAX_PLAYERS_PER_CLUB)
+		.map(([teamName]) => teamName)
+		.sort((left, right) => left.localeCompare(right));
+}
+
+export function filterBlockedClubPlayers<
+	T extends { element: number; team_name: string | null },
+>(
+	rows: T[],
+	blockedClubs: ReadonlySet<string>,
+	currentByElement?: ReadonlyMap<number, CurrentPlayerContext>,
+): T[] {
+	if (blockedClubs.size === 0) {
+		return rows;
+	}
+	return rows.filter((row) => {
+		const teamName =
+			currentByElement?.get(row.element)?.team_name ?? row.team_name;
+		return teamName === null || !blockedClubs.has(teamName);
 	});
 }
 

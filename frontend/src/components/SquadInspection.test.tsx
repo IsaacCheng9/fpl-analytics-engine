@@ -625,6 +625,10 @@ describe("SquadInspection", () => {
 			element: 1,
 			webName: "Saka",
 			position: "MID",
+			teamName: "Arsenal",
+			marketPrice: 7.4,
+			sellingPrice: 7.4,
+			bank: 0.2,
 			maxPrice: 7.6,
 		});
 		expect(onPlayerClick).not.toHaveBeenCalled();
@@ -644,6 +648,10 @@ describe("SquadInspection", () => {
 			element: 2,
 			webName: "Gusto",
 			position: "DEF",
+			teamName: "Arsenal",
+			marketPrice: 5,
+			sellingPrice: 5,
+			bank: 1.5,
 			maxPrice: 6.5,
 		});
 
@@ -656,6 +664,10 @@ describe("SquadInspection", () => {
 			element: 2,
 			webName: "Gusto",
 			position: "DEF",
+			teamName: "Arsenal",
+			marketPrice: 5,
+			sellingPrice: 5,
+			bank: 0,
 			maxPrice: 5,
 		});
 		fireEvent.blur(bankInput);
@@ -670,6 +682,10 @@ describe("SquadInspection", () => {
 			element: 2,
 			webName: "Gusto",
 			position: "DEF",
+			teamName: "Arsenal",
+			marketPrice: 5,
+			sellingPrice: 5,
+			bank: 100,
 			maxPrice: 105,
 		});
 		fireEvent.blur(bankInput);
@@ -684,12 +700,16 @@ describe("SquadInspection", () => {
 			element: 2,
 			webName: "Gusto",
 			position: "DEF",
+			teamName: "Arsenal",
+			marketPrice: 5,
+			sellingPrice: 5,
+			bank: 0,
 			maxPrice: 5,
 		});
 		fireEvent.blur(bankInput);
 		expect(bankInput).toHaveDisplayValue("0.0");
 
-		// Null price omits maxPrice instead of passing NaN.
+		// Null price omits maxPrice, marketPrice, and sellingPrice instead of passing NaN.
 		fireEvent.click(
 			screen.getByRole("button", { name: "Find replacement for Unpriced" }),
 		);
@@ -698,8 +718,12 @@ describe("SquadInspection", () => {
 			element: 3,
 			webName: "Unpriced",
 			position: "MNG",
+			teamName: "Arsenal",
+			bank: 0,
 		});
 		expect("maxPrice" in lastCall).toBe(false);
+		expect("marketPrice" in lastCall).toBe(false);
+		expect("sellingPrice" in lastCall).toBe(false);
 		expect(onPlayerClick).not.toHaveBeenCalled();
 	});
 
@@ -1655,6 +1679,10 @@ describe("SquadInspection", () => {
 			element: 1,
 			webName: "Saka",
 			position: "MID",
+			teamName: "Arsenal",
+			marketPrice: 10,
+			sellingPrice: 10,
+			bank: 1.5,
 			maxPrice: 11.5,
 		});
 
@@ -2565,5 +2593,59 @@ describe("SquadInspection", () => {
 				"Picks and bank reflect the imported deadline snapshot. Later transfers and picks appear only after a newer gameweek is finalised and the dashboard data is refreshed.",
 			),
 		).toBeInTheDocument();
+	});
+
+	test("populates ReplacementRequest with current teamName and price metadata for mid-season transfers", () => {
+		const onFindReplacement = vi.fn();
+		const squadPicks = [
+			makePick({
+				element: 10,
+				web_name: "Marmoush",
+				position: "FWD",
+				team_name: "Old Club",
+				squad_position: 1,
+				is_starting: true,
+			}),
+		];
+		const currentPlayers = [
+			makeCurrent({
+				element: 10,
+				web_name: "Marmoush",
+				position: "FWD",
+				team_name: "Man City",
+				price: 8.1,
+			}),
+		];
+
+		render(
+			<SquadInspection
+				picks={squadPicks}
+				formPlayers={[]}
+				currentPlayers={currentPlayers}
+				defconPlayers={[]}
+				window={5}
+				asOfGw={10}
+				latestGw={10}
+				importedBank={0.2}
+				loading={false}
+				error={false}
+				onPlayerClick={() => {}}
+				onFindReplacement={onFindReplacement}
+			/>,
+		);
+
+		fireEvent.click(
+			screen.getByRole("button", { name: "Find replacement for Marmoush" }),
+		);
+		expect(onFindReplacement).toHaveBeenCalledWith({
+			element: 10,
+			webName: "Marmoush",
+			position: "FWD",
+			teamName: "Man City",
+			marketPrice: 8.1,
+			sellingPrice: 8.1,
+			bank: 0.2,
+			maxPrice: 8.3,
+		});
 	});
 });

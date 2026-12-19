@@ -23,6 +23,7 @@ import {
 } from "../lib/squadInsights";
 import {
 	parseOptionalInputNumber,
+	roundTo1Decimal,
 	SQUAD_BANK_MAX,
 	SQUAD_BANK_MIN,
 } from "../state";
@@ -34,12 +35,16 @@ import {
 } from "./FixtureStrip";
 import { PlayerStatusBadges } from "./PlayerStatusBadges";
 
-// Carry player identity alongside position and budget so callers can track
-// which squad pick triggered a replacement search.
+// Carry player identity alongside position, club, and budget inputs so callers
+// can enforce the 3-club limit and let users refine the estimated selling price.
 export type ReplacementRequest = {
 	element: number;
 	webName: string;
 	position: string | null;
+	teamName: string | null;
+	marketPrice?: number;
+	sellingPrice?: number;
+	bank: number;
 	maxPrice?: number;
 };
 
@@ -92,10 +97,6 @@ function indexByElement<T extends { element: number }>(
 	return new Map(rows.map((row) => [row.element, row]));
 }
 
-function roundTo1Decimal(value: number): number {
-	return Math.round(value * 10) / 10;
-}
-
 function playerName(row: Pick<SquadInspectionRow, "pick" | "current">): string {
 	const name = row.current ? row.current.web_name : row.pick.web_name;
 	return name ?? `#${row.pick.element}`;
@@ -133,14 +134,20 @@ function buildReplacementRequest(
 	row: SquadInspectionRow,
 	bank: number,
 ): ReplacementRequest {
+	const normalizedBank = roundTo1Decimal(bank);
 	const request: ReplacementRequest = {
 		element: row.pick.element,
 		webName: playerName(row),
 		position: playerPosition(row),
+		teamName: playerTeam(row),
+		bank: normalizedBank,
 	};
 	const price = row.current?.price;
 	if (typeof price === "number" && Number.isFinite(price) && price >= 0) {
-		request.maxPrice = roundTo1Decimal(price + bank);
+		const marketPrice = roundTo1Decimal(price);
+		request.marketPrice = marketPrice;
+		request.sellingPrice = marketPrice;
+		request.maxPrice = roundTo1Decimal(marketPrice + normalizedBank);
 	}
 	return request;
 }
@@ -438,8 +445,8 @@ function SquadSummaryBar({
 					htmlFor="squad-bank-itb"
 					title={
 						picksGw !== null
-							? `Money in the bank from the GW${picksGw} deadline snapshot (transfers since that deadline are not reflected), added to each player's current market price`
-							: "Money in the bank from the imported deadline snapshot, added to each player's current market price"
+							? `Money in the bank from the GW${picksGw} deadline snapshot, added to the outgoing player's selling price (defaults to current market price)`
+							: "Money in the bank from the imported deadline snapshot, added to the outgoing player's selling price (defaults to current market price)"
 					}
 					className="font-medium text-xs text-zinc-600 dark:text-zinc-300"
 				>
