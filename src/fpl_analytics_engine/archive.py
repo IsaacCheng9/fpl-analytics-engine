@@ -21,6 +21,13 @@ from fpl_analytics_engine import app, data, snapshots
 REQUEST_DELAY_SECONDS = 1.0
 DEFAULT_DATA_ROOT = Path("data")
 EMPTY_HISTORY_SCHEMA = {"element": pl.Int64}
+REQUIRED_RAW_SNAPSHOT_FILES = (
+    "players.parquet",
+    "teams.parquet",
+    "events.parquet",
+    "fixtures.parquet",
+    "player_gw_history.parquet",
+)
 
 
 def detect_season(events: list[dict]) -> str:
@@ -89,6 +96,42 @@ def completed_gameweek_ids(events: list[dict]) -> set[int]:
         for event in events
         if event.get("finished") is True and event.get("data_checked") is True
     }
+
+
+def needs_season_refresh(
+    data_root: Path, events: list[dict]
+) -> tuple[str, int, int, bool]:
+    """Determine whether the live season needs a scheduled snapshot refresh.
+
+    Trigger a refresh when FPL has finalised a newer gameweek than the local
+    archive holds, or when the detected season directory is missing any
+    required raw snapshot (for example, a newly launched preseason before GW1
+    finishes).
+
+    Args:
+        data_root: Root directory holding per-season snapshot folders.
+        events: Bootstrap-static ``events`` records for the live season.
+
+    Returns:
+        A tuple ``(season, archived_gw, finalised_gw, stale)``.
+    """
+    season = detect_season(events)
+    finalised_gw = max(completed_gameweek_ids(events), default=0)
+    season_dir = data_root / season
+    history_path = season_dir / "player_gw_history.parquet"
+    history = pl.read_parquet(history_path) if history_path.exists() else pl.DataFrame()
+    # Preseason snapshots hold an empty history without a round column.
+    raw_archived = history["round"].max() if "round" in history.columns else None
+    archived_gw = (
+        raw_archived
+        if isinstance(raw_archived, int) and not isinstance(raw_archived, bool)
+        else 0
+    )
+    missing_raw = any(
+        not (season_dir / filename).exists() for filename in REQUIRED_RAW_SNAPSHOT_FILES
+    )
+    stale = finalised_gw > archived_gw or missing_raw
+    return season, archived_gw, finalised_gw, stale
 
 
 def _build_enriched(output_dir: Path) -> Path | None:

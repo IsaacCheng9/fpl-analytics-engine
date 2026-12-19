@@ -34,33 +34,30 @@ jobs:
       - name: Install the project
         run: uv sync --locked --all-extras --dev
 
-      # Fetch only the bootstrap so days without a newly finalised gameweek skip
-      # the ~700 per-player requests of a full refresh.
-      - name: Check for newly finalised gameweeks
+      # Fetch only the bootstrap so days without a newly finalised gameweek or
+      # newly launched preseason skip the ~700 per-player requests of a refresh.
+      - name: Check for newly finalised gameweeks or new season
         id: check
         run: |
           uv run --locked python - <<'PY'
           import os
           from pathlib import Path
 
-          import polars as pl
-
           from fpl_analytics_engine import app, archive
 
           events = app.get_fpl_data()["events"]
-          season = archive.detect_season(events)
-          # Reuse the archive's rule so the gate matches what the refresh adds.
-          finalised = max(archive.completed_gameweek_ids(events), default=0)
-          path = Path("data", season, "player_gw_history.parquet")
-          history = pl.read_parquet(path) if path.exists() else pl.DataFrame()
-          # Preseason snapshots hold an empty history without a round column.
-          archived = history["round"].max() if "round" in history.columns else None
-          archived = archived or 0
-          print(f"{season}: archived through GW{archived}, finalised through GW{finalised}")
+          season, archived, finalised, stale = archive.needs_season_refresh(
+              Path("data"), events
+          )
+          status = "refresh needed" if stale else "up to date"
+          print(
+              f"{season}: archived through GW{archived}, "
+              f"finalised through GW{finalised} ({status})"
+          )
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               print(f"season={season}", file=output)
               print(f"archived={archived}", file=output)
-              print(f"stale={str(finalised > archived).lower()}", file=output)
+              print(f"stale={str(stale).lower()}", file=output)
           PY
 
       # The refresh stages a temporary copy, runs data-health validation and the
@@ -96,7 +93,13 @@ jobs:
           history = pl.read_parquet(season_dir / "player_gw_history.parquet")
           latest = (history["round"].max() if "round" in history.columns else None) or 0
           events = pl.read_parquet(season_dir / "events.parquet")
-          next_ids = events.filter(pl.col("is_next"))["id"].to_list()
+          next_ids = (
+              events.filter(pl.col("is_next").cast(pl.Boolean).fill_null(False))[
+                  "id"
+              ].to_list()
+              if {"id", "is_next"}.issubset(events.columns)
+              else []
+          )
 
           parts = []
           lines = ["# Summary", ""]
@@ -107,6 +110,12 @@ jobs:
               lines.append(
                   f"- Added finalised {added} results to the {season} snapshots, "
                   f"bringing the history to {history.height:,} player-fixture records"
+              )
+          elif latest == 0:
+              parts.append(f"{season} preseason snapshots")
+              lines.append(
+                  f"- Initialised {season} preseason snapshots before GW1 completes "
+                  "(no finalised player gameweek history yet)"
               )
           if next_ids:
               parts.append(f"GW{next_ids[0]} snapshot context")
