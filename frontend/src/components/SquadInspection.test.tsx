@@ -2347,6 +2347,7 @@ describe("SquadInspection", () => {
 				window={5}
 				asOfGw={8}
 				latestGw={10}
+				nextGw={11}
 				picksGw={10}
 				loading={false}
 				error={false}
@@ -2364,9 +2365,12 @@ describe("SquadInspection", () => {
 		).toBeInTheDocument();
 		expect(
 			screen.getByText(
-				/Picks and bank reflect the GW10 deadline snapshot; transfers made since that deadline/,
+				"Picks and bank reflect the GW10 deadline snapshot. Later transfers and picks appear only after a newer gameweek is finalised and the dashboard data is refreshed.",
 			),
 		).toBeInTheDocument();
+		expect(
+			screen.queryByText(/until the next deadline/i),
+		).not.toBeInTheDocument();
 		expect(screen.queryByText(/Current Squad/i)).not.toBeInTheDocument();
 		expect(screen.queryByRole("status")).not.toBeInTheDocument();
 	});
@@ -2394,7 +2398,7 @@ describe("SquadInspection", () => {
 		expect(screen.getByText("As Of GW 10")).toBeInTheDocument();
 		expect(screen.getByText("Free Hit")).toBeInTheDocument();
 		const banner = screen.getByRole("status");
-		expect(banner).toHaveTextContent("Free Hit active in GW10:");
+		expect(banner).toHaveTextContent("Free Hit played in GW10:");
 		expect(banner).toHaveTextContent(
 			"GW10 used a Free Hit chip, so these 3 picks and the imported bank reflect the temporary Free Hit squad rather than the manager's permanent squad.",
 		);
@@ -2442,6 +2446,48 @@ describe("SquadInspection", () => {
 
 		expect(screen.getByText("Triple Captain")).toBeInTheDocument();
 		expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+		rerender(
+			<SquadInspection
+				picks={picks}
+				formPlayers={[]}
+				currentPlayers={[]}
+				defconPlayers={[]}
+				window={5}
+				asOfGw={10}
+				latestGw={10}
+				picksGw={10}
+				activeChip="  MysteryChip  "
+				loading={false}
+				error={false}
+				onPlayerClick={() => {}}
+				onFindReplacement={() => {}}
+			/>,
+		);
+
+		expect(screen.getByText("mysterychip")).toBeInTheDocument();
+		expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+		rerender(
+			<SquadInspection
+				picks={picks}
+				formPlayers={[]}
+				currentPlayers={[]}
+				defconPlayers={[]}
+				window={5}
+				asOfGw={10}
+				latestGw={10}
+				picksGw={10}
+				activeChip="constructor"
+				loading={false}
+				error={false}
+				onPlayerClick={() => {}}
+				onFindReplacement={() => {}}
+			/>,
+		);
+
+		expect(screen.getByText("constructor")).toBeInTheDocument();
+		expect(screen.queryByRole("status")).not.toBeInTheDocument();
 	});
 
 	test("falls back cleanly when picksGw is omitted", () => {
@@ -2465,7 +2511,7 @@ describe("SquadInspection", () => {
 		expect(screen.getByText("As Of GW 10")).toBeInTheDocument();
 		expect(
 			screen.getByText(
-				/Picks and bank reflect the imported deadline snapshot;/,
+				"Picks and bank reflect the imported deadline snapshot. Later transfers and picks appear only after a newer gameweek is finalised and the dashboard data is refreshed.",
 			),
 		).toBeInTheDocument();
 	});

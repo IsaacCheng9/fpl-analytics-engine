@@ -1208,7 +1208,7 @@ test("imports an FPL team and filters owned players", async () => {
 	}
 	expect(mbeumoCells[5]).not.toHaveClass("bg-sky-100");
 
-	fireEvent.click(screen.getByRole("button", { name: "Owned (2)" }));
+	fireEvent.click(screen.getByRole("button", { name: "In Picks (2)" }));
 	await waitFor(() => {
 		const params = new URLSearchParams(window.location.search);
 		expect(params.get("fpl_team")).toBe("123");
@@ -1218,7 +1218,7 @@ test("imports an FPL team and filters owned players", async () => {
 	expect(screen.getByText("Saka")).toBeInTheDocument();
 	expect(screen.queryByText("Haaland")).not.toBeInTheDocument();
 
-	fireEvent.click(screen.getByRole("button", { name: "Not Owned" }));
+	fireEvent.click(screen.getByRole("button", { name: "Not in Picks" }));
 	await waitFor(() => {
 		expect(new URLSearchParams(window.location.search).get("squad")).toBe(
 			"not-owned",
@@ -1293,7 +1293,7 @@ test("rejects imported-team data whose returned entry ID does not match", async 
 		expect(screen.getByText("Team Import Failed")).toBeInTheDocument();
 	});
 	expect(screen.queryByText("GW38 Picks (2)")).not.toBeInTheDocument();
-	expect(screen.getByRole("button", { name: "Owned (0)" })).toBeDisabled();
+	expect(screen.getByRole("button", { name: "In Picks (0)" })).toBeDisabled();
 });
 
 test("opens a current squad inspection view from an imported FPL team", async () => {
@@ -1344,7 +1344,7 @@ test("opens a current squad inspection view from an imported FPL team", async ()
 		expect(params.get("squad")).toBeNull();
 	});
 
-	fireEvent.click(screen.getByRole("button", { name: "Not Owned" }));
+	fireEvent.click(screen.getByRole("button", { name: "Not in Picks" }));
 	await waitFor(() => {
 		expect(
 			screen.queryByText("Next-GW Squad Inspection"),
@@ -1745,7 +1745,7 @@ test("finds replacements from squad inspection with position, price plus bank, a
 	expect(screen.getByLabelText("Position")).toHaveValue("MID");
 	expect(screen.getByPlaceholderText("e.g. Saka")).toHaveValue("");
 	expect(screen.getByLabelText("Team")).toHaveValue("");
-	expect(screen.getByRole("button", { name: "Not Owned" })).toHaveAttribute(
+	expect(screen.getByRole("button", { name: "Not in Picks" })).toHaveAttribute(
 		"aria-pressed",
 		"true",
 	);
@@ -3876,7 +3876,15 @@ test("surfaces picks GW provenance, Free Hit caveat, and historical GW distincti
 		expect(screen.getByText("GW38 Picks (2)")).toBeInTheDocument();
 	});
 	expect(screen.queryByText(/Currently Owned/)).not.toBeInTheDocument();
-	expect(screen.getByText("Free Hit")).toBeInTheDocument();
+	const picksBadge = screen.getByText("GW38 Picks (2)");
+	expect(picksBadge).toHaveAttribute(
+		"title",
+		"Imported GW38 Free Hit picks and bank reflect a temporary squad rather than the permanent squad. Later transfers and picks appear only after a newer gameweek is finalised and the dashboard data is refreshed.",
+	);
+	expect(screen.getByText("Free Hit")).toHaveAttribute(
+		"title",
+		"GW38 used a Free Hit chip; these picks and the imported bank reflect a temporary squad rather than the manager's permanent squad.",
+	);
 
 	fireEvent.click(screen.getByRole("button", { name: "Squad View (2)" }));
 
@@ -3885,11 +3893,11 @@ test("surfaces picks GW provenance, Free Hit caveat, and historical GW distincti
 	expect(screen.getByText("Metrics As Of GW 30")).toBeInTheDocument();
 	expect(
 		screen.getByText(
-			/Picks and bank reflect the GW38 deadline snapshot; transfers made since that deadline/,
+			"Picks and bank reflect the GW38 deadline snapshot. Later transfers and picks appear only after a newer gameweek is finalised and the dashboard data is refreshed.",
 		),
 	).toBeInTheDocument();
 	const warning = screen.getByRole("status");
-	expect(warning).toHaveTextContent("Free Hit active in GW38:");
+	expect(warning).toHaveTextContent("Free Hit played in GW38:");
 	expect(warning).toHaveTextContent(
 		"GW38 used a Free Hit chip, so these 2 picks and the imported bank reflect the temporary Free Hit squad rather than the manager's permanent squad.",
 	);

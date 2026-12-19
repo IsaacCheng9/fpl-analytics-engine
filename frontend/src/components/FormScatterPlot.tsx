@@ -149,7 +149,7 @@ export function ScatterTooltip({
 				</span>
 				{point.isOwned ? (
 					<span className="rounded bg-sky-100 px-1.5 py-0.5 font-medium text-[10px] text-sky-800 dark:bg-sky-950/80 dark:text-sky-200">
-						Owned
+						In Picks
 					</span>
 				) : null}
 				{point.isShortlisted ? (
