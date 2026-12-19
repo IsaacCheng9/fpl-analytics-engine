@@ -3690,7 +3690,7 @@ test("keeps an outgoing squad player without form history selected in Compare-fr
 		).toBeInTheDocument();
 	});
 	expect(
-		await within(compareDialog).findByText("No appearances by GW 38"),
+		await within(compareDialog).findByText("No gameweek data by GW 38"),
 	).toBeInTheDocument();
 	const seasonPointsRow = within(compareDialog)
 		.getByText("Season Points")
@@ -3789,7 +3789,7 @@ test("keeps Compare-from-Replace working when the outgoing player detail returns
 		name: "Compare Players",
 	});
 	expect(
-		await within(compareDialog).findByText("No appearances by GW 38"),
+		await within(compareDialog).findByText("No gameweek data by GW 38"),
 	).toBeInTheDocument();
 	expect(
 		within(compareDialog).queryByText("Failed to load player comparison."),

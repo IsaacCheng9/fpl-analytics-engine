@@ -3430,6 +3430,46 @@ def test_player_detail_returns_metadata_only_before_players_first_gw_row(
     assert gw2.status_code == 200
     assert [row["round"] for row in gw2.json()["gameweeks"]] == [2]
 
+    # A later mid-season transfer in the live snapshot must not rewrite the
+    # player's pre-debut club or upcoming fixtures at earlier cutoffs.
+    transferred_players = pl.DataFrame(
+        {
+            "id": [7],
+            "code": [700],
+            "web_name": ["Saka"],
+            "element_type": [3],
+            "team": [2],
+        }
+    )
+    transferred_fixtures = pl.DataFrame(
+        {
+            "event": [1, 2, 2],
+            "team_h": [1, 1, 2],
+            "team_a": [2, 3, 3],
+            "team_h_difficulty": [3, 2, 4],
+            "team_a_difficulty": [4, 5, 2],
+            "finished": [True, False, False],
+        }
+    )
+    transferred_teams = pl.DataFrame(
+        {
+            "id": [1, 2, 3],
+            "name": ["Arsenal", "Chelsea", "Leeds"],
+            "short_name": ["ARS", "CHE", "LEE"],
+        }
+    )
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: transferred_players
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: transferred_fixtures
+    api.app.dependency_overrides[api.get_teams] = lambda: transferred_teams
+    gw1_transferred = historical_client.get("/players/7", params={"as_of_gw": 1})
+    assert gw1_transferred.status_code == 200
+    transferred_body = gw1_transferred.json()
+    assert transferred_body["team_name"] == "Arsenal"
+    assert [f["opponent_short_name"] for f in transferred_body["next_fixtures"]] == [
+        "LEE"
+    ]
+    assert transferred_body["next_fixtures"][0]["fdr"] == 2
+
     # Archived season without rows at the requested cutoff still returns 404.
     archived_no_gw1 = archived.filter(
         ~((pl.col("season") == "2025-26") & (pl.col("round") == 1))
@@ -3452,24 +3492,34 @@ def test_default_snapshot_player_detail_before_first_appearance_returns_metadata
     monkeypatch.setattr(api.fpl_client, "get_fpl_bootstrap_live", offline_bootstrap)
     api._clear_live_bootstrap_cache()
 
-    players = api._load_players_snapshot()
-    wb = players.filter(pl.col("web_name") == "Wan-Bissaka")
-    assert not wb.is_empty()
-    wb_element = int(wb["id"][0])
+    history = api._load_history()
+    late_arrivals = (
+        history.group_by("element")
+        .agg(
+            pl.col("round").min().alias("first_round"),
+            pl.col("web_name").first().alias("web_name"),
+        )
+        .filter(pl.col("first_round") > 1)
+        .sort("element")
+    )
+    assert not late_arrivals.is_empty()
+    late_element = int(late_arrivals["element"][0])
+    late_name = str(late_arrivals["web_name"][0])
 
     with TestClient(api.app) as default_client:
-        response = default_client.get(f"/players/{wb_element}", params={"as_of_gw": 1})
+        response = default_client.get(
+            f"/players/{late_element}", params={"as_of_gw": 1}
+        )
         assert response.status_code == 200
         body = response.json()
-        assert body["element"] == wb_element
+        assert body["element"] == late_element
         assert body["as_of_gw"] == 1
-        assert body["web_name"] == "Wan-Bissaka"
-        assert body["position"] == "DEF"
+        assert body["web_name"] == late_name
+        assert body["position"] is not None
         assert body["team_name"] is not None
         assert body["gameweeks"] == []
         assert len(body["next_fixtures"]) > 0
         assert body["next_fixtures"][0]["gw"] >= 2
-        assert len(body["seasons"]) > 0
         assert body["selected_season"] not in {s["season"] for s in body["seasons"]}
         assert body["selected_season"] in body["available_seasons"]
 

@@ -1679,15 +1679,38 @@ def _snapshot_player_metadata(
 ) -> _PlayerMetadata | None:
     """Resolve current-season metadata when a player has no rows by cutoff.
 
-    Prefer the live players snapshot (mapping ``team`` through ``teams``),
-    falling back to the player's earliest current-season history row for any
-    missing fields. Return ``None`` when no non-empty ``web_name`` can be
-    resolved from current-season sources.
+    Resolve ``team_id`` and ``team_name`` together from the player's earliest
+    current-season history row when available so a later mid-season transfer
+    does not rewrite earlier cutoffs' club and fixture strips. Fall back to
+    the live players snapshot (mapping ``team`` through ``teams``) when no
+    club can be resolved from history, and prefer the live snapshot for
+    ``web_name`` and ``position``. Return ``None`` when no non-empty
+    ``web_name`` can be resolved from current-season sources.
     """
     web_name: str | None = None
     position: str | None = None
     team_id: int | None = None
     team_name: str | None = None
+    labels = fixtures.team_labels(teams)
+
+    earliest: dict[str, object] | None = None
+    if not fallback_rows.is_empty():
+        sort_cols = ["round"]
+        if "kickoff_time" in fallback_rows.columns:
+            sort_cols.append("kickoff_time")
+        earliest = fallback_rows.sort(sort_cols).row(0, named=True)
+        resolved_team_id = _resolve_team_id(earliest, teams)
+        raw_team_name = earliest.get("team_name")
+        resolved_team_name = (
+            raw_team_name if isinstance(raw_team_name, str) and raw_team_name else None
+        )
+        if resolved_team_id is not None and not labels.is_empty():
+            matched = labels.filter(pl.col("id") == resolved_team_id)
+            if not matched.is_empty():
+                resolved_team_name = cast(str, matched["name"][0])
+        if resolved_team_id is not None or resolved_team_name is not None:
+            team_id = resolved_team_id
+            team_name = resolved_team_name
 
     if not snapshot_row.is_empty():
         row = snapshot_row.row(0, named=True)
@@ -1697,20 +1720,18 @@ def _snapshot_player_metadata(
         raw_type = row.get("element_type")
         if isinstance(raw_type, int) and not isinstance(raw_type, bool):
             position = ELEMENT_TYPE_TO_POSITION.get(raw_type)
-        raw_team = row.get("team")
-        if isinstance(raw_team, int) and not isinstance(raw_team, bool):
-            team_id = raw_team
-            labels = fixtures.team_labels(teams)
-            if not labels.is_empty():
-                matched = labels.filter(pl.col("id") == team_id)
-                if not matched.is_empty():
-                    team_name = cast(str, matched["name"][0])
+        if team_id is None and team_name is None:
+            raw_team = row.get("team")
+            if isinstance(raw_team, int) and not isinstance(raw_team, bool):
+                if not labels.is_empty():
+                    matched = labels.filter(pl.col("id") == raw_team)
+                    if not matched.is_empty():
+                        team_id = raw_team
+                        team_name = cast(str, matched["name"][0])
+                else:
+                    team_id = raw_team
 
-    if not fallback_rows.is_empty():
-        sort_cols = ["round"]
-        if "kickoff_time" in fallback_rows.columns:
-            sort_cols.append("kickoff_time")
-        earliest = fallback_rows.sort(sort_cols).row(0, named=True)
+    if earliest is not None:
         if web_name is None:
             raw_name = earliest.get("web_name")
             if isinstance(raw_name, str) and raw_name.strip():
@@ -1719,12 +1740,6 @@ def _snapshot_player_metadata(
             raw_pos = earliest.get("position")
             if isinstance(raw_pos, str) and raw_pos:
                 position = raw_pos
-        if team_id is None:
-            team_id = _resolve_team_id(earliest, teams)
-        if team_name is None:
-            raw_team_name = earliest.get("team_name")
-            if isinstance(raw_team_name, str) and raw_team_name:
-                team_name = raw_team_name
 
     if web_name is None:
         return None

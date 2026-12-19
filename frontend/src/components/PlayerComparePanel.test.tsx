@@ -600,10 +600,10 @@ test("renders per-side no-appearances notice and dashes for metadata-only 200 de
 
 	const headers = within(dialog).getAllByRole("columnheader");
 	expect(
-		within(headers[1]).getByText("No appearances by GW 2"),
+		within(headers[1]).getByText("No gameweek data by GW 2"),
 	).toBeInTheDocument();
 	expect(
-		within(headers[2]).queryByText("No appearances by GW 2"),
+		within(headers[2]).queryByText("No gameweek data by GW 2"),
 	).not.toBeInTheDocument();
 
 	const seasonPointsRow = within(dialog)
@@ -678,10 +678,10 @@ test("handles an independent 404 on one side without failing the comparison moda
 	const headers = within(dialog).getAllByRole("columnheader");
 	expect(within(headers[1]).getByText("Mbeumo")).toBeInTheDocument();
 	expect(
-		within(headers[1]).getByText("No appearances by GW 1"),
+		within(headers[1]).getByText("No gameweek data by GW 1"),
 	).toBeInTheDocument();
 	expect(
-		within(headers[2]).queryByText("No appearances by GW 1"),
+		within(headers[2]).queryByText("No gameweek data by GW 1"),
 	).not.toBeInTheDocument();
 
 	const teamRow = within(dialog).getByText("Team").closest("tr") as HTMLElement;

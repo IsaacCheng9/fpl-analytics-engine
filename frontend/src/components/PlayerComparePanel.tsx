@@ -366,7 +366,7 @@ export function PlayerComparePanel({
 											</span>
 											{leftHasNoHistory ? (
 												<p className="mt-1 font-normal text-amber-700 text-xs dark:text-amber-300">
-													No appearances by GW {comparisonGw}
+													No gameweek data by GW {comparisonGw}
 												</p>
 											) : null}
 										</th>
@@ -392,7 +392,7 @@ export function PlayerComparePanel({
 											</span>
 											{rightHasNoHistory ? (
 												<p className="mt-1 font-normal text-amber-700 text-xs dark:text-amber-300">
-													No appearances by GW {comparisonGw}
+													No gameweek data by GW {comparisonGw}
 												</p>
 											) : null}
 										</th>
