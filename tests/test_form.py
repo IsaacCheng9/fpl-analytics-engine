@@ -520,6 +520,147 @@ def test_slate_slope_needs_two_slates_with_a_swing_for_an_interval() -> None:
         None,
     )
     assert form._slate_slope(frame, swing=pl.lit(0.0), **args) == (None, None, None)
+    assert form._slate_slope(frame.clear(), swing=pl.col("swing"), **args) == (
+        None,
+        None,
+        None,
+    )
+
+
+def test_slate_slope_point_estimate_invariant_and_widens_for_autocorrelation() -> None:
+    # Build 32 slates with positive lag 1-3 autocorrelation (8-slate regimes of
+    # +0.8 and -0.2 give lag 1-3 correlations 0.75, 0.50, 0.25, mean +0.3).
+    changes = ([0.8] * 8 + [-0.2] * 8) * 2
+    frame = pl.DataFrame(
+        {
+            "as_of_gw": list(range(1, len(changes) + 1)),
+            "swing": [1.0] * len(changes),
+            "change": changes,
+            "weight": [1.0] * len(changes),
+        }
+    )
+    args = {
+        "change": pl.col("change"),
+        "swing": pl.col("swing"),
+        "weight": pl.col("weight"),
+    }
+
+    results = {
+        block_size: form._slate_slope(frame, block_size=block_size, **args)
+        for block_size in (1, 2, 4, 6)
+    }
+    for slope, low, high in results.values():
+        assert slope is not None and low is not None and high is not None
+        assert slope == pytest.approx(0.3)
+        assert low < slope < high
+
+    # Moving-block resampling preserves 4-GW regime runs, widening the CI vs i.i.d.
+    _, low_iid, high_iid = results[1]
+    _, low_mbb, high_mbb = results[4]
+    assert low_iid is not None and high_iid is not None
+    assert low_mbb is not None and high_mbb is not None
+    assert (high_mbb - low_mbb) > (high_iid - low_iid) * 1.4
+
+    # Row order must not matter because slates are sorted by as_of_gw.
+    assert form._slate_slope(frame.reverse(), block_size=4, **args) == results[4]
+
+
+@pytest.mark.parametrize(
+    ("as_of_gws", "block_size"),
+    [
+        ([1, 2], 4),
+        ([1, 2, 3], 4),
+        ([1, 2, 3, 4], 4),
+        ([1, 2, 3], 10),
+        ([1, 2, 5, 6, 10, 11, 15, 16], 4),
+    ],
+)
+def test_slate_slope_handles_short_series_and_gameweek_gaps(
+    as_of_gws: list[int], block_size: int
+) -> None:
+    changes = [0.1 * (index + 1) for index in range(len(as_of_gws))]
+    frame = pl.DataFrame(
+        {
+            "as_of_gw": as_of_gws,
+            "swing": [1.0] * len(as_of_gws),
+            "change": changes,
+            "weight": [1.0] * len(as_of_gws),
+        }
+    )
+    args = {
+        "change": pl.col("change"),
+        "swing": pl.col("swing"),
+        "weight": pl.col("weight"),
+    }
+
+    first = form._slate_slope(frame, block_size=block_size, **args)
+    second = form._slate_slope(frame, block_size=block_size, **args)
+
+    assert first == second
+    slope, low, high = first
+    assert slope is not None and low is not None and high is not None
+    assert slope == pytest.approx(sum(changes) / len(changes))
+    assert low < high
+    assert low <= slope <= high
+
+
+@pytest.mark.parametrize("block_size", [0, -1, -5])
+def test_slate_slope_and_summary_reject_non_positive_block_size(
+    block_size: int,
+) -> None:
+    frame = pl.DataFrame(
+        {"as_of_gw": [1, 2], "swing": [1.0, 1.0], "change": [0.2, 0.4]}
+    )
+    with pytest.raises(ValueError, match="block_size"):
+        form._slate_slope(
+            frame,
+            change=pl.col("change"),
+            swing=pl.col("swing"),
+            weight=pl.lit(1.0),
+            block_size=block_size,
+        )
+    with pytest.raises(ValueError, match="block_size"):
+        form._slate_slope(
+            frame.clear(),
+            change=pl.col("change"),
+            swing=pl.col("swing"),
+            weight=pl.lit(1.0),
+            block_size=block_size,
+        )
+    with pytest.raises(ValueError, match="block_size"):
+        form.summarise_form_validation(pl.DataFrame(), block_size=block_size)
+
+
+def test_summarise_form_validation_forwards_block_size() -> None:
+    changes = ([0.8] * 8 + [-0.2] * 8) * 2
+    scored = pl.DataFrame(
+        [
+            {
+                "as_of_gw": gw,
+                "element": 1,
+                **{name: 0.5 for name in form.VALIDATION_SIGNALS},
+                "season_xgi90": 0.5,
+                "delta_xgi90": 1.0,
+                "window_minutes": 450,
+                "window_mpg": 90.0,
+                "season_mpg": 60.0,
+                "future_xgi": (0.5 + change) * 4.0,
+                "future_xgi_minutes": 360.0,
+                "future_mpg": 75.0,
+                "future_points": 20,
+            }
+            for gw, change in enumerate(changes, start=6)
+        ]
+    )
+
+    iid = form.summarise_form_validation(scored, top_k=1, block_size=1)
+    mbb = form.summarise_form_validation(scored, top_k=1, block_size=4)
+
+    assert iid["swing_persistence"] == pytest.approx(mbb["swing_persistence"])
+    assert iid["minutes_persistence"] == pytest.approx(mbb["minutes_persistence"])
+    assert (mbb["swing_persistence_high"] - mbb["swing_persistence_low"]) > (
+        iid["swing_persistence_high"] - iid["swing_persistence_low"]
+    ) * 1.4
 
 
 def test_summarise_form_validation_handles_no_predictions() -> None:

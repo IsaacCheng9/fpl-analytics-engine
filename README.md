@@ -194,14 +194,16 @@ the next four gameweeks, and top-20 points are the mean per pick. Persistence is
 the share of a recent swing above or below the season rate that carried into
 those gameweeks: 100% means it fully persisted, 0% means players reverted. The
 xGI swing counts only players with 270+ window minutes and 180+ later minutes,
-so both sides are real rates. The Research view shows 2025-26 onward, while the
+so both sides are real rates. The 95% interval uses a moving-block bootstrap
+over contiguous gameweek blocks matching the four-gameweek horizon to account
+for overlapping outcomes. The Research view shows 2025-26 onward, while the
 endpoint also accepts 2023-24 and 2024-25.
 
 | Season | xGI90 Swing Persists (95% Interval) | Minutes Swing Persists | Rank Correlation – Projected / Season / Delta | Top 20 Next-4 Points – Projected / Season / Delta |
 | --- | --- | --- | --- | --- |
-| 2023-24 | 0.0% (-6.2% to +5.1%) | 46.2% | 0.565 / 0.505 / 0.026 | 16.8 / 15.2 / 9.8 |
-| 2024-25 | -1.1% (-7.9% to +5.4%) | 49.1% | 0.619 / 0.556 / 0.030 | 17.3 / 15.5 / 11.5 |
-| 2025-26 | +2.8% (-3.0% to +8.7%) | 40.5% | 0.565 / 0.489 / 0.032 | 14.8 / 13.0 / 10.6 |
+| 2023-24 | 0.0% (-7.5% to +5.6%) | 46.2% | 0.565 / 0.505 / 0.026 | 16.8 / 15.2 / 9.8 |
+| 2024-25 | -1.1% (-9.3% to +8.9%) | 49.1% | 0.619 / 0.556 / 0.030 | 17.3 / 15.5 / 11.5 |
+| 2025-26 | +2.8% (-5.1% to +9.5%) | 40.5% | 0.565 / 0.489 / 0.032 | 14.8 / 13.0 / 10.6 |
 
 Recent xGI per 90 swings do not persist, while roughly half of a recent minutes
 change does, so the window earns its place through playing time rather than
