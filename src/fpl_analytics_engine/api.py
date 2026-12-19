@@ -1645,6 +1645,16 @@ def clubs_form_validation(
     )
 
 
+@dataclass(frozen=True)
+class _PlayerMetadata:
+    """Resolved player identity and club metadata for PlayerDetail."""
+
+    web_name: str
+    position: str | None
+    team_id: int | None
+    team_name: str | None
+
+
 def _resolve_team_id(latest: dict, teams: pl.DataFrame) -> int | None:
     """Resolve a player's club id from their latest row or team metadata."""
     team_id = latest.get("team")
@@ -1660,6 +1670,70 @@ def _resolve_team_id(latest: dict, teams: pl.DataFrame) -> int | None:
     if matched.is_empty():
         return None
     return cast(int, matched["id"][0])
+
+
+def _snapshot_player_metadata(
+    snapshot_row: pl.DataFrame,
+    teams: pl.DataFrame,
+    fallback_rows: pl.DataFrame,
+) -> _PlayerMetadata | None:
+    """Resolve current-season metadata when a player has no rows by cutoff.
+
+    Prefer the live players snapshot (mapping ``team`` through ``teams``),
+    falling back to the player's earliest current-season history row for any
+    missing fields. Return ``None`` when no non-empty ``web_name`` can be
+    resolved from current-season sources.
+    """
+    web_name: str | None = None
+    position: str | None = None
+    team_id: int | None = None
+    team_name: str | None = None
+
+    if not snapshot_row.is_empty():
+        row = snapshot_row.row(0, named=True)
+        raw_name = row.get("web_name")
+        if isinstance(raw_name, str) and raw_name.strip():
+            web_name = raw_name.strip()
+        raw_type = row.get("element_type")
+        if isinstance(raw_type, int) and not isinstance(raw_type, bool):
+            position = ELEMENT_TYPE_TO_POSITION.get(raw_type)
+        raw_team = row.get("team")
+        if isinstance(raw_team, int) and not isinstance(raw_team, bool):
+            team_id = raw_team
+            labels = fixtures.team_labels(teams)
+            if not labels.is_empty():
+                matched = labels.filter(pl.col("id") == team_id)
+                if not matched.is_empty():
+                    team_name = cast(str, matched["name"][0])
+
+    if not fallback_rows.is_empty():
+        sort_cols = ["round"]
+        if "kickoff_time" in fallback_rows.columns:
+            sort_cols.append("kickoff_time")
+        earliest = fallback_rows.sort(sort_cols).row(0, named=True)
+        if web_name is None:
+            raw_name = earliest.get("web_name")
+            if isinstance(raw_name, str) and raw_name.strip():
+                web_name = raw_name.strip()
+        if position is None:
+            raw_pos = earliest.get("position")
+            if isinstance(raw_pos, str) and raw_pos:
+                position = raw_pos
+        if team_id is None:
+            team_id = _resolve_team_id(earliest, teams)
+        if team_name is None:
+            raw_team_name = earliest.get("team_name")
+            if isinstance(raw_team_name, str) and raw_team_name:
+                team_name = raw_team_name
+
+    if web_name is None:
+        return None
+    return _PlayerMetadata(
+        web_name=web_name,
+        position=position,
+        team_id=team_id,
+        team_name=team_name,
+    )
 
 
 @app.get("/players/{element}")
@@ -1682,108 +1756,165 @@ def player_detail(
     ``element`` is the current-season FPL id; the player is tracked across
     seasons by their stable ``code``. Rolling figures use a trailing ``window``.
     Resolve the cutoff within the selected season, keeping the live-history
-    limit for current-season requests.
+    limit for current-season requests. Known current-season players without
+    gameweek rows by the cutoff return metadata-only detail with empty
+    ``gameweeks``.
     """
     selected_season = season or current_season
-    if selected_season == current_season:
+    is_current_season = selected_season == current_season
+    if is_current_season:
         _require_current_history(history)
-    if all_seasons.is_empty():
+    if all_seasons.is_empty() and not is_current_season:
         raise HTTPException(status_code=404, detail="Season not found for player")
 
     current_identity = (pl.col("season") == current_season) & (
         pl.col("element") == element
     )
-    current = all_seasons.filter(current_identity)
-    code = current.sort("round")["code"][-1] if not current.is_empty() else None
-    if code is None:
-        # Recover missing history identity from the live player snapshot.
-        identity = (
-            players.filter(pl.col("id") == element)
-            if {"id", "code"}.issubset(players.columns)
-            else pl.DataFrame()
-        )
-        if current.is_empty() and identity.is_empty():
-            raise HTTPException(status_code=404, detail="Player not found")
-        if not identity.is_empty():
-            code = identity["code"][0]
+    current = (
+        all_seasons.filter(current_identity)
+        if not all_seasons.is_empty()
+        else pl.DataFrame()
+    )
+    snapshot_row = (
+        players.filter(pl.col("id").cast(pl.Int64) == element).head(1)
+        if not players.is_empty() and "id" in players.columns
+        else pl.DataFrame()
+    )
+    if current.is_empty() and snapshot_row.is_empty():
+        raise HTTPException(status_code=404, detail="Player not found")
+
+    code = (
+        current.sort("round")["code"][-1]
+        if not current.is_empty() and "code" in current.columns
+        else None
+    )
+    if code is None and not snapshot_row.is_empty() and "code" in snapshot_row.columns:
+        code = snapshot_row["code"][0]
 
     # Keep current rows by element even when their stable code is missing.
-    player_history = (
-        all_seasons.filter(
+    if all_seasons.is_empty():
+        player_history = pl.DataFrame()
+    elif code is not None:
+        player_history = all_seasons.filter(
             ((pl.col("season") != current_season) & (pl.col("code") == code))
             | current_identity
         )
-        if code is not None
-        else current
+    else:
+        player_history = current
+
+    available_seasons = (
+        sorted(
+            (str(value) for value in player_history["season"].drop_nulls().unique()),
+            key=data.season_sort_key,
+        )
+        if not player_history.is_empty() and "season" in player_history.columns
+        else []
     )
-    available_seasons = sorted(
-        (str(value) for value in player_history["season"].drop_nulls().unique()),
-        key=data.season_sort_key,
+    selected_history = (
+        player_history.filter(pl.col("season") == selected_season)
+        if not player_history.is_empty() and "season" in player_history.columns
+        else pl.DataFrame()
     )
-    selected_history = player_history.filter(pl.col("season") == selected_season)
-    if selected_history.is_empty():
+    if selected_history.is_empty() and not is_current_season:
         raise HTTPException(status_code=404, detail="Season not found for player")
+
     cutoff_history = (
         history
-        if selected_season == current_season
+        if is_current_season
         else all_seasons.filter(pl.col("season") == selected_season)
     )
     gw = _resolve_as_of_gw(cutoff_history, as_of_gw)
-    season_history = selected_history.filter(pl.col("round") <= gw)
-    if season_history.is_empty():
-        raise HTTPException(status_code=404, detail="Season not found for player")
+    season_history = (
+        selected_history.filter(pl.col("round") <= gw)
+        if not selected_history.is_empty()
+        else pl.DataFrame()
+    )
 
-    summary_history = player_history.filter(
-        (pl.col("season") < selected_season)
-        | ((pl.col("season") == selected_season) & (pl.col("round") <= gw))
-    )
-    seasons = player.season_summaries(summary_history)
-    latest = season_history.sort("round", "kickoff_time").row(-1, named=True)
-    # Resolve opponent ids against the selected season's own teams snapshot so
-    # promoted/relegated ids never mismatch live team metadata.
-    season_teams = (
-        teams
-        if selected_season == current_season
-        else load_season_teams(selected_season)
-    )
-    gameweeks = player.player_gameweeks(season_history, window, teams=season_teams)
-    next_fixtures: list[UpcomingFixture] = []
-    if selected_season == current_season:
-        team_id = _resolve_team_id(latest, teams)
-        if team_id is not None:
-            point_in_time_fixtures = _resolve_fixtures_as_of(
-                fixtures_data, fixture_snapshots, gw
+    if season_history.is_empty():
+        if not is_current_season:
+            raise HTTPException(status_code=404, detail="Season not found for player")
+        metadata = _snapshot_player_metadata(snapshot_row, teams, current)
+        if metadata is None:
+            raise HTTPException(status_code=404, detail="Season not found for player")
+        if selected_season not in available_seasons:
+            available_seasons = sorted(
+                [*available_seasons, selected_season],
+                key=data.season_sort_key,
             )
-            upcoming_by_team = fixtures.team_upcoming_fixtures(
-                point_in_time_fixtures, teams, gw, DEFAULT_FDR_HORIZON
-            )
-            next_fixtures = [
-                UpcomingFixture(**item) for item in upcoming_by_team.get(team_id, [])
-            ]
-    gw_cols = list(PlayerGameweek.model_fields)
+    else:
+        latest = season_history.sort("round", "kickoff_time").row(-1, named=True)
+        metadata = _PlayerMetadata(
+            web_name=cast(str, latest["web_name"]),
+            position=cast(str | None, latest.get("position")),
+            team_id=_resolve_team_id(latest, teams),
+            team_name=cast(str | None, latest.get("team_name")),
+        )
+
+    summary_history = (
+        player_history.filter(
+            (pl.col("season") < selected_season)
+            | ((pl.col("season") == selected_season) & (pl.col("round") <= gw))
+        )
+        if not player_history.is_empty()
+        else pl.DataFrame()
+    )
     season_cols = list(PlayerSeasonSummary.model_fields)
+    seasons_list = (
+        [
+            PlayerSeasonSummary(**row)
+            for row in player.season_summaries(summary_history)
+            .select(season_cols)
+            .to_dicts()
+        ]
+        if not summary_history.is_empty()
+        else []
+    )
+
+    gw_cols = list(PlayerGameweek.model_fields)
+    if season_history.is_empty():
+        gameweeks_list: list[PlayerGameweek] = []
+    else:
+        # Resolve opponent ids against the selected season's own teams snapshot
+        # so promoted/relegated ids never mismatch live team metadata.
+        season_teams = (
+            teams if is_current_season else load_season_teams(selected_season)
+        )
+        gameweeks = player.player_gameweeks(season_history, window, teams=season_teams)
+        gameweeks_list = [
+            PlayerGameweek(**row) for row in gameweeks.select(gw_cols).to_dicts()
+        ]
+
+    next_fixtures: list[UpcomingFixture] = []
+    if is_current_season and metadata.team_id is not None:
+        point_in_time_fixtures = _resolve_fixtures_as_of(
+            fixtures_data, fixture_snapshots, gw
+        )
+        upcoming_by_team = fixtures.team_upcoming_fixtures(
+            point_in_time_fixtures, teams, gw, DEFAULT_FDR_HORIZON
+        )
+        next_fixtures = [
+            UpcomingFixture(**item)
+            for item in upcoming_by_team.get(metadata.team_id, [])
+        ]
+
     live_status = (
         _live_player_status(players, element)
-        if selected_season == current_season
+        if is_current_season
         else _empty_live_status()
     )
     return PlayerDetail(
         element=element,
         code=code,
         as_of_gw=gw,
-        web_name=latest["web_name"],
-        position=latest["position"],
-        team_name=latest["team_name"],
+        web_name=metadata.web_name,
+        position=metadata.position,
+        team_name=metadata.team_name,
         rolling_window=window,
         selected_season=selected_season,
         available_seasons=available_seasons,
         next_fixtures=next_fixtures,
-        gameweeks=[
-            PlayerGameweek(**row) for row in gameweeks.select(gw_cols).to_dicts()
-        ],
-        seasons=[
-            PlayerSeasonSummary(**row) for row in seasons.select(season_cols).to_dicts()
-        ],
+        gameweeks=gameweeks_list,
+        seasons=seasons_list,
         status=cast(str | None, live_status["status"]),
         chance_of_playing_next_round=cast(
             int | None, live_status["chance_of_playing_next_round"]
