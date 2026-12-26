@@ -17,10 +17,11 @@ import {
 import {
 	type CaptainCandidate,
 	effectiveProjectedXgi,
-	findNextGwFromContexts,
 	findStartSitCues,
 	hasBlankNextGw,
+	isSeasonOver,
 	rankCaptainCandidates,
+	resolvePlanningGw,
 	type StartSitCue,
 } from "../lib/squadInsights";
 import {
@@ -254,8 +255,15 @@ function currentWindowEndGw(
 	if (startGw === null) {
 		return undefined;
 	}
+	// Fixtures cached from before startGw do not reach the end of its window, so
+	// stop at the last one they cover instead of showing false blanks.
+	const isBehind = earliest !== null && earliest < startGw;
 	const upperBound =
-		latest !== null ? Math.max(MAX_GAMEWEEK, latest) : MAX_GAMEWEEK;
+		latest === null
+			? MAX_GAMEWEEK
+			: isBehind
+				? latest
+				: Math.max(MAX_GAMEWEEK, latest);
 	return Math.min(startGw + DEFAULT_FIXTURE_HORIZON - 1, upperBound);
 }
 
@@ -285,7 +293,7 @@ function squadFlags(
 	// playing time is judged separately by the minutes flags.
 	const estXgi = form?.est_xgi90;
 	const nextFdr = actionableNextFdr(current, nextGw);
-	const avgFdr = current?.avg_fdr;
+	const avgFdr = isSeasonOver(nextGw) ? null : current?.avg_fdr;
 	const flags: SquadFlag[] = [];
 
 	if (live && isUnavailableStatus(live.status)) {
@@ -501,10 +509,12 @@ function formatFdrValue(fdr: number): string {
 function SquadInsightsPanel({
 	captainCandidates,
 	startSitCues,
+	seasonOver,
 	onPlayerClick,
 }: {
 	captainCandidates: CaptainCandidate[];
 	startSitCues: StartSitCue[];
+	seasonOver: boolean;
 	onPlayerClick: (element: number) => void;
 }) {
 	const captaincyHeadingId = useId();
@@ -529,7 +539,9 @@ function SquadInsightsPanel({
 				</div>
 				{captainCandidates.length === 0 ? (
 					<p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
-						No eligible Starting XI captaincy candidates with projected xGI.
+						{seasonOver
+							? "No gameweeks remain to pick a captain for this season."
+							: "No eligible Starting XI captaincy candidates with projected xGI."}
 					</p>
 				) : (
 					<ol className="mt-2 space-y-1.5 text-sm">
@@ -603,7 +615,9 @@ function SquadInsightsPanel({
 				</div>
 				{startSitCues.length === 0 ? (
 					<p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
-						Starting XI aligns with current projections and availability.
+						{seasonOver
+							? "No gameweeks remain to pick a team for this season."
+							: "Starting XI aligns with current projections and availability."}
 					</p>
 				) : (
 					<ul className="mt-2 space-y-1.5 text-xs text-zinc-700 dark:text-zinc-300">
@@ -986,7 +1000,7 @@ export function SquadInspection({
 	picksGw = null,
 	activeChip = null,
 	autosubsReverted = 0,
-	nextGw = null,
+	nextGw,
 	importedBank = null,
 	bankOverride = null,
 	onBankOverrideChange,
@@ -1060,16 +1074,12 @@ export function SquadInspection({
 	const formByElement = indexByElement(formPlayers);
 	const currentByElement = indexByElement(currentPlayers);
 	const defconByElement = indexByElement(defconPlayers);
-	const stripStartGw = nextGw ?? undefined;
-	const stripEndGw = currentWindowEndGw(currentPlayers, nextGw);
-	const squadCurrentContexts = picks.map((pick) =>
-		currentByElement.get(pick.element),
-	);
-	const inferredNextGw =
-		findNextGwFromContexts(currentPlayers) ??
-		findNextGwFromContexts(squadCurrentContexts);
-	const effectiveNextGw =
-		inferredNextGw !== null ? (nextGw ?? inferredNextGw) : null;
+	const planningGw = resolvePlanningGw(nextGw, currentPlayers);
+	// Without metadata, let each strip and FDR start from the player's own next
+	// fixture rather than the inferred gameweek.
+	const anchorGw = nextGw === undefined ? null : planningGw;
+	const stripStartGw = anchorGw ?? undefined;
+	const stripEndGw = currentWindowEndGw(currentPlayers, anchorGw);
 	const allRows: SquadInspectionRow[] = picks.map((pick) => {
 		const baseRow = {
 			pick,
@@ -1079,7 +1089,7 @@ export function SquadInspection({
 		};
 		return {
 			...baseRow,
-			flags: squadFlags(baseRow, effectiveNextGw),
+			flags: squadFlags(baseRow, planningGw),
 		};
 	});
 	const startingRows = allRows
@@ -1088,17 +1098,12 @@ export function SquadInspection({
 	const benchRows = allRows
 		.filter((row) => !row.pick.is_starting)
 		.sort(compareBenchRows);
-	const summary = summarizeSquad(
-		startingRows,
-		benchRows,
-		nextGw,
-		effectiveNextGw,
-	);
+	const summary = summarizeSquad(startingRows, benchRows, anchorGw, planningGw);
 	const captainCandidates = rankCaptainCandidates(startingRows, 3, {
-		nextGw: effectiveNextGw,
+		nextGw: planningGw,
 	});
 	const startSitCues = findStartSitCues(startingRows, benchRows, {
-		nextGw: effectiveNextGw,
+		nextGw: planningGw,
 	});
 
 	function handleBankInputChange(value: string) {
@@ -1309,13 +1314,14 @@ export function SquadInspection({
 					<SquadInsightsPanel
 						captainCandidates={captainCandidates}
 						startSitCues={startSitCues}
+						seasonOver={isSeasonOver(planningGw)}
 						onPlayerClick={onPlayerClick}
 					/>
 					<SquadTable
 						startingRows={startingRows}
 						benchRows={benchRows}
 						bank={bank}
-						nextGw={nextGw}
+						nextGw={anchorGw}
 						stripStartGw={stripStartGw}
 						stripEndGw={stripEndGw}
 						onPlayerClick={onPlayerClick}

@@ -194,9 +194,13 @@ export function useDashboardQueries(
 		enabled: analyticsReady && isSquadViewActive,
 		placeholderData: keepSameAsOfGwData(asOfGw),
 	});
+	// Key by the next gameweek so advancing metadata refetches fixtures cached
+	// before the deadline. Keep the previous rows on screen meanwhile, since
+	// SquadInspection reconciles their gameweeks with the metadata.
 	const squadCurrentContextQuery = useQuery({
-		queryKey: ["squadCurrentContext"],
+		queryKey: ["squadCurrentContext", meta.data?.next_gw],
 		queryFn: fetchCurrentPlayerContext,
+		placeholderData: keepPreviousData,
 		enabled:
 			analyticsReady && (isSquadViewActive || Boolean(options.isReplacing)),
 	});

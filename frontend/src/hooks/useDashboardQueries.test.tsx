@@ -261,6 +261,68 @@ describe("useDashboardQueries freshness", () => {
 		client.clear();
 	});
 
+	test("refetches fresh squad fixtures when meta advances next_gw", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		const start = new Date("2026-12-26T10:50:00Z");
+		vi.setSystemTime(start);
+
+		let nextGw = 17;
+		const fetchSpy = vi.fn((input: RequestInfo | URL) => {
+			const url = new URL(String(input), "http://test");
+			if (url.pathname === "/api/") {
+				return Promise.resolve(
+					jsonResponse({
+						name: "fpl-analytics-engine",
+						season: "2026-27",
+						latest_gw: 16,
+						data_status: "ready",
+						next_deadline: null,
+						next_gw: nextGw,
+					}),
+				);
+			}
+			return mockDashboardFetch(input);
+		});
+		vi.stubGlobal("fetch", fetchSpy);
+
+		const client = createQueryClient();
+		const baseState = readUrlState();
+		const renderHarness = (showSquadView: boolean) => (
+			<QueryClientProvider client={client}>
+				<DashboardHarness
+					urlState={{
+						...baseState,
+						tab: "form",
+						fplTeamId: 123,
+						showSquadView,
+					}}
+				/>
+			</QueryClientProvider>
+		);
+		const contextPath = "/api/players/current-context";
+		const view = render(renderHarness(false));
+		await waitFor(() => {
+			expect(countRequests(fetchSpy, "/api/players/form")).toBe(1);
+		});
+
+		// Open Squad View just before the deadline, then refocus once the older
+		// metadata is stale but the fixtures are still fresh.
+		vi.setSystemTime(new Date(start.getTime() + 9 * 60_000));
+		view.rerender(renderHarness(true));
+		await waitFor(() => {
+			expect(countRequests(fetchSpy, contextPath)).toBe(1);
+		});
+		nextGw = 18;
+		vi.setSystemTime(new Date(start.getTime() + LIVE_OVERLAY_STALE_TIME_MS));
+		focusManager.setFocused(false);
+		focusManager.setFocused(true);
+		await waitFor(() => {
+			expect(countRequests(fetchSpy, contextPath)).toBe(2);
+		});
+
+		client.clear();
+	});
+
 	test("refetches club form and live-season validation when meta advances latest_gw", async () => {
 		vi.useFakeTimers({ toFake: ["Date"] });
 		const start = new Date("2026-03-01T12:00:00Z");

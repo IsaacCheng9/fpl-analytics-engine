@@ -1328,7 +1328,7 @@ export default function App() {
 							picksGw={importedTeam?.as_of_gw ?? null}
 							activeChip={importedTeam?.active_chip ?? null}
 							autosubsReverted={importedTeam?.autosubs_reverted ?? 0}
-							nextGw={meta.data.next_gw ?? null}
+							nextGw={meta.data.next_gw}
 							importedBank={importedTeamBank}
 							bankOverride={squadBank}
 							onBankOverrideChange={setSquadBank}
