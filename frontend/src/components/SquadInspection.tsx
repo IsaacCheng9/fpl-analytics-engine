@@ -332,7 +332,12 @@ function squadFlags(
 		flags.push({ label: "Fixture Risk", tone: "watch" });
 	}
 
-	if (position !== "GK" && typeof estXgi === "number" && estXgi < 0.2) {
+	// Defenders rarely clear this threshold, so only judge attacking positions.
+	if (
+		(position === "MID" || position === "FWD") &&
+		typeof estXgi === "number" &&
+		estXgi < 0.2
+	) {
 		flags.push({ label: "Low Threat", tone: "watch" });
 	} else if (position !== "GK" && typeof estXgi !== "number") {
 		flags.push({ label: "No Form Data", tone: "neutral" });

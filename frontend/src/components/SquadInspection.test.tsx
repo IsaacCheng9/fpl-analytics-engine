@@ -577,6 +577,44 @@ describe("SquadInspection", () => {
 		expect(within(total).queryByText(/with data/)).not.toBeInTheDocument();
 	});
 
+	test("flags Low Threat only for midfielders and forwards", () => {
+		const squad = ["GK", "DEF", "MID", "FWD"].map((position, index) => ({
+			element: index + 1,
+			web_name: `Low${position}`,
+			position,
+		}));
+		render(
+			<SquadInspection
+				picks={[
+					...squad.map((player) => makePick({ ...player, is_starting: true })),
+					makePick({ element: 5, web_name: "NoForm", position: "DEF" }),
+				]}
+				formPlayers={squad.map((player) =>
+					makeForm({ ...player, est_xgi90: 0.05 }),
+				)}
+				currentPlayers={[]}
+				defconPlayers={[]}
+				window={5}
+				asOfGw={10}
+				latestGw={10}
+				loading={false}
+				error={false}
+				onPlayerClick={() => {}}
+				onFindReplacement={() => {}}
+			/>,
+		);
+
+		const rowFor = (name: string) =>
+			within(screen.getByRole("button", { name }).closest("tr") as HTMLElement);
+		for (const name of ["LowMID", "LowFWD"]) {
+			expect(rowFor(name).getByText("Low Threat")).toBeInTheDocument();
+		}
+		for (const name of ["LowGK", "LowDEF"]) {
+			expect(rowFor(name).queryByText("Low Threat")).not.toBeInTheDocument();
+		}
+		expect(rowFor("NoForm").getByText("No Form Data")).toBeInTheDocument();
+	});
+
 	test("handles all-null summary metrics cleanly without NaN", () => {
 		render(
 			<SquadInspection
