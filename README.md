@@ -8,7 +8,7 @@
 **Live dashboard:** [fpl-analytics-engine.vercel.app](https://fpl-analytics-engine.vercel.app)
 
 A Fantasy Premier League (FPL) analytics engine that ranks players by projected
-expected goal involvement (xGI) per gameweek, and estimates how likely each
+expected goal involvement (xGI) per match, and estimates how likely each
 player is to earn defensive contribution (DefCon) points.
 
 Every metric is point-in-time: as of any gameweek, it uses only results from
@@ -121,7 +121,7 @@ Data snapshots are committed, so the API and dashboard work after checkout.
 
 ### Player Form
 
-Players are ranked by `projected_xgi`, their expected xGI per gameweek:
+Players are ranked by `projected_xgi`, their expected xGI per match:
 
 ```text
 projected_xgi = est_xgi90 * projected_minutes / 90
@@ -131,7 +131,8 @@ projected_xgi = est_xgi90 * projected_minutes / 90
   counts as 900 extra minutes. Players with fewer than 900 expected-stat minutes
   last season keep their season-to-date rate.
 - `projected_minutes` – an even blend of recent and season-to-date minutes per
-  gameweek, counted from when the player joined the game
+  club match, counted from when the player joined the game, so doubles and blanks
+  do not distort it
 - `delta_xgi90` – the recent rate minus the season rate, shown only as context
 
 Windows count gameweeks, so a five-gameweek window at GW30 covers GW26–30.
@@ -151,13 +152,13 @@ blocks, because neighbouring outcomes overlap.
 
 | Season | xGI90 Swing Persists (95% Interval) | Minutes Swing Persists | Rank Correlation – Projected / Season / Delta | Top 20 Next-4 Points – Projected / Season / Delta |
 | --- | --- | --- | --- | --- |
-| 2023-24 | 0.0% (-7.5% to +5.6%) | 46.2% | 0.565 / 0.505 / 0.026 | 16.8 / 15.2 / 9.8 |
-| 2024-25 | -1.1% (-9.3% to +8.9%) | 49.1% | 0.619 / 0.556 / 0.030 | 17.3 / 15.5 / 11.5 |
-| 2025-26 | +2.8% (-5.1% to +9.5%) | 40.5% | 0.565 / 0.489 / 0.032 | 14.8 / 13.0 / 10.6 |
+| 2023-24 | 0.0% (-7.5% to +5.6%) | 50.1% | 0.568 / 0.505 / 0.026 | 17.2 / 15.2 / 9.8 |
+| 2024-25 | -1.1% (-9.3% to +8.9%) | 52.1% | 0.621 / 0.556 / 0.030 | 17.4 / 15.5 / 11.5 |
+| 2025-26 | +2.8% (-5.1% to +9.5%) | 42.0% | 0.567 / 0.489 / 0.032 | 14.8 / 13.0 / 10.6 |
 
 - **Recent xGI swings do not persist** – ranking by them picks players who score
   far fewer points than ranking by season rate
-- **Recent minutes changes partly persist** – 40–49% carries forward, so the
+- **Recent minutes changes partly persist** – 42–52% carries forward, so the
   window earns its place through playing time
 - **Minutes drive most of the gain** – using the season rate in place of the
   estimated rate lowers the projection's rank correlation by only 0.007–0.013,
@@ -165,17 +166,17 @@ blocks, because neighbouring outcomes overlap.
 - **The estimated rate improves overall ordering** – on its own, its top 20
   picks score slightly fewer points than the season rate's
 - **Recent minutes add a little more** – blending them in raises rank
-  correlation by 0.014–0.018 over season-average minutes, although the top 20
-  picks scored fewer points in 2023-24
+  correlation by 0.015–0.020 over season-average minutes, and the top 20 picks
+  score slightly more points
 
 The even blend is also the most accurate minutes forecast, measured by mean
-absolute error (MAE) in minutes per gameweek over the next four gameweeks:
+absolute error (MAE) in minutes per club match over the next four gameweeks:
 
 | Season | Season Average Only | Even Blend (Projected Mins) | Recent Window Only |
 | --- | ---: | ---: | ---: |
-| 2023-24 | 25.0 | 23.1 | 23.8 |
-| 2024-25 | 22.2 | 20.5 | 21.0 |
-| 2025-26 | 22.8 | 21.5 | 22.4 |
+| 2023-24 | 24.0 | 21.7 | 21.9 |
+| 2024-25 | 21.6 | 19.7 | 20.0 |
+| 2025-26 | 22.5 | 21.1 | 21.9 |
 
 ### Defensive Contribution (DefCon)
 
@@ -364,7 +365,7 @@ Vercel mounts these routes under `/api`, such as `/api/players/form`.
 | `GET /` | Live season, data status, next deadline, and latest completed gameweek | – |
 | `GET /fpl-team/{entry_id}` | Deadline-snapshot squad picks, bank balance, and `active_chip` for a public FPL entry | Path: `entry_id`; query: `event` |
 | `GET /players/current-context` | Present-day player metadata, price, availability, set-piece duties, and upcoming fixtures | – |
-| `GET /players/form` | Players ranked by projected xGI per gameweek, with recent-versus-season form | `window`, `position`, `min_minutes`, `min_delta`, `top_k`, `as_of_gw`, `fdr_horizon` |
+| `GET /players/form` | Players ranked by projected xGI per match, with recent-versus-season form | `window`, `position`, `min_minutes`, `min_delta`, `top_k`, `as_of_gw`, `fdr_horizon` |
 | `GET /players/form-validation` | Backtest of the form ranking signals (2023-24 onward) | `window`, `horizon`, `season` |
 | `GET /players/defcon` | Players ranked by recent DefCon hit rate | `window`, `position`, `min_minutes`, `min_hit_rate`, `top_k`, `as_of_gw`, `fdr_horizon` |
 | `GET /players/defcon-probability` | Players ranked by calibrated `P(Hit \| 60+ Mins)` | `position`, `min_games`, `min_minutes`, `top_k`, `as_of_gw`, `fdr_horizon` |

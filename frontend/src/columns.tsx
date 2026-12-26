@@ -371,7 +371,7 @@ export function buildFormColumns(
 			meta: heatMeta<FormPlayer>(
 				{
 					tooltip:
-						"Expected xGI per gameweek: estimated xGI per 90 times projected minutes. The default ranking, because it ranked future xGI best in backtests (see Research)",
+						"Expected xGI per match: estimated xGI per 90 times projected minutes. The default ranking, because it ranked future xGI best in backtests (see Research)",
 				},
 				ranges.projected_xgi,
 			),
@@ -384,7 +384,7 @@ export function buildFormColumns(
 			cell: heatCell<FormPlayer>({ format: (v) => fmtNum(v, 0) }),
 			meta: {
 				tooltip:
-					"Expected minutes per gameweek: an even blend of recent-window and season-to-date minutes per gameweek, because recent playing-time changes partly persist",
+					"Expected minutes per match: an even blend of recent-window and season-to-date minutes per club match, because recent playing-time changes partly persist",
 				numeric: true,
 			},
 		},

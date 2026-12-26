@@ -6,6 +6,7 @@ import type {
 	FormPlayer,
 	FplTeamPick,
 } from "../api";
+import dgwNullFdrContext from "../test/dgwNullFdrContext.json";
 import { SquadInspection } from "./SquadInspection";
 
 const picks: FplTeamPick[] = [
@@ -524,6 +525,151 @@ describe("SquadInspection", () => {
 		// Avg Next FDR (XI) = (4 + 4) / 2 = 4.0 (ignores null Raya and bench FDR 5).
 		expect(screen.getByText("Avg Next FDR (XI)")).toBeInTheDocument();
 		expect(screen.getByText("4.0")).toBeInTheDocument();
+	});
+
+	test("scales Starting XI projected xGI for doubles, blanks, and absences", () => {
+		const fixture = (gw: number) => ({
+			gw,
+			opponent_name: "Everton",
+			opponent_short_name: "EVE",
+			was_home: true,
+			fdr: 2,
+		});
+		const squad = [
+			{ web_name: "Double", fixtures: [fixture(11), fixture(11)], status: "a" },
+			{ web_name: "Single", fixtures: [fixture(11)], status: "a" },
+			{ web_name: "Blank", fixtures: [fixture(12)], status: "a" },
+			{ web_name: "Injured", fixtures: [fixture(11)], status: "i" },
+		].map((player, index) => ({ ...player, element: index + 1 }));
+
+		render(
+			<SquadInspection
+				picks={squad.map(({ element, web_name }) =>
+					makePick({ element, web_name, is_starting: true }),
+				)}
+				formPlayers={squad.map(({ element, web_name }) =>
+					makeForm({ element, web_name, projected_xgi: 0.4 }),
+				)}
+				currentPlayers={squad.map(({ element, web_name, fixtures, status }) =>
+					makeCurrent({
+						element,
+						web_name,
+						status,
+						next_fixtures: fixtures,
+						next_fixture_gw: fixtures[0].gw,
+					}),
+				)}
+				defconPlayers={[]}
+				window={5}
+				asOfGw={10}
+				latestGw={10}
+				nextGw={11}
+				loading={false}
+				error={false}
+				onPlayerClick={() => {}}
+				onFindReplacement={() => {}}
+			/>,
+		);
+
+		// 2 * 0.4 for the double, 0.4 for the single, and nothing else.
+		const total = screen.getByText("Starting XI Projected xGI")
+			.parentElement as HTMLElement;
+		expect(within(total).getByText("1.20")).toBeInTheDocument();
+		expect(within(total).queryByText(/with data/)).not.toBeInTheDocument();
+	});
+
+	test("counts a double gameweek match that has no FDR yet", () => {
+		// test_api.py checks that /players/current-context returns this payload.
+		// Man City double, but next_fixtures lists only the match with an FDR.
+		const projections = [
+			{ element: 1, web_name: "Haaland", projected_xgi: 0.5 },
+			{ element: 2, web_name: "Palmer", projected_xgi: 0.7 },
+			{ element: 3, web_name: "Saka", projected_xgi: 0.6 },
+			{ element: 4, web_name: "Foden", projected_xgi: 0.4 },
+		];
+		render(
+			<SquadInspection
+				picks={projections.map(({ element, web_name }) =>
+					makePick({
+						element,
+						web_name,
+						position: element === 1 ? "FWD" : "MID",
+						is_starting: element !== 4,
+					}),
+				)}
+				formPlayers={projections.map((player) => makeForm(player))}
+				currentPlayers={dgwNullFdrContext}
+				defconPlayers={[]}
+				window={5}
+				asOfGw={5}
+				latestGw={5}
+				nextGw={6}
+				loading={false}
+				error={false}
+				onPlayerClick={() => {}}
+				onFindReplacement={() => {}}
+			/>,
+		);
+
+		// Haaland doubles to 1.00, while Palmer and Saka play once.
+		const total = screen.getByText("Starting XI Projected xGI")
+			.parentElement as HTMLElement;
+		expect(within(total).getByText("2.30")).toBeInTheDocument();
+
+		const captains = within(
+			screen.getByRole("region", { name: "Captaincy Shortlist" }),
+		).getAllByRole("listitem");
+		expect(captains[0]).toHaveTextContent("1. Haaland");
+		expect(captains[0]).toHaveTextContent("1.00 xGI");
+		expect(captains[1]).toHaveTextContent("2. Palmer");
+		expect(captains[1]).toHaveTextContent("0.70 xGI");
+
+		// Foden doubles to 0.80, which beats Saka's single 0.60.
+		const startSit = screen.getByRole("region", { name: "Start / Sit Watch" });
+		expect(
+			within(startSit).getByRole("button", { name: "Inspect Foden" }),
+		).toBeInTheDocument();
+		expect(
+			within(startSit).getByRole("button", { name: "Inspect Saka" }),
+		).toBeInTheDocument();
+	});
+
+	test("flags Low Threat only for midfielders and forwards", () => {
+		const squad = ["GK", "DEF", "MID", "FWD"].map((position, index) => ({
+			element: index + 1,
+			web_name: `Low${position}`,
+			position,
+		}));
+		render(
+			<SquadInspection
+				picks={[
+					...squad.map((player) => makePick({ ...player, is_starting: true })),
+					makePick({ element: 5, web_name: "NoForm", position: "DEF" }),
+				]}
+				formPlayers={squad.map((player) =>
+					makeForm({ ...player, est_xgi90: 0.05 }),
+				)}
+				currentPlayers={[]}
+				defconPlayers={[]}
+				window={5}
+				asOfGw={10}
+				latestGw={10}
+				loading={false}
+				error={false}
+				onPlayerClick={() => {}}
+				onFindReplacement={() => {}}
+			/>,
+		);
+
+		const rowFor = (name: string) =>
+			within(screen.getByRole("button", { name }).closest("tr") as HTMLElement);
+		for (const name of ["LowMID", "LowFWD"]) {
+			expect(rowFor(name).getByText("Low Threat")).toBeInTheDocument();
+		}
+		for (const name of ["LowGK", "LowDEF"]) {
+			expect(rowFor(name).queryByText("Low Threat")).not.toBeInTheDocument();
+		}
+		expect(rowFor("NoForm").getByText("No Form Data")).toBeInTheDocument();
 	});
 
 	test("handles all-null summary metrics cleanly without NaN", () => {
@@ -1458,19 +1604,21 @@ describe("SquadInspection", () => {
 		});
 		const captainItems = within(captaincyPanel).getAllByRole("listitem");
 		expect(captainItems).toHaveLength(3);
-		expect(captainItems[0]).toHaveTextContent("1. Haaland");
-		expect(captainItems[0]).toHaveTextContent("SOU (H) (FDR 2)");
-		expect(captainItems[0]).toHaveTextContent("0.91 xGI");
-		expect(captainItems[1]).toHaveTextContent("2. Salah");
-		expect(captainItems[1]).toHaveTextContent("Doubtful");
-		expect(captainItems[1]).toHaveTextContent("ARS (A) / WOL (H) (FDR 3)");
+		// Salah's double turns 0.85 xGI per match into 1.70 for the gameweek.
+		expect(captainItems[0]).toHaveTextContent("1. Salah");
+		expect(captainItems[0]).toHaveTextContent("Doubtful");
+		expect(captainItems[0]).toHaveTextContent("ARS (A) / WOL (H) (FDR 3)");
+		expect(captainItems[0]).toHaveTextContent("1.70 xGI");
+		expect(captainItems[1]).toHaveTextContent("2. Haaland");
+		expect(captainItems[1]).toHaveTextContent("SOU (H) (FDR 2)");
+		expect(captainItems[1]).toHaveTextContent("0.91 xGI");
 		expect(captainItems[2]).toHaveTextContent("3. Saka");
 		expect(
 			within(captainItems[2]).getByText("Current captain"),
 		).toBeInTheDocument();
 
 		fireEvent.click(
-			within(captaincyPanel).getByRole("button", { name: "1. Haaland" }),
+			within(captaincyPanel).getByRole("button", { name: "2. Haaland" }),
 		);
 		expect(onPlayerClick).toHaveBeenCalledWith(8);
 

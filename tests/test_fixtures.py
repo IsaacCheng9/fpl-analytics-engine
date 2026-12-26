@@ -234,6 +234,27 @@ def test_current_fixtures_select_second_match_in_live_double_gameweek() -> None:
     assert team["n_fixtures"] == 1
 
 
+def test_current_fixtures_list_each_double_gameweek_match_without_metadata() -> None:
+    feed = pl.DataFrame(
+        [
+            _scheduled_fixture(3),
+            _scheduled_fixture(
+                3,
+                id=2,
+                team_a=30,
+                team_h_difficulty=None,
+                kickoff_time="2026-09-15T19:00:00Z",
+            ),
+            _scheduled_fixture(4, id=3, kickoff_time="2026-09-19T14:00:00Z"),
+        ]
+    )
+
+    table = fixtures.current_team_fixture_difficulty(feed)
+    scheduled = dict(table.select("team", "scheduled_fixture_gws").iter_rows())
+
+    assert scheduled == {10: [3, 3, 4], 20: [3, 4], 30: [3]}
+
+
 def test_current_next_fixture_is_not_limited_by_aggregate_horizon() -> None:
     feed = pl.DataFrame(
         [

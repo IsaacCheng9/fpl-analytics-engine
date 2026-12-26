@@ -1347,7 +1347,7 @@ def players_form(
     as_of_gw: int | None = Query(None, ge=1, description=AS_OF_GW_DESCRIPTION),
     fdr_horizon: int = Query(DEFAULT_FDR_HORIZON, ge=1, le=10),
 ) -> list[FormPlayer]:
-    """Rank players by projected xGI per gameweek, with recent-form context.
+    """Rank players by projected xGI per match, with recent-form context.
 
     The projection is the estimated underlying xGI90 (season to date, shrunk
     towards last season) times projected minutes. The recent-versus-season

@@ -354,18 +354,18 @@ def test_projection_blends_window_and_season_minutes() -> None:
     table = form.compute_form_table(_frame(rows), as_of_gw=4, window=2)
     row = table.to_dicts()[0]
 
-    # Window 180 / 2 GWs and season 180 / 4 GWs, blended evenly.
+    # Window 180 / 2 matches and season 180 / 4 matches, blended evenly.
     assert row["projected_minutes"] == pytest.approx(0.5 * 90 + 0.5 * 45)
     assert row["projected_xgi"] == pytest.approx(0.6 * 67.5 / 90)
 
 
-def test_projection_window_never_exceeds_gameweeks_played() -> None:
+def test_projection_window_never_exceeds_matches_played() -> None:
     table = form.compute_form_table(_frame([_game(1, 1, minutes=60)]), 1, 5)
 
     assert table["projected_minutes"].to_list() == [pytest.approx(60.0)]
 
 
-def test_projection_averages_a_mid_season_signing_over_their_own_gameweeks() -> None:
+def test_projection_averages_a_mid_season_signing_over_their_own_matches() -> None:
     # P1 joins in GW3 and starts both games; P2 was benched in GW1-2.
     rows = [_game(1, r) for r in (3, 4)]
     rows += [_game(2, r, minutes=0) for r in (1, 2)] + [_game(2, r) for r in (3, 4)]
@@ -373,8 +373,37 @@ def test_projection_averages_a_mid_season_signing_over_their_own_gameweeks() -> 
     rows_by_element = {row["element"]: row for row in table.to_dicts()}
 
     assert rows_by_element[1]["projected_minutes"] == pytest.approx(90.0)
-    # Window 180 / 3 GWs and season 180 / 4 GWs.
+    # Window 180 / 3 matches and season 180 / 4 matches.
     assert rows_by_element[2]["projected_minutes"] == pytest.approx(0.5 * 60 + 0.5 * 45)
+
+
+def test_projection_averages_double_gameweek_minutes_per_match() -> None:
+    # P1 starts every match; P2 is unused in the second GW3 fixture.
+    second_leg = {"kickoff_time": "2025-08-04T15:00:00Z"}
+    rows = [_game(element, r, xgi=0.6) for element in (1, 2) for r in (1, 2, 3)]
+    rows += [
+        {**_game(1, 3, xgi=0.6), **second_leg},
+        {**_game(2, 3, minutes=0), **second_leg},
+    ]
+    table = form.compute_form_table(_frame(rows), as_of_gw=3, window=2)
+    rows_by_element = {row["element"]: row for row in table.to_dicts()}
+
+    assert rows_by_element[1]["projected_minutes"] == pytest.approx(90.0)
+    assert rows_by_element[1]["projected_xgi"] == pytest.approx(0.6)
+    # Window 180 / 3 matches and season 270 / 4 matches.
+    assert rows_by_element[2]["projected_minutes"] == pytest.approx(
+        0.5 * 60 + 0.5 * 67.5
+    )
+
+
+@pytest.mark.parametrize("window", [1, 2])
+def test_projection_ignores_blank_gameweeks(window: int) -> None:
+    # P1's club blanks in GW3, so a one-gameweek window holds no matches.
+    rows = [_game(1, r) for r in (1, 2)] + [_game(2, r) for r in (1, 2, 3)]
+    row = _player_row(_frame(rows), as_of_gw=3, window=window, element=1)
+
+    assert row["window_games"] == window - 1
+    assert row["projected_minutes"] == pytest.approx(90.0)
 
 
 def _validation_season() -> pl.DataFrame:
@@ -402,6 +431,66 @@ def test_backtest_form_signals_scores_complete_horizons_only() -> None:
     assert scored["projected_xgi_season_minutes"].to_list() == pytest.approx(
         (scored["est_xgi90"] * scored["season_mpg"] / 90).to_list()
     )
+
+
+def test_backtest_scores_future_minutes_per_club_match() -> None:
+    # The club blanks in GW7 and doubles in GW9, so a two-gameweek horizon
+    # holds one match after GW6 and three after GW8. P1 starts every match and
+    # P2 is unused in the second GW9 fixture.
+    second_leg = {"kickoff_time": "2025-08-09T20:00:00Z"}
+    rounds = (1, 2, 3, 4, 5, 6, 8, 9, 10)
+    rows = [_game(element, r, xgi=0.5) for element in (1, 2) for r in rounds]
+    rows += [
+        {**_game(1, 9, xgi=0.5), **second_leg},
+        {**_game(2, 9, minutes=0), **second_leg},
+    ]
+    # Another club plays in GW7, so the gameweek is completed.
+    rows += [{**_game(3, r), "team_name": "U"} for r in range(1, 11)]
+
+    scored = form.backtest_form_signals(_frame(rows), window=5, horizon=2)
+    future_mpg = {
+        (row["as_of_gw"], row["element"]): row["future_mpg"]
+        for row in scored.to_dicts()
+    }
+
+    assert future_mpg[6, 1] == pytest.approx(90.0)
+    assert future_mpg[8, 1] == pytest.approx(90.0)
+    assert future_mpg[8, 2] == pytest.approx(60.0)
+    # Every forecast is exact for an ever-present player.
+    ever_present = form.summarise_form_validation(scored.filter(pl.col("element") == 1))
+    assert [row["mean_absolute_error"] for row in ever_present["minutes_forecast"]] == [
+        pytest.approx(0.0)
+    ] * 3
+
+
+def test_backtest_separates_blanking_clubs_from_dropped_players() -> None:
+    # In GW7, P1's club blanks, P2 has left the game, and P3 plays on.
+    rows = [_game(1, r, xgi=0.5) for r in (1, 2, 3, 4, 5, 6, 8)]
+    rows += [{**_game(2, r), "team_name": "U"} for r in range(1, 7)]
+    rows += [{**_game(3, r), "team_name": "U"} for r in range(1, 9)]
+
+    scored = form.backtest_form_signals(_frame(rows), window=5, horizon=1)
+    after_gw6 = scored.filter(pl.col("as_of_gw") == 6).sort("element")
+
+    assert after_gw6["future_mpg"].to_list() == [None, 0.0, 90.0]
+    # Only P2 misses, by 90 minutes, and the blanking P1 is not scored.
+    forecasts = form.summarise_form_validation(after_gw6)["minutes_forecast"]
+    assert [row["mean_absolute_error"] for row in forecasts] == [
+        pytest.approx(45.0)
+    ] * 3
+
+
+def test_minutes_persistence_ignores_players_without_an_outcome() -> None:
+    scored = _scored_slate([(1, 0.5, 0.5, 1.0, 4), (2, 0.4, 0.4, 0.0, 0)]).with_columns(
+        pl.Series("window_mpg", [90.0, 90.0]),
+        pl.Series("season_mpg", [60.0, 0.0]),
+        pl.Series("future_mpg", [75.0, None]),
+    )
+
+    summary = form.summarise_form_validation(scored)
+
+    # P1 keeps 15 of a 30-minute swing; P2's club blanked.
+    assert summary["minutes_persistence"] == pytest.approx(0.5)
 
 
 def test_summarise_form_validation_scores_each_signal() -> None:

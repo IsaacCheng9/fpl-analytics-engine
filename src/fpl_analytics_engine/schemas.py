@@ -111,7 +111,15 @@ class CurrentPlayerContext(FixtureContext):
     position: str | None
     team_name: str | None
     price: float | None
-    scheduled_fixture_gws: list[int] | None = None
+    scheduled_fixture_gws: list[int] | None = Field(
+        default=None,
+        description=(
+            "Gameweek of each scheduled, unplayed fixture in the planning "
+            "window, in ascending order. A double gameweek appears twice. "
+            "Includes fixtures omitted from next_fixtures because their FDR "
+            "or opponent is unknown."
+        ),
+    )
 
 
 class PlayerContext(FixtureContext):
@@ -218,7 +226,7 @@ class FormSignalValidation(BaseModel):
 
 
 class MinutesForecastValidation(BaseModel):
-    """How far one minutes-per-gameweek forecast missed the next gameweeks."""
+    """How far one minutes-per-match forecast missed the next gameweeks."""
 
     forecast: str
     mean_absolute_error: float | None

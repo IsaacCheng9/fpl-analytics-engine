@@ -1,5 +1,6 @@
 """Tests for the FastAPI endpoints."""
 
+import json
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -10,6 +11,14 @@ import requests
 from fastapi.testclient import TestClient
 
 from fpl_analytics_engine import api, data, defcon, form
+
+DGW_CONTEXT_FIXTURE = (
+    Path(__file__).resolve().parents[1]
+    / "frontend"
+    / "src"
+    / "test"
+    / "dgwNullFdrContext.json"
+)
 
 
 def _game(
@@ -693,6 +702,60 @@ def test_current_context_marks_scheduled_fixture_gws_even_with_null_fdr(
     assert by_name["Saka"]["next_fixture_gw"] == 8
     assert [f["gw"] for f in by_name["Saka"]["next_fixtures"]] == [8]
     assert by_name["Saka"]["scheduled_fixture_gws"] == [8]
+
+
+def test_current_context_matches_frontend_double_gameweek_fixture(
+    client: TestClient,
+) -> None:
+    api.app.dependency_overrides[api.get_teams] = lambda: pl.DataFrame(
+        {
+            "id": [10, 20, 30],
+            "name": ["Arsenal", "Chelsea", "Man City"],
+            "short_name": ["ARS", "CHE", "MCI"],
+        }
+    )
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame(
+        {
+            "id": [1, 2, 3, 4],
+            "web_name": ["Haaland", "Palmer", "Saka", "Foden"],
+            "element_type": [4, 3, 3, 3],
+            "team": [30, 20, 10, 30],
+            "status": ["a"] * 4,
+        }
+    )
+    api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
+        {"id": [6], "deadline_time": ["2026-09-26T10:00:00Z"], "is_next": [True]}
+    )
+    # Man City double in GW6, but the second match has no FDR yet.
+    match = {"event": 6, "finished": False, "started": None, "team_h": 30}
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: pl.DataFrame(
+        [
+            {
+                **match,
+                "id": 1,
+                "kickoff_time": "2026-09-26T14:00:00Z",
+                "team_a": 20,
+                "team_h_difficulty": 2,
+                "team_a_difficulty": 5,
+            },
+            {
+                **match,
+                "id": 2,
+                "kickoff_time": "2026-09-29T19:00:00Z",
+                "team_a": 10,
+                "team_h_difficulty": None,
+                "team_a_difficulty": None,
+            },
+        ]
+    )
+
+    rows = client.get("/players/current-context").json()
+
+    assert [len(row["next_fixtures"]) for row in rows] == [1, 1, 0, 1]
+    assert [row["scheduled_fixture_gws"] for row in rows] == [[6, 6], [6], [6], [6, 6]]
+    # SquadInspection.test.tsx renders this file, so the two tests together
+    # cover the path from the fixtures feed to the scaled projections.
+    assert rows == json.loads(DGW_CONTEXT_FIXTURE.read_text())
 
 
 def test_current_context_does_not_leak_disk_events_when_fixtures_overridden(

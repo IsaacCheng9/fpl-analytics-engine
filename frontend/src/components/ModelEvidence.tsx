@@ -74,7 +74,7 @@ const FORM_SIGNAL_LABELS: Record<string, string> = {
 // Explain the two projections, which differ only in how minutes are expected.
 const FORM_SIGNAL_TOOLTIPS: Record<string, string> = {
 	projected_xgi:
-		"Estimated xGI per 90 times projected minutes, which blend recent-window and season-average minutes per gameweek evenly",
+		"Estimated xGI per 90 times projected minutes, which blend recent-window and season-average minutes per match evenly",
 	projected_xgi_season_minutes:
 		"The same projection with expected minutes taken from the season average alone, ignoring recent playing time. The gap to the default sort shows what recent minutes add",
 };
@@ -172,8 +172,8 @@ function FormSignalSection({
 					persisted, 0% means players reverted. The xGI swing counts only
 					players with 270+ window minutes and 180+ later minutes, so both sides
 					are real rates. The minutes forecasts compare three ways to expect a
-					player's minutes per gameweek: the season average, the recent window,
-					and the even blend of both that Projected Mins uses.
+					player's minutes per match: the season average, the recent window, and
+					the even blend of both that Projected Mins uses.
 				</p>
 			</div>
 			<div className="grid gap-3 sm:grid-cols-3">
@@ -185,7 +185,7 @@ function FormSignalSection({
 				<MetricCard
 					label="Recent Minutes Swing That Persists"
 					value={fmtSignedRate(validation?.minutes_persistence)}
-					detail="Minutes per gameweek, window versus season"
+					detail="Minutes per match, window versus season"
 				/>
 				<MetricCard
 					label="Predictions"
@@ -259,9 +259,9 @@ function FormSignalSection({
 							<th className="px-3 py-2 font-medium">Minutes Forecast</th>
 							<th className="px-3 py-2 font-medium">
 								<span className="flex items-center gap-1">
-									Mean Absolute Error (Mins Per GW)
+									Mean Absolute Error (Mins Per Match)
 									<InfoTooltip
-										text={`Average gap between each forecast and a player's actual minutes per gameweek over the next ${horizon} gameweeks, across every scored player, including those who dropped out of the side. Lower is better.`}
+										text={`Average gap between each forecast and a player's actual minutes per club match over the next ${horizon} gameweeks, across every scored player whose club plays in them, including those who dropped out of the side. Lower is better.`}
 									/>
 								</span>
 							</th>

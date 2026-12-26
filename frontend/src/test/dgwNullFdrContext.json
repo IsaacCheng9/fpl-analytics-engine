@@ -1,0 +1,122 @@
+[
+	{
+		"upcoming_fixtures": 2,
+		"avg_fdr": 2.0,
+		"next_fixture_gw": 6,
+		"next_opponent_name": "Chelsea",
+		"next_was_home": true,
+		"next_fdr": 2,
+		"next_fixtures": [
+			{
+				"gw": 6,
+				"opponent_name": "Chelsea",
+				"opponent_short_name": "CHE",
+				"was_home": true,
+				"fdr": 2
+			}
+		],
+		"current_ownership": null,
+		"status": "a",
+		"chance_of_playing_next_round": null,
+		"news": null,
+		"yellow_cards": null,
+		"club_matches_played": 0,
+		"penalties_order": null,
+		"corners_order": null,
+		"direct_freekicks_order": null,
+		"element": 1,
+		"web_name": "Haaland",
+		"position": "FWD",
+		"team_name": "Man City",
+		"price": null,
+		"scheduled_fixture_gws": [6, 6]
+	},
+	{
+		"upcoming_fixtures": 1,
+		"avg_fdr": 5.0,
+		"next_fixture_gw": 6,
+		"next_opponent_name": "Man City",
+		"next_was_home": false,
+		"next_fdr": 5,
+		"next_fixtures": [
+			{
+				"gw": 6,
+				"opponent_name": "Man City",
+				"opponent_short_name": "MCI",
+				"was_home": false,
+				"fdr": 5
+			}
+		],
+		"current_ownership": null,
+		"status": "a",
+		"chance_of_playing_next_round": null,
+		"news": null,
+		"yellow_cards": null,
+		"club_matches_played": 0,
+		"penalties_order": null,
+		"corners_order": null,
+		"direct_freekicks_order": null,
+		"element": 2,
+		"web_name": "Palmer",
+		"position": "MID",
+		"team_name": "Chelsea",
+		"price": null,
+		"scheduled_fixture_gws": [6]
+	},
+	{
+		"upcoming_fixtures": 1,
+		"avg_fdr": null,
+		"next_fixture_gw": 6,
+		"next_opponent_name": "Man City",
+		"next_was_home": false,
+		"next_fdr": null,
+		"next_fixtures": [],
+		"current_ownership": null,
+		"status": "a",
+		"chance_of_playing_next_round": null,
+		"news": null,
+		"yellow_cards": null,
+		"club_matches_played": 0,
+		"penalties_order": null,
+		"corners_order": null,
+		"direct_freekicks_order": null,
+		"element": 3,
+		"web_name": "Saka",
+		"position": "MID",
+		"team_name": "Arsenal",
+		"price": null,
+		"scheduled_fixture_gws": [6]
+	},
+	{
+		"upcoming_fixtures": 2,
+		"avg_fdr": 2.0,
+		"next_fixture_gw": 6,
+		"next_opponent_name": "Chelsea",
+		"next_was_home": true,
+		"next_fdr": 2,
+		"next_fixtures": [
+			{
+				"gw": 6,
+				"opponent_name": "Chelsea",
+				"opponent_short_name": "CHE",
+				"was_home": true,
+				"fdr": 2
+			}
+		],
+		"current_ownership": null,
+		"status": "a",
+		"chance_of_playing_next_round": null,
+		"news": null,
+		"yellow_cards": null,
+		"club_matches_played": 0,
+		"penalties_order": null,
+		"corners_order": null,
+		"direct_freekicks_order": null,
+		"element": 4,
+		"web_name": "Foden",
+		"position": "MID",
+		"team_name": "Man City",
+		"price": null,
+		"scheduled_fixture_gws": [6, 6]
+	}
+]

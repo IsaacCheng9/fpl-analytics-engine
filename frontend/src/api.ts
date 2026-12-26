@@ -47,6 +47,8 @@ export interface CurrentPlayerContext extends FixtureContext {
 	position: string | null;
 	team_name: string | null;
 	price: number | null;
+	// One entry per scheduled fixture, so a double gameweek appears twice. Covers
+	// fixtures that next_fixtures omits because their FDR or opponent is unknown.
 	scheduled_fixture_gws?: number[] | null;
 }
 
