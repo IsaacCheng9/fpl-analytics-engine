@@ -1122,6 +1122,18 @@ def _empty_live_status() -> dict[str, str | int | None]:
     return {column: None for column in LIVE_STATUS_COLUMNS}
 
 
+def _snapshot_code_matches(row_frame: pl.DataFrame, expected_code: int | None) -> bool:
+    """Return whether a one-row snapshot frame matches ``expected_code``.
+
+    Mirror ``_live_code_matches`` by treating a missing or non-positive code on
+    either side as a match.
+    """
+    if expected_code is None or expected_code <= 0 or "code" not in row_frame.columns:
+        return True
+    live_code = row_frame.select(_optional_code_col(row_frame, "code"))["code"][0]
+    return live_code is None or live_code == expected_code
+
+
 def _live_player_status(
     players: pl.DataFrame,
     element: int,
@@ -1140,10 +1152,8 @@ def _live_player_status(
     if matched.is_empty():
         return _empty_live_status()
     row_frame = matched.tail(1)
-    if expected_code is not None and expected_code > 0 and "code" in row_frame.columns:
-        live_code = row_frame.select(_optional_code_col(row_frame, "code"))["code"][0]
-        if live_code is not None and live_code != expected_code:
-            return _empty_live_status()
+    if not _snapshot_code_matches(row_frame, expected_code):
+        return _empty_live_status()
     return row_frame.select(_live_status_exprs(row_frame)).row(0, named=True)
 
 
@@ -1267,13 +1277,15 @@ def _attach_club_matches(
     fixtures_data: pl.DataFrame,
     teams: pl.DataFrame,
     players: pl.DataFrame,
+    element_codes: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
     """Attach each player's current club completed league matches.
 
     Always compute from the present-day ``fixtures_data`` snapshot
     (independent of ``as_of_gw``) to match live ``yellow_cards`` disciplinary
     context. Prefer the player's live club id from ``players`` (for mid-season
-    transfers) and fall back to resolving ``team_name`` via ``teams``.
+    transfers) and fall back to resolving ``team_name`` via ``teams`` when it
+    is absent or both sides carry non-null ``code`` values that disagree.
     """
     club_matches = fixtures.club_completed_matches(fixtures_data)
     if table.is_empty() or club_matches.is_empty():
@@ -1284,12 +1296,19 @@ def _attach_club_matches(
     live_teams = (
         players.select(
             pl.col("id").cast(pl.Int64).alias("element"),
+            _optional_code_col(players, "code", alias="_live_code"),
             pl.col("team").cast(pl.Int64).alias("_live_team"),
         )
         .filter(pl.col("element").is_not_null())
         .unique(subset=["element"], keep="last")
         if not players.is_empty() and {"id", "team"}.issubset(players.columns)
-        else pl.DataFrame(schema={"element": pl.Int64, "_live_team": pl.Int64})
+        else pl.DataFrame(
+            schema={
+                "element": pl.Int64,
+                "_live_code": pl.Int64,
+                "_live_team": pl.Int64,
+            }
+        )
     )
     labels = fixtures.team_labels(teams)
     name_teams = (
@@ -1301,7 +1320,17 @@ def _attach_club_matches(
         else pl.DataFrame(schema={"team_name": pl.String, "_name_team": pl.Int64})
     )
 
-    with_team = table.join(live_teams, on="element", how="left")
+    with_team = (
+        _with_base_code(table, element_codes)
+        .join(live_teams, on="element", how="left")
+        .with_columns(
+            pl.when(_live_code_matches())
+            .then(pl.col("_live_team"))
+            .otherwise(None)
+            .alias("_live_team")
+        )
+        .drop("_base_code", "_live_code")
+    )
     if "team_name" in with_team.columns:
         with_team = with_team.join(name_teams, on="team_name", how="left")
         team_expr = pl.coalesce(pl.col("_live_team"), pl.col("_name_team"))
@@ -1326,16 +1355,25 @@ def _live_club_matches_played(
     players: pl.DataFrame,
     element: int,
     fallback_team_id: int | None,
+    *,
+    expected_code: int | None = None,
 ) -> int | None:
-    """Return a player's current club's completed league match count."""
+    """Return a player's current club's completed league match count.
+
+    Use ``fallback_team_id`` when the snapshot has no club for ``element``, or
+    when ``expected_code`` and the snapshot row carry positive ``code`` values
+    that disagree.
+    """
     club_matches = fixtures.club_completed_matches(fixtures_data)
     if club_matches.is_empty():
         return None
     team_id: int | None = None
     if not players.is_empty() and {"id", "team"}.issubset(players.columns):
         matched = players.filter(pl.col("id").cast(pl.Int64) == element)
-        if not matched.is_empty():
-            raw_team = matched["team"].cast(pl.Int64)[0]
+        if not matched.is_empty() and _snapshot_code_matches(
+            matched.tail(1), expected_code
+        ):
+            raw_team = matched["team"].cast(pl.Int64)[-1]
             if isinstance(raw_team, int) and not isinstance(raw_team, bool):
                 team_id = raw_team
     if team_id is None:
@@ -1366,7 +1404,9 @@ def _attach_context(
         table, point_in_time_fixtures, teams, gw, horizon
     )
     with_overlay = _attach_overlay(with_fdr, players, element_codes=element_codes)
-    return _attach_club_matches(with_overlay, fixtures_data, teams, players)
+    return _attach_club_matches(
+        with_overlay, fixtures_data, teams, players, element_codes=element_codes
+    )
 
 
 def _attach_club_fdr(
@@ -2899,7 +2939,13 @@ def player_detail(
         else _empty_live_status()
     )
     club_matches_played = (
-        _live_club_matches_played(fixtures_data, players, element, metadata.team_id)
+        _live_club_matches_played(
+            fixtures_data,
+            players,
+            element,
+            metadata.team_id,
+            expected_code=expected_code,
+        )
         if is_current_season
         else None
     )

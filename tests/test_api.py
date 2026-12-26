@@ -3426,6 +3426,63 @@ def test_club_matches_played_attached_across_endpoints_and_independent_of_as_of_
         assert detail.json()["club_matches_played"] == expected_matches
 
 
+@pytest.fixture
+def mismatched_club_client(client: TestClient) -> TestClient:
+    """Serve an unreconciled snapshot whose element 1 is a different player."""
+    # Arsenal (10) have completed two matches, Chelsea (20) one, Wolves (30) one.
+    fixtures_data = pl.DataFrame(
+        {
+            "id": [1, 2],
+            "event": [1, 2],
+            "kickoff_time": ["2025-08-16T15:00:00Z", "2025-08-23T15:00:00Z"],
+            "finished": [True, True],
+            "started": [True, True],
+            "team_h": [10, 30],
+            "team_a": [20, 10],
+            "team_h_difficulty": [3, 3],
+            "team_a_difficulty": [3, 3],
+        }
+    )
+    history = _priced_history().with_columns(
+        pl.lit("2025-26").alias("season"),
+        pl.lit("Arsenal").alias("team_name"),
+    )
+    api.app.dependency_overrides[api.get_history] = lambda: history
+    api.app.dependency_overrides[api.get_all_seasons] = lambda: history
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: fixtures_data
+    api.app.dependency_overrides[api.get_teams] = lambda: pl.DataFrame(
+        {"id": [10, 20, 30], "name": ["Arsenal", "Chelsea", "Wolves"]}
+    )
+    # Every live row says Chelsea: element 1's code disagrees with history,
+    # element 2's agrees, and element 3 has no usable code.
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame(
+        {"id": [1, 2, 3], "code": [9999, 1002, 0], "team": [20, 20, 20]}
+    )
+    return client
+
+
+@pytest.mark.parametrize(
+    "path", ["/players/form", "/players/defcon", "/players/defcon-probability"]
+)
+def test_table_club_matches_fall_back_to_named_club_on_code_mismatch(
+    mismatched_club_client: TestClient, path: str
+) -> None:
+    response = mismatched_club_client.get(path)
+
+    assert response.status_code == 200
+    matches = {row["element"]: row["club_matches_played"] for row in response.json()}
+    assert matches == {1: 2, 2: 1, 3: 1}
+
+
+def test_player_detail_club_matches_fall_back_to_history_club_on_code_mismatch(
+    mismatched_club_client: TestClient,
+) -> None:
+    for element, expected in {1: 2, 2: 1, 3: 1}.items():
+        response = mismatched_club_client.get(f"/players/{element}")
+        assert response.status_code == 200
+        assert response.json()["club_matches_played"] == expected, element
+
+
 def test_club_matches_played_is_none_on_archived_seasons_and_without_finished(
     historical_client: TestClient,
 ) -> None:
