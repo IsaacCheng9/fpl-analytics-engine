@@ -49,15 +49,73 @@ def _approx_equal(left: float | None, right: float) -> bool:
     return left is not None and math.isclose(left, right, rel_tol=1e-9, abs_tol=1e-9)
 
 
-def smoke_failures(data_root: Path, player_name: str) -> list[str]:
-    """Check cross-season player-detail behaviour against local real data.
+@dataclass(frozen=True)
+class SmokeResult:
+    """Report the chosen player, any failures and the live diagnostic."""
+
+    failures: list[str]
+    player_name: str | None = None
+    diagnostic: LiveDefconDiagnostic | None = None
+
+
+def _select_player(
+    history: pl.DataFrame, current_season: str, expected_seasons: set[str]
+) -> str | None:
+    """Pick an active player who exercises the partial-season coverage checks.
+
+    Match seasons by stable code, but require an unambiguous current name
+    so the same check can be repeated with an explicit player override.
+    """
+    partial = pl.col("season") == data_health.PARTIAL_EXPECTED_STAT_SEASON
+    start = data_health.PARTIAL_EXPECTED_STAT_START_GW
+    covered = partial & (pl.col("round") >= start)
+    eligible = (
+        history.filter(pl.col("season").is_in(expected_seasons))
+        .group_by("code")
+        .agg(
+            seasons=pl.col("season").n_unique(),
+            earlier_minutes=pl.col("minutes").filter(partial & ~covered).sum(),
+            covered_minutes=pl.col("minutes").filter(covered).sum(),
+            covered_xgi=pl.col("expected_goal_involvements").filter(covered).sum(),
+        )
+        .filter(
+            pl.col("seasons") == len(expected_seasons),
+            pl.col("covered_minutes") > 0,
+        )
+    )
+    candidates = (
+        history.filter(
+            pl.col("season") == current_season, pl.col("web_name").is_not_null()
+        )
+        .group_by("web_name")
+        .agg(
+            code=pl.col("code").first(),
+            codes=pl.col("code").n_unique(),
+            minutes=pl.col("minutes").sum(),
+        )
+        .filter(pl.col("codes") == 1, pl.col("minutes") > 0)
+        .join(eligible, on="code", how="inner")
+        # Prefer players whose xGI/90 would change with the wrong denominator.
+        .sort(
+            (pl.col("earlier_minutes") > 0) & (pl.col("covered_xgi") > 0),
+            "minutes",
+            "code",
+            "web_name",
+            descending=[True, True, False, False],
+        )
+    )
+    return None if candidates.is_empty() else candidates["web_name"][0]
+
+
+def run_smoke(data_root: Path, player_name: str | None = None) -> SmokeResult:
+    """Run the same publication checks for refresh and standalone smoke.
 
     Args:
         data_root: Root directory containing per-season snapshots.
-        player_name: Current-style FPL ``web_name`` to use as the smoke player.
+        player_name: Optional current FPL name overriding automatic selection.
 
     Returns:
-        Failure messages. An empty list means the smoke check passed.
+        Check results, including the live DefCon diagnostic when available.
     """
     failures = [
         f"{check.subject}: {check.message}"
@@ -65,10 +123,49 @@ def smoke_failures(data_root: Path, player_name: str) -> list[str]:
         if not check.ok
     ]
     if failures:
-        return failures
+        return SmokeResult(failures)
 
     all_seasons = data.load_all_seasons(data_root)
     current_season = data.latest_enriched_season(data_root)
+    expected_seasons = set(data_health.expected_seasons(data_root))
+    if player_name is None:
+        player_name = _select_player(all_seasons, current_season, expected_seasons)
+        if player_name is None:
+            return SmokeResult(
+                ["No active player covers all seasons with 2022-23 xGI minutes."]
+            )
+
+    failures = _player_failures(
+        all_seasons, current_season, expected_seasons, player_name
+    )
+    if failures:
+        return SmokeResult(failures, player_name)
+    diagnostic = live_defcon_diagnostic(data_root)
+    if diagnostic is not None:
+        failures = defcon_diagnostic_failures(diagnostic)
+    return SmokeResult(failures, player_name, diagnostic)
+
+
+def smoke_failures(data_root: Path, player_name: str | None = None) -> list[str]:
+    """Return failure messages for the real-data smoke checks.
+
+    Args:
+        data_root: Root directory containing per-season snapshots.
+        player_name: Optional current FPL name overriding automatic selection.
+
+    Returns:
+        Failure messages, or an empty list on success.
+    """
+    return run_smoke(data_root, player_name).failures
+
+
+def _player_failures(
+    all_seasons: pl.DataFrame,
+    current_season: str,
+    expected_seasons: set[str],
+    player_name: str,
+) -> list[str]:
+    """Check cross-season player detail and the expected-stat boundary."""
     current = all_seasons.filter(
         (pl.col("season") == current_season) & (pl.col("web_name") == player_name)
     )
@@ -79,7 +176,6 @@ def smoke_failures(data_root: Path, player_name: str) -> list[str]:
     if code is None:
         return [f"{player_name} does not map to one stable current-season code."]
 
-    expected_seasons = set(data_health.expected_seasons(data_root))
     history = all_seasons.filter(pl.col("code") == code)
     seasons = set(history["season"].unique().to_list())
     missing = sorted(
@@ -292,27 +388,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--player",
-        default="Saka",
-        help="Current-style FPL web_name to use as the cross-season smoke player.",
+        help="Override the automatically selected player with an FPL web_name.",
     )
     args = parser.parse_args(argv)
 
-    failures = smoke_failures(args.data_root, args.player)
-    if failures:
-        for failure in failures:
+    result = run_smoke(args.data_root, args.player)
+    if result.failures:
+        for failure in result.failures:
             print(f"[FAIL] {failure}")
         return 1
-
-    diagnostic = live_defcon_diagnostic(args.data_root)
-    if diagnostic is not None:
-        defcon_failures = defcon_diagnostic_failures(diagnostic)
-        if defcon_failures:
-            for failure in defcon_failures:
-                print(f"[FAIL] {failure}")
-            return 1
-        print(format_defcon_diagnostic(diagnostic))
-
-    print(f"[OK] Real-data smoke passed for {args.player}.")
+    if result.diagnostic is not None:
+        print(format_defcon_diagnostic(result.diagnostic))
+    print(f"[OK] Real-data smoke passed for {result.player_name}.")
     return 0
 
 

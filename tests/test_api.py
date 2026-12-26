@@ -3352,7 +3352,7 @@ def test_live_bootstrap_coalesces_cold_fetches_and_serves_stale_while_refreshing
     assert calls == 2
 
 
-def test_historical_as_of_gw_endpoints_use_fixture_snapshots_and_fallback(
+def test_historical_endpoints_never_fill_snapshot_gaps_with_current_fixtures(
     client: TestClient,
 ) -> None:
     history = pl.DataFrame(
@@ -3458,8 +3458,7 @@ def test_historical_as_of_gw_endpoints_use_fixture_snapshots_and_fallback(
     detail_gw1 = client.get("/players/1", params={"as_of_gw": 1}).json()
     assert [item["fdr"] for item in detail_gw1["next_fixtures"]] == [2, 2]
 
-    # At as_of_gw=2, no GW2 snapshot exists, so endpoints fall back to current
-    # fixtures (FDR 5 for GW3).
+    # Never use revised FDR for a missing observation in a captured season.
     for path in (
         "/players/form",
         "/players/defcon",
@@ -3467,17 +3466,17 @@ def test_historical_as_of_gw_endpoints_use_fixture_snapshots_and_fallback(
     ):
         rows = client.get(path, params={"as_of_gw": 2}).json()
         row = next(item for item in rows if item["element"] == 1)
-        assert row["avg_fdr"] == pytest.approx(5.0), path
-        assert row["next_fdr"] == 5, path
-        assert [item["fdr"] for item in row["next_fixtures"]] == [5], path
+        assert row["avg_fdr"] is None, path
+        assert row["next_fdr"] is None, path
+        assert row["next_fixtures"] == [], path
 
     clubs_gw2 = client.get("/clubs/form", params={"as_of_gw": 2}).json()
     club_gw2 = next(item for item in clubs_gw2 if item["team_name"] == "Chelsea")
-    assert club_gw2["avg_fdr"] == pytest.approx(5.0)
-    assert [item["fdr"] for item in club_gw2["next_fixtures"]] == [5]
+    assert club_gw2["avg_fdr"] is None
+    assert club_gw2["next_fixtures"] == []
 
     detail_gw2 = client.get("/players/1", params={"as_of_gw": 2}).json()
-    assert [item["fdr"] for item in detail_gw2["next_fixtures"]] == [5]
+    assert detail_gw2["next_fixtures"] == []
 
 
 def test_overriding_fixtures_data_alone_ignores_disk_fixture_snapshots(

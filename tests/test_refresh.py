@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from fpl_analytics_engine import data_health, refresh
+from fpl_analytics_engine import data_health, refresh, smoke
 
 
 def test_run_refresh_executes_steps_in_order(
@@ -31,14 +31,14 @@ def test_run_refresh_executes_steps_in_order(
         calls.append(("validate", data_root, current_season))
         return [data_health.HealthCheck("2026-27/enriched.parquet", True, "ok")]
 
-    def fake_smoke(data_root: Path, player_name: str) -> list[str]:
+    def fake_smoke(data_root: Path, player_name: str | None) -> smoke.SmokeResult:
         calls.append(("smoke", data_root, player_name))
-        return []
+        return smoke.SmokeResult([], "Player")
 
     monkeypatch.setattr(refresh.archive, "ingest_current_season", fake_archive)
     monkeypatch.setattr(refresh.backfill, "backfill", fake_backfill)
     monkeypatch.setattr(refresh.data_health, "validate_data_root", fake_validate)
-    monkeypatch.setattr(refresh.smoke, "smoke_failures", fake_smoke)
+    monkeypatch.setattr(refresh.smoke, "run_smoke", fake_smoke)
 
     results = refresh.run_refresh(
         refresh.RefreshOptions(data_root=tmp_path, request_delay=0.25)
@@ -58,7 +58,7 @@ def test_run_refresh_executes_steps_in_order(
         ("archive", staged, 0.25),
         ("backfill", staged, "2026-27"),
         ("validate", staged, "2026-27"),
-        ("smoke", staged, "Saka"),
+        ("smoke", staged, None),
     ]
 
 
@@ -78,13 +78,13 @@ def test_run_refresh_stops_before_smoke_when_validation_fails(
             )
         ]
 
-    def fake_smoke(_data_root: Path, _player_name: str) -> list[str]:
+    def fake_smoke(_data_root: Path, _player_name: str | None) -> smoke.SmokeResult:
         nonlocal smoke_called
         smoke_called = True
-        return []
+        return smoke.SmokeResult([], "Player")
 
     monkeypatch.setattr(refresh.data_health, "validate_data_root", fake_validate)
-    monkeypatch.setattr(refresh.smoke, "smoke_failures", fake_smoke)
+    monkeypatch.setattr(refresh.smoke, "run_smoke", fake_smoke)
 
     results = refresh.run_refresh(
         refresh.RefreshOptions(
@@ -145,14 +145,14 @@ def test_refresh_preserves_published_files_until_all_steps_pass(
         step(data_root, "validate")
         return [data_health.HealthCheck("snapshot", True, "ok")]
 
-    def fake_smoke(data_root: Path, player_name: str) -> list:
+    def fake_smoke(data_root: Path, player_name: str | None) -> smoke.SmokeResult:
         step(data_root, "smoke")
-        return []
+        return smoke.SmokeResult([], "Player")
 
     monkeypatch.setattr(refresh.archive, "ingest_current_season", fake_archive)
     monkeypatch.setattr(refresh.backfill, "backfill", fake_backfill)
     monkeypatch.setattr(refresh.data_health, "validate_data_root", fake_validate)
-    monkeypatch.setattr(refresh.smoke, "smoke_failures", fake_smoke)
+    monkeypatch.setattr(refresh.smoke, "run_smoke", fake_smoke)
     results = refresh.run_refresh(refresh.RefreshOptions(data_root=tmp_path))
     assert all(result.ok for result in results) is (failure is None)
     assert original.read_bytes() == (b"smoke" if failure is None else b"published")
@@ -172,7 +172,9 @@ def test_validation_only_refresh_does_not_stage_or_publish(
         "validate_data_root",
         lambda *_args, **_kwargs: [data_health.HealthCheck("snapshot", True, "ok")],
     )
-    monkeypatch.setattr(refresh.smoke, "smoke_failures", lambda *_args: [])
+    monkeypatch.setattr(
+        refresh.smoke, "run_smoke", lambda *_args: smoke.SmokeResult([], "Player")
+    )
     results = refresh.run_refresh(
         refresh.RefreshOptions(
             data_root=tmp_path, skip_archive=True, skip_backfill=True

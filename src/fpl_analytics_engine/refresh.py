@@ -10,7 +10,6 @@ from pathlib import Path
 from fpl_analytics_engine import archive, backfill, data_health, smoke, snapshots
 
 DEFAULT_DATA_ROOT = Path("data")
-DEFAULT_SMOKE_PLAYER = "Saka"
 
 
 @dataclass(frozen=True)
@@ -22,7 +21,7 @@ class RefreshOptions:
     skip_archive: bool = False
     skip_backfill: bool = False
     skip_smoke: bool = False
-    smoke_player: str = DEFAULT_SMOKE_PLAYER
+    smoke_player: str | None = None
 
 
 @dataclass(frozen=True)
@@ -112,12 +111,15 @@ def _smoke_data(options: RefreshOptions) -> StepResult:
     if options.skip_smoke:
         return _ok(name, "Skipped.")
     try:
-        failures = smoke.smoke_failures(options.data_root, options.smoke_player)
+        result = smoke.run_smoke(options.data_root, options.smoke_player)
     except Exception as exc:
         return _fail(name, exc)
-    if failures:
-        return StepResult(name=name, ok=False, message="; ".join(failures))
-    return _ok(name, f"Passed for {options.smoke_player}.")
+    if result.failures:
+        return StepResult(name=name, ok=False, message="; ".join(result.failures))
+    message = f"Passed for {result.player_name}."
+    if result.diagnostic is not None:
+        message += " " + smoke.format_defcon_diagnostic(result.diagnostic)
+    return _ok(name, message)
 
 
 def run_refresh(options: RefreshOptions) -> list[StepResult]:
@@ -210,8 +212,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--smoke-player",
-        default=DEFAULT_SMOKE_PLAYER,
-        help="Current-style FPL web_name to use for the smoke check.",
+        help="Override the automatically selected player with an FPL web_name.",
     )
     args = parser.parse_args(argv)
 

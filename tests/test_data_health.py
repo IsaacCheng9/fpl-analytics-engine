@@ -57,28 +57,20 @@ def _write_enriched(data_root: Path, season: str, rows: list[dict]) -> None:
 
 
 def _write_valid_data_root(data_root: Path) -> None:
-    _write_enriched(
-        data_root,
-        "2022-23",
-        [
-            _row("2022-23", round_=1, expected_goals=None),
-            _row("2022-23", round_=16),
-        ],
-    )
-    for season in ("2023-24", "2024-25"):
-        _write_enriched(data_root, season, [_row(season)])
-    _write_enriched(
-        data_root,
-        "2025-26",
-        [
-            _row(
-                "2025-26",
-                defcon_hit=True,
-                defcon_threshold=12,
-                defensive_contribution=13,
-            )
-        ],
-    )
+    for season in ("2022-23", "2023-24", "2024-25", "2025-26"):
+        rows = []
+        for gw in range(1, 39):
+            if season == "2022-23" and gw == 7:
+                continue
+            row = _row(season, round_=gw)
+            if season == "2022-23" and gw < 16:
+                row["expected_goals"] = None
+            if season == "2025-26":
+                row.update(
+                    defcon_hit=True, defcon_threshold=12, defensive_contribution=13
+                )
+            rows.append(row)
+        _write_enriched(data_root, season, rows)
 
 
 def _write_preseason_archive(
@@ -144,6 +136,12 @@ def test_validate_data_root_requires_stable_code(tmp_path: Path) -> None:
     assert any("missing stable code" in check.message for check in checks)
 
 
+def test_validate_data_root_rejects_null_position(tmp_path: Path) -> None:
+    _write_enriched(tmp_path, "2024-25", [{**_row("2024-25"), "position": None}])
+    checks = data_health.validate_data_root(tmp_path, seasons=("2024-25",))
+    assert any("null position" in check.message for check in checks)
+
+
 def test_validate_data_root_checks_expected_stats_where_expected(
     tmp_path: Path,
 ) -> None:
@@ -154,6 +152,98 @@ def test_validate_data_root_checks_expected_stats_where_expected(
     checks = data_health.validate_data_root(tmp_path, seasons=("2022-23",))
 
     assert any("null expected_goals" in check.message for check in checks)
+
+
+@pytest.mark.parametrize(
+    ("season", "gw"), [("2022-23", 1), ("2023-24", 7), ("2024-25", 21), ("2025-26", 38)]
+)
+def test_validate_data_root_requires_all_played_rounds(
+    tmp_path: Path, season: str, gw: int
+) -> None:
+    _write_valid_data_root(tmp_path)
+    path = tmp_path / season / "enriched.parquet"
+    pl.read_parquet(path).filter(pl.col("round") != gw).write_parquet(path)
+    checks = data_health.validate_data_root(tmp_path)
+    assert any(f"Missing historical gameweeks: {gw}." in c.message for c in checks)
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("value", None),
+        ("value", 0),
+        ("value", -1),
+        ("value", float("nan")),
+        ("expected_goals", float("nan")),
+        ("expected_assists", float("inf")),
+        ("expected_goals_conceded", float("-inf")),
+        ("expected_goal_involvements", float("nan")),
+        ("total_points", None),
+        ("defcon_threshold", None),
+        ("defcon_threshold", 10),
+        ("defcon_hit", None),
+        ("defcon_hit", False),
+    ],
+)
+def test_validate_data_root_rejects_invalid_served_values(
+    tmp_path: Path, column: str, value: object
+) -> None:
+    _write_valid_data_root(tmp_path)
+    path = tmp_path / "2025-26" / "enriched.parquet"
+    pl.read_parquet(path).with_columns(pl.lit(value).alias(column)).write_parquet(path)
+    checks = data_health.validate_data_root(tmp_path)
+    assert any(not c.ok and column in c.message for c in checks), checks
+
+
+def test_validate_data_root_requires_null_goalkeeper_defcon(tmp_path: Path) -> None:
+    rows = [
+        {**_row("2025-26", round_=gw, defensive_contribution=10), "position": "GK"}
+        for gw in range(1, 39)
+    ]
+    _write_enriched(tmp_path, "2025-26", rows)
+    assert all(
+        c.ok for c in data_health.validate_data_root(tmp_path, seasons=["2025-26"])
+    )
+    rows[0].update(defcon_threshold=10, defcon_hit=True)
+    _write_enriched(tmp_path, "2025-26", rows)
+    checks = data_health.validate_data_root(tmp_path, seasons=["2025-26"])
+    for column in ("defcon_threshold", "defcon_hit"):
+        assert any(not c.ok and column in c.message for c in checks)
+
+
+@pytest.mark.parametrize("season", ["2022-23", "2023-24", "2024-25"])
+@pytest.mark.parametrize("whole_season", [False, True])
+def test_validate_data_root_rejects_zeroed_backfill_points(
+    tmp_path: Path, season: str, whole_season: bool
+) -> None:
+    _write_valid_data_root(tmp_path)
+    path = tmp_path / season / "enriched.parquet"
+    zeroed = pl.lit(True) if whole_season else pl.col("round") == 10
+    pl.read_parquet(path).with_columns(
+        total_points=pl.when(zeroed).then(0).otherwise(pl.col("total_points"))
+    ).write_parquet(path)
+
+    checks = data_health.validate_data_root(tmp_path, seasons=[season])
+    first = 1 if whole_season else 10
+    assert any(
+        not check.ok and f"All-zero total_points in gameweeks: {first}" in check.message
+        for check in checks
+    ), checks
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_validate_data_root_rejects_zeroed_served_points(
+    tmp_path: Path, live: bool
+) -> None:
+    season_dir = _write_live_archive(tmp_path)
+    path = season_dir / "enriched.parquet"
+    pl.read_parquet(path).with_columns(pl.lit(0).alias("total_points")).write_parquet(
+        path
+    )
+    checks = data_health.validate_data_root(
+        tmp_path, seasons=None if live else ["2026-27"]
+    )
+    assert any("total_points differs from raw history" in c.message for c in checks)
 
 
 def test_validate_data_root_rejects_historical_defcon(tmp_path: Path) -> None:
@@ -181,10 +271,10 @@ def test_validate_data_root_discovers_newer_enriched_seasons(
     _write_valid_data_root(tmp_path)
     _write_enriched(
         tmp_path,
-        "2026-27",
+        "2027-28",
         [
             _row(
-                "2026-27",
+                "2027-28",
                 defcon_hit=True,
                 defcon_threshold=12,
                 defensive_contribution=14,
@@ -194,8 +284,10 @@ def test_validate_data_root_discovers_newer_enriched_seasons(
 
     checks = data_health.validate_data_root(tmp_path)
 
-    assert all(check.ok for check in checks)
-    assert any(check.subject == "2026-27/enriched.parquet" for check in checks)
+    assert any(c.ok and c.subject == "2027-28/enriched.parquet" for c in checks)
+    assert [c.subject for c in checks if not c.ok] == [
+        "2027-28/fixture_snapshots.parquet"
+    ]
 
 
 def test_validate_data_root_accepts_preseason_live_archive(tmp_path: Path) -> None:
@@ -732,11 +824,12 @@ def test_validate_data_root_accepts_xgi_two_decimal_rounding(
         [
             _row(
                 "2023-24",
-                round_=1,
+                round_=gw,
                 expected_goals=expected_goals,
                 expected_assists=expected_assists,
                 expected_goal_involvements=expected_goal_involvements,
             )
+            for gw in range(1, 39)
         ],
     )
 
@@ -827,12 +920,19 @@ def _write_complete_live_archive(
                         "was_home": was_home,
                         "starts": starts,
                         "minutes": minutes,
+                        "total_points": 2,
                         "red_cards": 0,
                     }
                 )
                 enriched_rows.append(
                     {
-                        **_row("2026-27", round_=event_id, defensive_contribution=4),
+                        **_row(
+                            "2026-27",
+                            round_=event_id,
+                            defensive_contribution=4,
+                            defcon_threshold=12,
+                            defcon_hit=False,
+                        ),
                         "element": element_id,
                         "code": element_id,
                         "fixture": fixture_id,
@@ -849,6 +949,12 @@ def _write_complete_live_archive(
 
     pl.DataFrame(history_rows).write_parquet(season_dir / "player_gw_history.parquet")
     _write_enriched(data_root, "2026-27", enriched_rows)
+    fixtures = pl.read_parquet(season_dir / "fixtures.parquet").with_columns(
+        pl.lit(2).alias("team_h_difficulty"), pl.lit(4).alias("team_a_difficulty")
+    )
+    fixtures.join(pl.DataFrame({"as_of_gw": [1, 2]}), how="cross").write_parquet(
+        season_dir / "fixture_snapshots.parquet"
+    )
     return season_dir
 
 
@@ -858,6 +964,78 @@ def test_validate_data_root_accepts_complete_live_archive(tmp_path: Path) -> Non
     checks = data_health.validate_data_root(tmp_path)
 
     assert all(check.ok for check in checks), checks
+
+
+@pytest.mark.parametrize(
+    ("defect", "message"),
+    [
+        ("legacy", None),
+        ("missing", "Missing observation for latest completed gameweek: 2"),
+        ("empty", "Missing observation for latest completed gameweek: 2"),
+        ("zero", "Invalid as_of_gw: 0"),
+        ("future", "Invalid as_of_gw: 3"),
+        ("outside", "Invalid as_of_gw: 39"),
+        ("truncated", "GW1 must contain each"),
+        ("duplicate", "GW2 must contain each"),
+        ("null", "non-null integers in team_h_difficulty"),
+        ("column", "Missing required columns: team_a"),
+        ("timestamp", "single UTC observed_at"),
+    ],
+)
+def test_validate_fixture_snapshot_coverage(
+    tmp_path: Path, defect: str, message: str | None
+) -> None:
+    season = _write_live_archive(tmp_path)
+    snapshots = pl.read_parquet(season / "fixture_snapshots.parquet")
+    if defect == "missing":
+        snapshots = snapshots.filter(pl.col("as_of_gw") == 1)
+    elif defect == "empty":
+        snapshots = snapshots.clear()
+    elif defect in ("zero", "future", "outside"):
+        gw = {"zero": 0, "future": 3, "outside": 39}[defect]
+        snapshots = snapshots.with_columns(pl.col("as_of_gw").replace(1, gw))
+    elif defect == "truncated":
+        snapshots = snapshots.filter((pl.col("as_of_gw") != 1) | (pl.col("id") != 4))
+    elif defect == "duplicate":
+        snapshots = snapshots.with_columns(
+            pl.when(pl.col("as_of_gw") == 2).then(1).otherwise(pl.col("id")).alias("id")
+        )
+    elif defect == "null":
+        snapshots = snapshots.with_columns(pl.lit(None).alias("team_h_difficulty"))
+    elif defect == "column":
+        snapshots = snapshots.drop("team_a")
+    elif defect == "timestamp":
+        snapshots = snapshots.with_columns(pl.lit("2026-08-01").alias("observed_at"))
+    snapshots.write_parquet(season / "fixture_snapshots.parquet")
+
+    failures = [
+        check for check in data_health.validate_data_root(tmp_path) if not check.ok
+    ]
+    if message is None:
+        assert not failures
+    else:
+        assert any(
+            check.subject == "2026-27/fixture_snapshots.parquet"
+            and message in check.message
+            for check in failures
+        ), failures
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_validate_data_root_requires_fixture_snapshots_after_season_start(
+    tmp_path: Path, live: bool
+) -> None:
+    season = _write_live_archive(tmp_path)
+    (season / "fixture_snapshots.parquet").unlink()
+    checks = data_health.validate_data_root(
+        tmp_path, seasons=None if live else ["2026-27"]
+    )
+    assert any(
+        not check.ok
+        and check.subject == "2026-27/fixture_snapshots.parquet"
+        and "Snapshot is missing" in check.message
+        for check in checks
+    ), checks
 
 
 def test_validate_data_root_rejects_missing_completed_gameweek(
@@ -1067,7 +1245,7 @@ def test_validate_data_root_accepts_postponed_and_unfinished_fixtures(
 def test_validate_data_root_accepts_completed_round_with_all_postponed_fixtures(
     tmp_path: Path,
 ) -> None:
-    _write_complete_live_archive(
+    season = _write_complete_live_archive(
         tmp_path,
         fixtures_spec=[
             (1, 1, True, 1, 2),
@@ -1077,6 +1255,9 @@ def test_validate_data_root_accepts_completed_round_with_all_postponed_fixtures(
         ],
     )
 
+    # Only GW2 was observed, even though GW1 has the latest player rows.
+    path = season / "fixture_snapshots.parquet"
+    pl.read_parquet(path).filter(pl.col("as_of_gw") == 2).write_parquet(path)
     checks = data_health.validate_data_root(tmp_path)
 
     assert all(check.ok for check in checks), checks

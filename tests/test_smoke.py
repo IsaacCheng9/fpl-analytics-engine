@@ -5,7 +5,7 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-from fpl_analytics_engine import data_health, player, smoke
+from fpl_analytics_engine import data_health, player, refresh, smoke
 
 
 def _row(
@@ -46,6 +46,25 @@ def _row(
 
 
 def _write_enriched(data_root: Path, season: str, rows: list[dict]) -> None:
+    # Fill unused historical rounds without changing the player under test.
+    if season in data_health.BASE_EXPECTED_SEASONS:
+        missing = set(range(1, 39)) - {row["round"] for row in rows}
+        if season == "2022-23":
+            missing.discard(7)
+        rows = rows + [
+            _row(
+                season,
+                round_=gw,
+                element=99,
+                code=909,
+                web_name="Bench",
+                minutes=0,
+                defcon_hit=False if season == "2025-26" else None,
+                defcon_threshold=12 if season == "2025-26" else None,
+                defensive_contribution=0 if season == "2025-26" else None,
+            )
+            for gw in sorted(missing)
+        ]
     season_dir = data_root / season
     season_dir.mkdir(parents=True, exist_ok=True)
     pl.DataFrame(
@@ -325,6 +344,29 @@ def test_smoke_failures_reports_non_null_pre_gw16_rolling_xgi90(
     ]
 
 
+def test_smoke_selects_active_player_by_code_across_name_changes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_valid_smoke_root(tmp_path)
+    path = tmp_path / "2025-26" / "enriched.parquet"
+    pl.read_parquet(path).with_columns(
+        pl.when(pl.col("code") == 500)
+        .then(pl.lit("New name"))
+        .otherwise(pl.col("web_name"))
+        .alias("web_name")
+    ).write_parquet(path)
+    assert smoke.main(["--data-root", str(tmp_path)]) == 0
+    assert "passed for New name." in capsys.readouterr().out
+    assert smoke.smoke_failures(tmp_path, "Saka") == ["Saka was not found in 2025-26."]
+
+
+def test_smoke_fails_if_no_active_cross_season_player(tmp_path: Path) -> None:
+    _write_valid_smoke_root(tmp_path)
+    path = tmp_path / "2025-26" / "enriched.parquet"
+    pl.read_parquet(path).with_columns(pl.lit(0).alias("minutes")).write_parquet(path)
+    assert "No active player" in smoke.smoke_failures(tmp_path)[0]
+
+
 def test_main_prints_ok_and_fail_statuses(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -342,17 +384,17 @@ def test_main_prints_ok_and_fail_statuses(
 def test_main_uses_default_arguments_and_prints_multiple_failures(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    seen: list[tuple[Path, str]] = []
+    seen: list[tuple[Path, str | None]] = []
 
-    def fake_smoke_failures(data_root: Path, player_name: str) -> list[str]:
+    def fake_smoke(data_root: Path, player_name: str | None) -> smoke.SmokeResult:
         seen.append((data_root, player_name))
-        return ["First failure.", "Second failure."]
+        return smoke.SmokeResult(["First failure.", "Second failure."])
 
-    monkeypatch.setattr(smoke, "smoke_failures", fake_smoke_failures)
+    monkeypatch.setattr(smoke, "run_smoke", fake_smoke)
 
     exit_code = smoke.main([])
     assert exit_code == 1
-    assert seen == [(Path("data"), "Saka")]
+    assert seen == [(Path("data"), None)]
     assert capsys.readouterr().out.splitlines() == [
         "[FAIL] First failure.",
         "[FAIL] Second failure.",
@@ -681,3 +723,33 @@ def test_main_prints_defcon_diagnostic_and_blocks_severe_degradation(
     fail_lines = capsys.readouterr().out.splitlines()
     assert len(fail_lines) == 2
     assert all(line.startswith("[FAIL] ") for line in fail_lines)
+
+
+def test_refresh_blocks_publication_on_severe_defcon_degradation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_valid_smoke_root(tmp_path)
+
+    def stage_backfill(data_root: Path, current_season: str | None) -> dict:
+        (data_root / "staged.txt").write_text("unpublished")
+        return {}
+
+    degraded = smoke.LiveDefconDiagnostic(
+        season="2026-27",
+        prior_season="2025-26",
+        max_round=15,
+        predictions=2000,
+        prob_brier_prior=0.13,
+        prob_brier_base=0.13,
+        count_brier_prior=0.13,
+        count_brier_base=0.13,
+        ece_prior=0.1,
+    )
+    monkeypatch.setattr(refresh.backfill, "backfill", stage_backfill)
+    monkeypatch.setattr(smoke, "live_defcon_diagnostic", lambda _root: degraded)
+    results = refresh.run_refresh(
+        refresh.RefreshOptions(data_root=tmp_path, skip_archive=True)
+    )
+    assert not results[-1].ok
+    assert "10-bin ECE severely degraded" in results[-1].message
+    assert not (tmp_path / "staged.txt").exists()

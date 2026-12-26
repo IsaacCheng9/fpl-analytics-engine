@@ -57,6 +57,13 @@ def test_adapt_vaastav_season_maps_keepers() -> None:
     assert out.to_dicts()[0]["position"] == "GK"
 
 
+@pytest.mark.parametrize("position", ["AM", "MNG"])
+def test_adapt_vaastav_season_maps_assistant_managers(position: str) -> None:
+    raw = pl.DataFrame([{**_raw_row(position), "minutes": 0}])
+    out = backfill.adapt_vaastav_season(raw, _players_raw(), "2024-25")
+    assert out["position"].item() == "MNG"
+
+
 def test_adapt_vaastav_season_repairs_corrupt_xgi_and_preserves_rounding() -> None:
     raw = pl.DataFrame(
         [

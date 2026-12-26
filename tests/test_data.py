@@ -44,7 +44,10 @@ def test_load_fixture_snapshots_reads_archived_file(tmp_path: Path) -> None:
         }
     )
     written.write_parquet(tmp_path / "fixture_snapshots.parquet")
-    assert data.load_fixture_snapshots(tmp_path).equals(written)
+    loaded = data.load_fixture_snapshots(tmp_path)
+    assert loaded.schema == data.FIXTURE_SNAPSHOT_SCHEMA
+    assert loaded["observed_at"].to_list() == [None]
+    assert loaded.drop("observed_at").equals(written)
 
 
 def test_enrich_history_casts_stats_and_labels_positions() -> None:
