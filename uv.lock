@@ -160,7 +160,7 @@ wheels = [
 
 [[package]]
 name = "fpl-analytics-engine"
-version = "0.43.14"
+version = "0.43.15"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
