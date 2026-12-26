@@ -878,9 +878,9 @@ export function buildCompareRows(
 		const suffix = season === PARTIAL_SEASON ? " (GW16+)" : "";
 		addNumber(
 			"Season History",
-			`${season} Games`,
-			leftSummary?.games,
-			rightSummary?.games,
+			`${season} Appearances`,
+			leftSummary?.appearances,
+			rightSummary?.appearances,
 			{ format: (value) => fmtNum(value, 0) },
 		);
 		addNumber(

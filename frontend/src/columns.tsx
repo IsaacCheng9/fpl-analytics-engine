@@ -494,7 +494,9 @@ export function buildDefconColumns(
 			},
 		},
 		{
-			...nullableNumericColumn<DefconPlayer, "window_games">("window_games"),
+			...nullableNumericColumn<DefconPlayer, "window_defcon_games">(
+				"window_defcon_games",
+			),
 			header: "Games",
 			cell: heatCell<DefconPlayer>({
 				format: (v) => fmtNum(v, 0),

@@ -1449,6 +1449,7 @@ def test_historical_player_detail_reaches_gw38(
     assert body["team_name"] == "Chelsea"
     assert [summary["season"] for summary in body["seasons"]] == ["2024-25", "2025-26"]
     assert body["seasons"][-1]["games"] == 38
+    assert body["seasons"][-1]["appearances"] == 38
     assert body["seasons"][-1]["points"] == 190
 
 
