@@ -6,7 +6,15 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-from fpl_analytics_engine import app, archive, data, data_health, player, refresh
+from fpl_analytics_engine import (
+    app,
+    archive,
+    data,
+    data_health,
+    fixtures,
+    player,
+    refresh,
+)
 
 
 def _enrichable_bootstrap() -> dict:
@@ -66,9 +74,9 @@ def _fixtures() -> list[dict]:
     ]
 
 
-def test_refresh_without_backfill_builds_valid_current_season(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+@pytest.fixture
+def refresh_events(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    """Serve three gameweeks and let tests finalise them between refreshes."""
     elements = [
         {"id": 1, "code": 101, "web_name": "Saliba", "element_type": 2, "team": 10},
         {"id": 2, "code": 102, "web_name": "Saka", "element_type": 3, "team": 10},
@@ -100,33 +108,42 @@ def test_refresh_without_backfill_builds_valid_current_season(
             {"id": 20, "name": "Chelsea"},
         ],
         "events": [
-            {**event, "deadline_time": event["deadline_time"].replace("2025", "2026")}
-            for event in _enrichable_bootstrap()["events"]
+            {
+                "id": gw,
+                "deadline_time": f"2026-08-{7 * gw:02d}T17:30:00Z",
+                "finished": gw == 1,
+                "data_checked": gw == 1,
+            }
+            for gw in range(1, 4)
         ],
     }
-    complete_fixtures = [
-        {
-            "id": 1,
-            "event": 1,
-            "finished": True,
-            "team_h": 10,
-            "team_a": 20,
-            "team_h_difficulty": 3,
-            "team_a_difficulty": 3,
-        }
-    ]
+    events = bootstrap["events"]
     monkeypatch.setattr(app, "get_fpl_data", lambda: bootstrap)
-    monkeypatch.setattr(app, "get_fixtures", lambda: complete_fixtures)
+    monkeypatch.setattr(
+        app,
+        "get_fixtures",
+        lambda: [
+            {
+                **_fixtures()[0],
+                "id": event["id"],
+                "event": event["id"],
+                "finished": event["finished"],
+            }
+            for event in events
+        ],
+    )
     monkeypatch.setattr(
         app,
         "get_player_history",
         lambda eid: [
             {
-                **_history_row(1, 12),
+                **_history_row(event["id"], 12),
                 "was_home": eid < 20,
                 "starts": 1,
                 "red_cards": 0,
             }
+            for event in events
+            if event["finished"]
         ],
     )
 
@@ -142,6 +159,11 @@ def test_refresh_without_backfill_builds_valid_current_season(
 
     monkeypatch.setattr(refresh.backfill, "backfill", unexpected_backfill)
     monkeypatch.setattr(data_health, "validate_data_root", validate_current)
+    return events
+
+
+@pytest.mark.usefixtures("refresh_events")
+def test_refresh_without_backfill_builds_valid_current_season(tmp_path: Path) -> None:
     results = refresh.run_refresh(
         refresh.RefreshOptions(
             data_root=tmp_path, request_delay=0, skip_backfill=True, skip_smoke=True
@@ -155,6 +177,29 @@ def test_refresh_without_backfill_builds_valid_current_season(
     summaries = player.season_summaries(saka)
     assert summaries["season"].to_list() == ["2026-27"]
     assert summaries["xgi90"][0] == pytest.approx(0.3)
+
+
+def test_refresh_preserves_observations_across_a_skipped_gameweek(
+    tmp_path: Path, refresh_events: list[dict]
+) -> None:
+    options = refresh.RefreshOptions(
+        data_root=tmp_path, request_delay=0, skip_backfill=True, skip_smoke=True
+    )
+    season = tmp_path / "2026-27"
+    first = refresh.run_refresh(options)
+    assert all(step.ok for step in first), first
+    original = data.load_fixture_snapshots(season)
+
+    for event in refresh_events[1:]:
+        event.update(finished=True, data_checked=True)
+    second = refresh.run_refresh(options)
+    assert all(step.ok for step in second), second
+
+    assert set(data.load_enriched(season)["round"]) == {1, 2, 3}
+    snapshots = data.load_fixture_snapshots(season)
+    assert set(snapshots["as_of_gw"]) == {1, 3}
+    assert snapshots.filter(pl.col("as_of_gw") == 1).equals(original)
+    assert fixtures.fixtures_as_of(data.load_fixtures(season), snapshots, 2).is_empty()
 
 
 def test_detect_season_uses_earliest_deadline_year() -> None:

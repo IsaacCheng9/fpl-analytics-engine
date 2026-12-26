@@ -16,6 +16,7 @@ from fpl_analytics_engine.domain import DEFCON_THRESHOLDS
 
 BASE_EXPECTED_SEASONS = ("2022-23", "2023-24", "2024-25", "2025-26")
 DEFCON_START_SEASON = "2025-26"
+FIXTURE_SNAPSHOT_START_SEASON = "2026-27"
 PARTIAL_EXPECTED_STAT_SEASON = "2022-23"
 PARTIAL_EXPECTED_STAT_START_GW = 16
 # Re-export the shared xGI rounding tolerance used by backfill repair.
@@ -1037,19 +1038,32 @@ def _check_history_completeness(
 
 
 def _check_fixture_snapshots(
-    data_dir: Path, fixtures: pl.DataFrame, enriched: pl.DataFrame
+    data_dir: Path,
+    fixtures: pl.DataFrame | None = None,
+    events: pl.DataFrame | None = None,
 ) -> list[HealthCheck]:
-    """Require a complete fixture feed at each archived gameweek cutoff.
+    """Require the latest cutoff and validate each captured fixture feed.
 
-    Allow unscheduled fixtures and observations predating timestamp capture.
-    Compare fixture IDs only, since schedules and ratings change over time.
+    A refresh can span multiple gameweeks. Leave earlier gaps empty because
+    the current schedule and ratings cannot reconstruct past observations.
     """
     path = data_dir / "fixture_snapshots.parquet"
-    if not path.exists():
-        return []
     subject = f"{data_dir.name}/{path.name}"
+    if not path.exists():
+        if data.season_sort_key(data_dir.name) < data.season_sort_key(
+            FIXTURE_SNAPSHOT_START_SEASON
+        ):
+            return []
+        return [_fail(subject, "Snapshot is missing.")]
     try:
         snapshots = data.load_fixture_snapshots(data_dir)
+        if fixtures is None:
+            fixtures = data.load_fixtures(data_dir)
+        if events is None:
+            events = data.load_events(data_dir)
+        completed = archive.completed_gameweek_ids(
+            events.select("id", "finished", "data_checked").drop_nulls("id").to_dicts()
+        )
     except Exception as exc:
         return [_fail(subject, f"Snapshot could not be read: {exc}.")]
 
@@ -1064,28 +1078,24 @@ def _check_fixture_snapshots(
     ]
     if invalid:
         return [_fail(subject, f"Expected non-null integers in {', '.join(invalid)}.")]
-    if (
-        "id" not in fixtures.columns
-        or not fixtures.schema["id"].is_integer()
-        or "round" not in enriched.columns
-        or not enriched.schema["round"].is_integer()
-    ):
-        return [_fail(subject, "Cannot reconcile fixture IDs or gameweeks.")]
+    if "id" not in fixtures.columns or not fixtures.schema["id"].is_integer():
+        return [_fail(subject, "Cannot reconcile fixture IDs.")]
 
     checks = []
     expected_ids = set(fixtures["id"])
-    missing_gws = sorted(
-        set(enriched["round"].drop_nulls()) - set(snapshots["as_of_gw"])
-    )
-    if missing_gws:
+    if not completed:
+        return [_fail(subject, "No completed gameweek for archived history.")]
+    latest = max(completed)
+    if latest not in snapshots["as_of_gw"]:
         checks.append(
             _fail(
-                subject,
-                f"Missing observations for gameweeks: {_format_sample(missing_gws)}.",
+                subject, f"Missing observation for latest completed gameweek: {latest}."
             )
         )
 
     for (gw,), observed in snapshots.group_by("as_of_gw"):
+        if not 1 <= gw <= 38 or gw not in completed:
+            checks.append(_fail(subject, f"Invalid as_of_gw: {gw}."))
         if observed.height != len(expected_ids) or set(observed["id"]) != expected_ids:
             checks.append(
                 _fail(
@@ -1165,7 +1175,8 @@ def _check_live_archive(data_root: Path, season: str) -> list[HealthCheck]:
         else:
             checks.extend(_check_history_completion(enriched, events, enriched_subject))
             checks.extend(_check_history_keys(history, enriched, season))
-            checks.extend(_check_fixture_snapshots(data_dir, fixtures, enriched))
+            if not enriched.is_empty():
+                checks.extend(_check_fixture_snapshots(data_dir, fixtures, events))
     elif not history.is_empty():
         checks.append(_fail(enriched_subject, "Snapshot is missing."))
 
@@ -1375,6 +1386,8 @@ def validate_data_root(
             checks.append(_fail(subject, f"Snapshot could not be read: {exc}."))
             continue
         checks.extend(_check_frame(frame, season))
+        if season != live_season and not frame.is_empty():
+            checks.extend(_check_fixture_snapshots(path.parent))
         # Historical API archives retain raw history, unlike CSV backfills.
         raw_path = path.parent / "player_gw_history.parquet"
         if season != live_season and "fixture" in frame.columns and raw_path.exists():

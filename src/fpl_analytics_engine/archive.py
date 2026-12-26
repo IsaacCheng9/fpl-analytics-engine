@@ -234,7 +234,7 @@ REQUIRED_FIXTURE_SNAPSHOT_SCHEMA_COLUMNS = (
 
 
 def _build_fixture_snapshot(
-    fixtures: pl.DataFrame, observation_gw: int, observed_at: str | None = None
+    fixtures: pl.DataFrame, observation_gw: int, observed_at: str
 ) -> pl.DataFrame:
     """Project and validate fixture rows onto the point-in-time schema."""
     if fixtures.is_empty():
@@ -255,9 +255,7 @@ def _build_fixture_snapshot(
         if column == "as_of_gw":
             continue
         if column == "observed_at":
-            expressions.append(
-                pl.lit(observed_at or datetime.now(UTC).isoformat()).alias(column)
-            )
+            expressions.append(pl.lit(observed_at).alias(column))
         elif column in fixtures.columns:
             expressions.append(pl.col(column).cast(dtype).alias(column))
         else:
