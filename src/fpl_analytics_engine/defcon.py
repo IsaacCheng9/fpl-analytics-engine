@@ -155,7 +155,9 @@ def _estimate_position_priors(
 
     With empirical Bayes the concentration is derived by moment-matching: the
     observed between-player variance in hit rates, minus the binomial sampling
-    component, gives the overdispersion that sets the prior strength.
+    component, gives the overdispersion that sets the prior strength. Keep
+    the fallback for non-positive estimates, as maximum shrinkage worsened
+    binary calibration in both the 2025-26 and 2026-27 GW16 replays.
 
     Args:
         per_player: One row per player with ``position``, ``hits`` and
@@ -484,8 +486,14 @@ def _negbin_at_least(threshold: int, shape: float, prob: float) -> float:
     """Return P(X >= threshold) for X ~ NegativeBinomial(shape, prob).
 
     Computed by summing the PMF over 0..threshold-1 with ``math.lgamma`` so it
-    works for a non-integer shape without SciPy.
+    works for a non-integer shape without SciPy. Treat zero shape or unit
+    success probability as a point mass at zero.
     """
+    if threshold <= 0:
+        return 1.0
+    if shape <= 0 or prob >= 1.0:
+        return 0.0
+
     log_prob = math.log(prob)
     log_complement = math.log1p(-prob)
     cdf = 0.0
@@ -515,7 +523,8 @@ def _gamma_position_priors(
     """Estimate a Gamma(shape, rate) prior on the per-game count per position.
 
     The rate (concentration in games) follows the between-player spread in
-    per-game counts via method of moments, mirroring the binary model.
+    per-game counts via method of moments. A zero mean supplies zero prior
+    counts, leaving room for evidence from a previous season.
     """
     priors: dict[str, tuple[float, float]] = {}
     for position in per_player["position"].unique().to_list():
@@ -533,7 +542,10 @@ def _gamma_position_priors(
                 sampling_var = (mean / rated["games"]).mean()
                 if observed_var is not None and sampling_var is not None:
                     between_var = cast(float, observed_var) - cast(float, sampling_var)
-                    if between_var > 0:
+                    # Cap the limiting rate as the estimated spread vanishes.
+                    if between_var <= 0:
+                        rate = MAX_CONCENTRATION
+                    else:
                         rate = min(
                             max(mean / between_var, MIN_CONCENTRATION),
                             MAX_CONCENTRATION,
