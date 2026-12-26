@@ -220,9 +220,29 @@ def upcoming_fixtures_frame(fixtures_by_team: dict[int, list[dict]]) -> pl.DataF
     return pl.DataFrame(rows, schema=_UPCOMING_FRAME_SCHEMA)
 
 
-def _utc_timestamp(now: datetime) -> str:
-    """Format an aware datetime like FPL's sortable UTC timestamps."""
-    return now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+def _parse_utc(value: str | None) -> datetime | None:
+    """Parse an ISO 8601 timestamp to UTC, or return ``None`` if malformed.
+
+    Treat a timestamp without an offset as UTC, matching the FPL feed.
+    """
+    if value is None:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
+    except ValueError, OverflowError:
+        return None
+
+
+def _utc_times(timestamps: pl.Series) -> pl.Series:
+    """Parse a timestamp column to UTC datetimes, nulling malformed values."""
+    return pl.Series(
+        timestamps.name,
+        [_parse_utc(value) for value in timestamps.cast(pl.String)],
+        dtype=pl.Datetime("us", "UTC"),
+    )
 
 
 def next_actionable_event(
@@ -234,7 +254,8 @@ def next_actionable_event(
     both fields from that same row so ``next_gw`` and ``next_deadline`` never
     disagree. When ``now`` is given and the flagged deadline has already
     passed, advance to the earliest event with a future deadline so stale
-    metadata never points at a locked gameweek. Return ``(None, None)`` when
+    metadata never points at a locked gameweek. Treat malformed deadlines as
+    unknown rather than reporting them. Return ``(None, None)`` when
     ``events`` is empty, lacks valid flag/id columns, has no flagged upcoming
     event, or every deadline has passed.
 
@@ -265,12 +286,14 @@ def next_actionable_event(
         upcoming = upcoming.sort("id")
 
     if now is not None and "deadline_time" in upcoming.columns:
-        cutoff = _utc_timestamp(now)
-        flagged_deadline = upcoming["deadline_time"].cast(pl.String)[0]
-        if flagged_deadline is not None and flagged_deadline <= cutoff:
-            upcoming = events.filter(
-                pl.col("deadline_time").cast(pl.String) > cutoff
-            ).sort("deadline_time")
+        flagged_deadline = _utc_times(upcoming["deadline_time"])[0]
+        if flagged_deadline is not None and flagged_deadline <= now:
+            deadlines = _utc_times(events["deadline_time"]).alias("_deadline")
+            upcoming = (
+                events.with_columns(deadlines)
+                .filter(pl.col("_deadline") > now.astimezone(UTC))
+                .sort("_deadline")
+            )
             if has_id:
                 upcoming = upcoming.filter(pl.col("id").is_not_null())
             if upcoming.is_empty():
@@ -284,6 +307,8 @@ def next_actionable_event(
         upcoming["deadline_time"][0] if "deadline_time" in upcoming.columns else None
     )
     next_deadline = str(deadline_val) if deadline_val is not None else None
+    if _parse_utc(next_deadline) is None:
+        next_deadline = None
     return next_gw, next_deadline
 
 
@@ -322,9 +347,33 @@ def current_gw(events: pl.DataFrame, now: datetime) -> int | None:
     if events.schema.get("is_current") == pl.Boolean:
         is_current = is_current | pl.col("is_current").fill_null(False)
     if "deadline_time" in events.columns:
-        deadline = pl.col("deadline_time").cast(pl.String)
-        is_current = is_current | (deadline <= _utc_timestamp(now)).fill_null(False)
+        passed = _utc_times(events["deadline_time"]) <= now.astimezone(UTC)
+        is_current = is_current | pl.lit(passed.fill_null(False))
     return cast(int | None, events.filter(is_current)["id"].max())
+
+
+def planning_start_gw(events: pl.DataFrame, now: datetime) -> int | None:
+    """Return the first gameweek that managers can still plan for.
+
+    Prefer the next actionable gameweek. When none remains, start after the
+    current gameweek so an exhausted schedule yields a gameweek beyond the
+    season, which has no fixtures, instead of exposing locked ones.
+
+    Args:
+        events: Gameweek metadata from the live bootstrap or
+            ``events.parquet``.
+        now: Aware current time compared against each deadline.
+
+    Returns:
+        The first unlocked gameweek number, which exceeds the final gameweek
+        once every deadline has passed, or ``None`` when the metadata
+        identifies neither a next nor a current gameweek.
+    """
+    next_gw = next_actionable_gw(events, now)
+    if next_gw is not None:
+        return next_gw
+    current = current_gw(events, now)
+    return current + 1 if current is not None else None
 
 
 def _filter_current_unstarted(
@@ -359,7 +408,7 @@ def _filter_current_unstarted(
         scheduled = scheduled.filter(pl.col("event") >= window_start_gw)
     if now is not None:
         scheduled = scheduled.filter(
-            pl.col("kickoff_time").cast(pl.String) > _utc_timestamp(now)
+            _utc_times(scheduled["kickoff_time"]) > now.astimezone(UTC)
         )
     return scheduled
 

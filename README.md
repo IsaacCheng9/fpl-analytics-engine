@@ -318,9 +318,11 @@ non-commercial use.
 
 - **Live data** – FPL's `bootstrap-static` response is cached for 15 minutes. If
   a request fails, the API serves the last good response, or the committed
-  `players.parquet` and `events.parquet`. Either way, the next gameweek moves on
-  as soon as a deadline passes. The deployed app also caches player and metadata
-  responses at the edge.
+  `players.parquet` and `events.parquet`. Either way, the API moves on to the
+  next gameweek as soon as a deadline passes. The deployed app also caches
+  player and metadata responses at the edge for 15 minutes, then may serve them
+  stale for up to another hour while it refreshes them, so the dashboard can
+  briefly show the previous gameweek.
 - **Archived data** – updates only after a data refresh and redeployment
 - **Squad picks** – transfers made since the deadline do not appear. Automatic
   substitutions are undone, so the starting XI matches the manager's selection
@@ -386,6 +388,7 @@ Vercel mounts these routes under `/api`, such as `/api/players/form`.
 - **Current context** – combines live player data with archived fixtures. The
   fixture strip and average FDR cover five gameweeks from the next deadline,
   and the next fixture is the club's earliest match from that deadline onwards.
+  Both are empty once the final deadline has passed.
 - **Preseason** – current-season analytics and team imports return HTTP 409
   until GW1 is finalised, while `/players/current-context` keeps working
 

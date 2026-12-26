@@ -1167,6 +1167,51 @@ def test_current_context_skips_locked_fixtures_from_stale_metadata(
     assert [f["gw"] for f in row["next_fixtures"]] == [6]
 
 
+@pytest.mark.parametrize("flag", ["is_next", "is_current"])
+def test_current_context_has_no_fixtures_after_final_deadline(
+    current_context_client: TestClient, flag: str
+) -> None:
+    # FPL keeps GW38 flagged as next until it processes the deadline.
+    events = pl.DataFrame(
+        [
+            _event(37, "2027-05-23T12:30:00Z", current=flag == "is_next"),
+            _event(
+                38,
+                "2027-05-30T13:30:00Z",
+                current=flag == "is_current",
+                next_=flag == "is_next",
+            ),
+        ]
+    )
+    api.app.dependency_overrides[api.get_events] = lambda: events
+    feed = api.app.dependency_overrides[api.get_fixtures_data]().with_columns(
+        pl.lit(38, dtype=pl.Int64).alias("event"),
+        pl.lit("2027-05-30T15:00:00Z").alias("kickoff_time"),
+        pl.lit(False).alias("finished"),
+        pl.lit(False).alias("started"),
+    )
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: feed
+
+    if flag == "is_next":
+        _set_clock(datetime(2027, 5, 30, 13, 29, tzinfo=UTC))
+        row = current_context_client.get("/players/current-context").json()[0]
+        assert row["next_fixture_gw"] == 38
+
+    # The final deadline has passed, but GW38 has not kicked off.
+    _set_clock(datetime(2027, 5, 30, 13, 30, tzinfo=UTC))
+    meta = current_context_client.get("/").json()
+    assert meta["next_gw"] is None
+    assert meta["next_deadline"] is None
+    rows = current_context_client.get("/players/current-context").json()
+    assert rows
+    for row in rows:
+        assert row["next_fixtures"] == []
+        assert row["next_fixture_gw"] is None
+        assert row["next_opponent_name"] is None
+        assert row["next_fdr"] is None
+        assert row["avg_fdr"] is None
+
+
 def test_form_endpoint_ranks_every_player_by_projection(client: TestClient) -> None:
     body = client.get("/players/form", params={"window": 2}).json()
     names = [row["web_name"] for row in body]

@@ -658,6 +658,70 @@ def test_next_actionable_event_advances_past_stale_deadlines() -> None:
     assert fixtures.next_actionable_event(events) == (17, "2026-12-26T11:00:00Z")
 
 
+def test_deadlines_compare_by_instant_and_reject_malformed_values() -> None:
+    # GW17 locks at 11:00 UTC and GW18 at 12:00 UTC, despite sorting later.
+    events = pl.DataFrame(
+        {
+            "id": [17, 18, 19],
+            "deadline_time": [
+                "2026-12-26T12:00:00+01:00",
+                "2026-12-26T14:00:00+02:00",
+                "not-a-timestamp",
+            ],
+            "is_next": [True, False, False],
+        }
+    )
+    before = datetime(2026, 12, 26, 10, 59, tzinfo=UTC)
+    after = datetime(2026, 12, 26, 11, tzinfo=UTC)
+    over = datetime(2026, 12, 26, 12, tzinfo=UTC)
+
+    assert fixtures.next_actionable_gw(events, before) == 17
+    assert fixtures.next_actionable_gw(events, after) == 18
+    assert fixtures.next_actionable_gw(events, over) is None
+    assert fixtures.current_gw(events, before) is None
+    assert fixtures.current_gw(events, after) == 17
+    assert fixtures.current_gw(events, over) == 18
+
+    malformed = pl.DataFrame(
+        {"id": [19], "deadline_time": ["not-a-timestamp"], "is_next": [True]}
+    )
+    assert fixtures.next_actionable_event(malformed, over) == (19, None)
+
+
+def test_current_fixtures_compare_kickoffs_by_instant() -> None:
+    feed = pl.DataFrame(
+        [
+            _scheduled_fixture(5, id=1, kickoff_time="2026-09-19T15:00:00+01:00"),
+            _scheduled_fixture(5, id=2, kickoff_time="not-a-timestamp"),
+        ]
+    )
+
+    def is_empty(hour: int, minute: int) -> bool:
+        now = datetime(2026, 9, 19, hour, minute, tzinfo=UTC)
+        return fixtures.current_team_fixture_difficulty(feed, now=now).is_empty()
+
+    assert not is_empty(13, 59)
+    assert is_empty(14, 0)
+
+
+def test_planning_start_gw_distinguishes_exhausted_from_unusable_events() -> None:
+    events = pl.DataFrame(
+        {
+            "id": [37, 38],
+            "deadline_time": ["2027-05-23T12:30:00Z", "2027-05-30T13:30:00Z"],
+            "is_next": [False, True],
+        }
+    )
+    before = datetime(2027, 5, 30, 13, 29, tzinfo=UTC)
+    after = datetime(2027, 5, 30, 13, 30, tzinfo=UTC)
+
+    assert fixtures.planning_start_gw(events, before) == 38
+    assert fixtures.planning_start_gw(events, after) == 39
+    assert fixtures.planning_start_gw(events.drop("is_next"), after) == 39
+    assert fixtures.planning_start_gw(pl.DataFrame(), after) is None
+    assert fixtures.planning_start_gw(events.select("id"), after) is None
+
+
 def test_current_gw_combines_flag_with_passed_deadlines() -> None:
     events = pl.DataFrame(
         {

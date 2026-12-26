@@ -749,8 +749,8 @@ def _latest_gw(history: pl.DataFrame) -> int:
     return cast(int, history["round"].max())
 
 
-def _resolve_actionable_gw(events: pl.DataFrame, now: datetime) -> int | None:
-    """Return the actionable deadline GW, avoiding real events under overrides.
+def _resolve_planning_start_gw(events: pl.DataFrame, now: datetime) -> int | None:
+    """Return the first unlocked GW, avoiding real events under overrides.
 
     When a caller overrides ``get_fixtures_data`` without also overriding
     ``get_events`` or ``get_bootstrap_fetcher``, ignore the real events so
@@ -760,7 +760,7 @@ def _resolve_actionable_gw(events: pl.DataFrame, now: datetime) -> int | None:
         {get_events, get_bootstrap_fetcher} & app.dependency_overrides.keys()
     ):
         return None
-    return fixtures.next_actionable_gw(events, now)
+    return fixtures.planning_start_gw(events, now)
 
 
 def _require_current_history(history: pl.DataFrame) -> None:
@@ -1403,9 +1403,9 @@ def players_current_context(
     earliest future kickoff that managers can still plan for, independently of
     any analytical as-of gameweek, so gameweeks past their deadline never
     appear. Aggregate difficulty and ``next_fixtures`` cover five gameweeks
-    anchored at the next actionable deadline gameweek (falling back to the
-    gameweek of the earliest future kickoff when event metadata has no
-    upcoming deadline).
+    anchored at the next actionable deadline gameweek. Once every deadline has
+    passed there are no upcoming fixtures, while unusable event metadata falls
+    back to the gameweek of the earliest future kickoff.
     """
     if players.is_empty() or "id" not in players.columns:
         return []
@@ -1451,13 +1451,13 @@ def players_current_context(
         ),
         *_live_status_exprs(raw_players),
     )
-    actionable_gw = _resolve_actionable_gw(events, now)
+    start_gw = _resolve_planning_start_gw(events, now)
     fdr = fixtures.current_team_fixture_difficulty(
-        fixtures_data, window_start_gw=actionable_gw, now=now
+        fixtures_data, window_start_gw=start_gw, now=now
     )
     upcoming = fixtures.upcoming_fixtures_frame(
         fixtures.current_team_upcoming_fixtures(
-            fixtures_data, teams, window_start_gw=actionable_gw, now=now
+            fixtures_data, teams, window_start_gw=start_gw, now=now
         )
     )
     club_matches = fixtures.club_completed_matches(fixtures_data)
