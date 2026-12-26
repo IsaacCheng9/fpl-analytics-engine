@@ -1,5 +1,8 @@
 """Tests for the FPL data-fetching layer."""
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
 import pytest
 import requests
 
@@ -32,7 +35,7 @@ def test_get_fpl_data_returns_decoded_json(
         assert timeout == app.REQUEST_TIMEOUT_SECONDS
         return fake_response
 
-    monkeypatch.setattr(app.SESSION, "get", fake_get)
+    monkeypatch.setattr(app._get_session(), "get", fake_get)
 
     result = app.get_fpl_data()
 
@@ -51,7 +54,7 @@ def test_get_player_history_returns_history_list(
         assert "element-summary/100/" in url
         return _FakeResponse(payload)
 
-    monkeypatch.setattr(app.SESSION, "get", fake_get)
+    monkeypatch.setattr(app._get_session(), "get", fake_get)
 
     assert app.get_player_history(100) == history
 
@@ -65,7 +68,7 @@ def test_get_fixtures_returns_fixture_list(
         assert url == app.FIXTURES_ENDPOINT
         return _FakeResponse(payload)
 
-    monkeypatch.setattr(app.SESSION, "get", fake_get)
+    monkeypatch.setattr(app._get_session(), "get", fake_get)
 
     assert app.get_fixtures() == payload
 
@@ -80,7 +83,7 @@ def test_get_entry_event_picks_returns_public_entry_picks(
         assert "entry/123/event/4/picks/" in url
         return _FakeResponse(payload)
 
-    monkeypatch.setattr(app.SESSION, "get", fake_get)
+    monkeypatch.setattr(app._get_session(), "get", fake_get)
 
     assert app.get_entry_event_picks(123, 4) == payload
 
@@ -97,7 +100,7 @@ def test_get_json_retries_on_transient_failure(
             raise requests.ConnectionError("transient")
         return _FakeResponse(payload)
 
-    monkeypatch.setattr(app.SESSION, "get", flaky_get)
+    monkeypatch.setattr(app._get_session(), "get", flaky_get)
     # Avoid real backoff sleeps during the test.
     monkeypatch.setattr(app.time, "sleep", lambda _seconds: None)
 
@@ -120,7 +123,7 @@ def test_get_json_does_not_retry_client_http_errors(
         response.status_code = status_code
         raise requests.HTTPError(f"{status_code} error", response=response)
 
-    monkeypatch.setattr(app.SESSION, "get", failing_get)
+    monkeypatch.setattr(app._get_session(), "get", failing_get)
     monkeypatch.setattr(app.time, "sleep", sleeps.append)
 
     with pytest.raises(requests.HTTPError):
@@ -145,7 +148,7 @@ def test_get_json_retries_rate_limit_and_server_http_errors(
             raise requests.HTTPError(f"{status_code} error", response=response)
         return _FakeResponse(payload)
 
-    monkeypatch.setattr(app.SESSION, "get", flaky_get)
+    monkeypatch.setattr(app._get_session(), "get", flaky_get)
     monkeypatch.setattr(app.time, "sleep", lambda _seconds: None)
 
     assert app._get_json("https://example.test/") == payload
@@ -162,7 +165,7 @@ def test_get_fpl_bootstrap_live_uses_short_timeout_and_no_retries(
         seen.append((url, timeout))
         return _FakeResponse(payload)
 
-    monkeypatch.setattr(app.SESSION, "get", fake_get)
+    monkeypatch.setattr(app._get_session(), "get", fake_get)
 
     assert app.get_fpl_bootstrap_live() == payload
     assert app.get_fpl_bootstrap_live(timeout=1.5) == payload
@@ -191,7 +194,7 @@ def test_get_fpl_bootstrap_live_fails_fast_without_backoff(
         assert timeout == app.LIVE_BOOTSTRAP_TIMEOUT_SECONDS
         raise exc
 
-    monkeypatch.setattr(app.SESSION, "get", failing_get)
+    monkeypatch.setattr(app._get_session(), "get", failing_get)
     monkeypatch.setattr(app.time, "sleep", sleeps.append)
 
     with pytest.raises(type(exc)):
@@ -204,3 +207,56 @@ def test_get_fpl_bootstrap_live_fails_fast_without_backoff(
 def test_get_json_rejects_non_positive_max_retries() -> None:
     with pytest.raises(ValueError, match="max_retries"):
         app._get_json("https://example.test/", max_retries=0)
+
+
+def test_sessions_are_reused_within_a_thread_and_isolated_across_threads() -> None:
+    # Hold every worker at the barrier so the pool must use distinct threads.
+    barrier = Barrier(3, timeout=5)
+
+    def sessions() -> tuple[requests.Session, requests.Session]:
+        barrier.wait()
+        return app._get_session(), app._get_session()
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futures = [pool.submit(sessions) for _ in range(3)]
+        pairs = [future.result() for future in futures]
+
+    assert all(first is second for first, second in pairs)
+    distinct = {id(first) for first, _ in pairs} | {id(app._get_session())}
+    assert len(distinct) == 4
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        requests.Timeout("stalled"),
+        requests.HTTPError("503 error", response=None),
+    ],
+)
+def test_entry_event_picks_fail_faster_than_bulk_fetches(
+    monkeypatch: pytest.MonkeyPatch, exc: requests.RequestException
+) -> None:
+    timeouts: list[float] = []
+    sleeps: list[float] = []
+
+    def failing_get(url: str, headers: dict, timeout: float) -> _FakeResponse:
+        timeouts.append(timeout)
+        raise exc
+
+    monkeypatch.setattr(app._get_session(), "get", failing_get)
+    monkeypatch.setattr(app.time, "sleep", sleeps.append)
+
+    with pytest.raises(type(exc)):
+        app.get_entry_event_picks(123, 4)
+    assert timeouts == [app.ENTRY_PICKS_TIMEOUT_SECONDS] * 2
+    assert sleeps == [app.ENTRY_PICKS_RETRY_BACKOFF_SECONDS]
+    # Bound the whole interactive import below a typical serverless timeout.
+    assert sum(timeouts) + sum(sleeps) < 10
+
+    # Bulk fetches keep the patient retry policy.
+    timeouts.clear()
+    sleeps.clear()
+    with pytest.raises(type(exc)):
+        app.get_fixtures()
+    assert timeouts == [10, 10, 10]
+    assert sleeps == [2.0, 4.0]
