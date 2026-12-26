@@ -13,7 +13,7 @@ def _row(
     code: int = 999,
     xg: float | None = None,
     xa: float | None = None,
-    xgi: float = 0.0,
+    xgi: float | None = 0.0,
     minutes: int = 90,
     points: int = 2,
     value: int = 50,
@@ -27,8 +27,8 @@ def _row(
         "minutes": minutes,
         "total_points": points,
         "value": value,
-        "expected_goals": xgi / 2 if xg is None else xg,
-        "expected_assists": xgi / 2 if xa is None else xa,
+        "expected_goals": xgi / 2 if xg is None and xgi is not None else xg,
+        "expected_assists": xgi / 2 if xa is None and xgi is not None else xa,
         "expected_goal_involvements": xgi,
         "defcon_hit": defcon_hit,
         "defensive_contribution": defcon,
@@ -189,6 +189,38 @@ def test_player_defcon_metrics_exclude_zero_minute_rows() -> None:
 
     summary = player.season_summaries(frame).to_dicts()[0]
     assert summary["defcon_hit_rate"] == pytest.approx(0.5)
+
+
+def test_expected_rates_use_only_each_stats_observed_minutes() -> None:
+    # GW2 misses every expected stat, while GW3 misses only xA.
+    frame = _frame(
+        [
+            _row(1, xg=0.4, xa=0.2, xgi=0.6),
+            _row(2, xgi=None),
+            _row(3, xg=0.8, xa=0.0, xgi=1.0),
+        ]
+    ).with_columns(
+        pl.when(pl.col("round") != 3)
+        .then(pl.col("expected_assists"))
+        .alias("expected_assists")
+    )
+
+    closing = player.player_gameweeks(frame, window=3).row(-1, named=True)
+    summary = player.season_summaries(frame).row(0, named=True)
+
+    for prefix, row in (("rolling_", closing), ("", summary)):
+        assert row[f"{prefix}xg90"] == pytest.approx(0.6)
+        assert row[f"{prefix}xa90"] == pytest.approx(0.2)
+        assert row[f"{prefix}xgi90"] == pytest.approx(0.8)
+
+
+def test_season_summaries_price_doubles_at_the_latest_kickoff() -> None:
+    late = _row(2, points=6, value=60) | {"kickoff_time": "2025-08-27T19:00:00Z"}
+    early = _row(2, points=4, value=50) | {"kickoff_time": "2025-08-23T14:00:00Z"}
+
+    for rows in ([late, early], [early, late]):
+        summary = player.season_summaries(_frame(rows)).row(0, named=True)
+        assert summary["points_per_million"] == pytest.approx(10 / 6.0)
 
 
 def test_player_gameweeks_attaches_match_context_with_season_teams() -> None:

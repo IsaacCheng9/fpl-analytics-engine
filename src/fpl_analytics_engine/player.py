@@ -15,6 +15,11 @@ from fpl_analytics_engine.domain import (
 )
 
 DEFAULT_ROLLING_WINDOW = 5
+_ATTACKING_STATS = {
+    "xg": "expected_goals",
+    "xa": "expected_assists",
+    "xgi": "expected_goal_involvements",
+}
 _OPTIONAL_MATCH_COLUMNS = {
     "was_home": pl.Boolean,
     "goals_scored": pl.Int64,
@@ -28,6 +33,21 @@ def _has_expected_stats() -> pl.Expr:
     return (pl.col("season") != PARTIAL_EXPECTED_STAT_SEASON) | (
         pl.col("round") >= PARTIAL_EXPECTED_STAT_START_GW
     )
+
+
+def _observed(column: str) -> pl.Expr:
+    """Return whether a row has a usable value for one expected stat."""
+    return _has_expected_stats() & pl.col(column).is_not_null()
+
+
+def _match_order(frame: pl.DataFrame) -> list[str]:
+    """Return the columns that put one player's season in playing order."""
+    return [name for name in ("round", "kickoff_time") if name in frame.columns]
+
+
+def _per_90(total: str, minutes: str) -> pl.Expr:
+    """Build a per-90 rate that is null when no minutes were observed."""
+    return pl.when(pl.col(minutes) > 0).then(pl.col(total) / pl.col(minutes) * 90)
 
 
 def _attach_match_context(
@@ -95,31 +115,24 @@ def player_gameweeks(
         gameweeks. Every fixture in a double gameweek shares the same
         end-of-gameweek rolling figures.
     """
-    sort_columns = ["round"]
-    if "kickoff_time" in season_history.columns:
-        sort_columns.append("kickoff_time")
-
-    has_expected_stats = _has_expected_stats()
+    window_size = f"{window}i"
     result = (
-        season_history.sort(sort_columns)
+        season_history.sort(_match_order(season_history))
         .with_columns(
             (pl.col("value") / 10).alias("price"),
-            pl.when(has_expected_stats)
-            .then(pl.col("expected_goals"))
-            .otherwise(None)
-            .alias("expected_goals"),
-            pl.when(has_expected_stats)
-            .then(pl.col("expected_assists"))
-            .otherwise(None)
-            .alias("expected_assists"),
-            pl.when(has_expected_stats)
-            .then(pl.col("expected_goal_involvements"))
-            .otherwise(None)
-            .alias("expected_goal_involvements"),
-            pl.when(has_expected_stats)
-            .then(pl.col("minutes"))
-            .otherwise(0)
-            .alias("_expected_minutes"),
+            *(
+                pl.when(_observed(column)).then(pl.col(column)).alias(column)
+                for column in _ATTACKING_STATS.values()
+            ),
+            # Pair each stat with only the minutes it was observed over, so a
+            # missing value never dilutes the rolling rate.
+            *(
+                pl.when(_observed(column))
+                .then(pl.col("minutes"))
+                .otherwise(0)
+                .alias(f"_{metric}_minutes")
+                for metric, column in _ATTACKING_STATS.items()
+            ),
             # Exclude 0-minute rows from rolling DefCon averages while keeping
             # the raw per-gameweek defensive_contribution column intact.
             pl.when(pl.col("minutes") > 0)
@@ -128,46 +141,36 @@ def player_gameweeks(
             .alias("_appeared_defcon"),
         )
         .with_columns(
-            pl.col("expected_goals")
-            .rolling_sum_by("round", window_size=f"{window}i", min_samples=1)
-            .alias("_rolling_xg"),
-            pl.col("expected_assists")
-            .rolling_sum_by("round", window_size=f"{window}i", min_samples=1)
-            .alias("_rolling_xa"),
-            pl.col("expected_goal_involvements")
-            .rolling_sum_by("round", window_size=f"{window}i", min_samples=1)
-            .alias("_rolling_xgi"),
-            pl.col("_expected_minutes")
-            .rolling_sum_by("round", window_size=f"{window}i", min_samples=1)
-            .alias("_rolling_expected_min"),
+            *(
+                pl.col(column)
+                .rolling_sum_by("round", window_size=window_size, min_samples=1)
+                .alias(f"_rolling_{metric}")
+                for metric, column in _ATTACKING_STATS.items()
+            ),
+            *(
+                pl.col(f"_{metric}_minutes")
+                .rolling_sum_by("round", window_size=window_size, min_samples=1)
+                .alias(f"_rolling_{metric}_minutes")
+                for metric in _ATTACKING_STATS
+            ),
             # Mean defensive-contribution count per appearance - a continuous
             # trend that stays informative below the points threshold, unlike a
             # hit-rate that is flat at 0 for most attacking players.
             pl.col("_appeared_defcon")
-            .rolling_mean_by("round", window_size=f"{window}i", min_samples=1)
+            .rolling_mean_by("round", window_size=window_size, min_samples=1)
             .alias("rolling_defcon"),
         )
         .with_columns(
-            pl.when(pl.col("_rolling_expected_min") > 0)
-            .then(pl.col("_rolling_xg") / pl.col("_rolling_expected_min") * 90)
-            .otherwise(None)
-            .alias("rolling_xg90"),
-            pl.when(pl.col("_rolling_expected_min") > 0)
-            .then(pl.col("_rolling_xa") / pl.col("_rolling_expected_min") * 90)
-            .otherwise(None)
-            .alias("rolling_xa90"),
-            pl.when(pl.col("_rolling_expected_min") > 0)
-            .then(pl.col("_rolling_xgi") / pl.col("_rolling_expected_min") * 90)
-            .otherwise(None)
-            .alias("rolling_xgi90"),
+            _per_90(f"_rolling_{metric}", f"_rolling_{metric}_minutes").alias(
+                f"rolling_{metric}90"
+            )
+            for metric in _ATTACKING_STATS
         )
         .drop(
-            "_expected_minutes",
             "_appeared_defcon",
-            "_rolling_xg",
-            "_rolling_xa",
-            "_rolling_xgi",
-            "_rolling_expected_min",
+            *(f"_{metric}_minutes" for metric in _ATTACKING_STATS),
+            *(f"_rolling_{metric}" for metric in _ATTACKING_STATS),
+            *(f"_rolling_{metric}_minutes" for metric in _ATTACKING_STATS),
         )
     )
     return _attach_match_context(result, teams)
@@ -181,39 +184,33 @@ def season_summaries(player_history: pl.DataFrame) -> pl.DataFrame:
 
     Returns:
         One row per season with full-season games, minutes, points, points per
-        million, expected attacking output per 90, and DefCon hit-rate (null
-        where DefCon data does not exist), sorted by season. Expected-stat rates
-        for 2022-23 use only GW16 onward because the archive has no expected
-        stats before then.
+        million at the closing price, expected attacking output per 90, and
+        DefCon hit-rate (null where DefCon data does not exist), sorted by season.
+        Expected-stat rates use only the minutes where each stat was observed,
+        so 2022-23 counts GW16 onward because the archive has no expected stats
+        before then.
     """
-    has_expected_stats = _has_expected_stats()
     return (
         player_history.group_by("season")
         .agg(
             pl.len().alias("games"),
             pl.col("minutes").sum().alias("minutes"),
             pl.col("total_points").sum().alias("points"),
-            pl.when(has_expected_stats)
-            .then(pl.col("minutes"))
-            .otherwise(0)
-            .sum()
-            .alias("_expected_minutes"),
-            pl.when(has_expected_stats)
-            .then(pl.col("expected_goals"))
-            .otherwise(0)
-            .sum()
-            .alias("_xg"),
-            pl.when(has_expected_stats)
-            .then(pl.col("expected_assists"))
-            .otherwise(0)
-            .sum()
-            .alias("_xa"),
-            pl.when(has_expected_stats)
-            .then(pl.col("expected_goal_involvements"))
-            .otherwise(0)
-            .sum()
-            .alias("_xgi"),
-            (pl.col("value").sort_by("round").last() / 10).alias("_price"),
+            *(
+                pl.col(column).filter(_observed(column)).sum().alias(f"_{metric}")
+                for metric, column in _ATTACKING_STATS.items()
+            ),
+            *(
+                pl.col("minutes")
+                .filter(_observed(column))
+                .sum()
+                .alias(f"_{metric}_minutes")
+                for metric, column in _ATTACKING_STATS.items()
+            ),
+            # Order doubles by kickoff so the later fixture sets the price.
+            (pl.col("value").sort_by(_match_order(player_history)).last() / 10).alias(
+                "_price"
+            ),
             pl.col("defcon_hit")
             .filter(pl.col("minutes") > 0)
             .sum()
@@ -224,18 +221,10 @@ def season_summaries(player_history: pl.DataFrame) -> pl.DataFrame:
             .alias("_defcon_games"),
         )
         .with_columns(
-            pl.when(pl.col("_expected_minutes") > 0)
-            .then(pl.col("_xg") / pl.col("_expected_minutes") * 90)
-            .otherwise(None)
-            .alias("xg90"),
-            pl.when(pl.col("_expected_minutes") > 0)
-            .then(pl.col("_xa") / pl.col("_expected_minutes") * 90)
-            .otherwise(None)
-            .alias("xa90"),
-            pl.when(pl.col("_expected_minutes") > 0)
-            .then(pl.col("_xgi") / pl.col("_expected_minutes") * 90)
-            .otherwise(None)
-            .alias("xgi90"),
+            *(
+                _per_90(f"_{metric}", f"_{metric}_minutes").alias(f"{metric}90")
+                for metric in _ATTACKING_STATS
+            ),
             pl.when(pl.col("_price") > 0)
             .then(pl.col("points") / pl.col("_price"))
             .otherwise(None)
@@ -247,12 +236,10 @@ def season_summaries(player_history: pl.DataFrame) -> pl.DataFrame:
         )
         .sort("season")
         .drop(
-            "_expected_minutes",
-            "_xg",
-            "_xa",
-            "_xgi",
             "_price",
             "_defcon_hits",
             "_defcon_games",
+            *(f"_{metric}" for metric in _ATTACKING_STATS),
+            *(f"_{metric}_minutes" for metric in _ATTACKING_STATS),
         )
     )
