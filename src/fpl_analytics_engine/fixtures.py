@@ -13,6 +13,7 @@ from typing import cast
 import polars as pl
 
 DEFAULT_HORIZON = 5
+_UTC_DTYPE = pl.Datetime("us", "UTC")
 
 # Per-team-per-fixture schema, used to build an empty frame when no fixtures
 # fall in the window (e.g. asking past the final gameweek).
@@ -20,7 +21,7 @@ _FIXTURE_SCHEMA = {
     "team": pl.Int64,
     "opponent": pl.Int64,
     "event": pl.Int64,
-    "kickoff_time": pl.String,
+    "kickoff_time": _UTC_DTYPE,
     "fixture_order": pl.Int64,
     "was_home": pl.Boolean,
     "difficulty": pl.Int64,
@@ -220,6 +221,13 @@ def upcoming_fixtures_frame(fixtures_by_team: dict[int, list[dict]]) -> pl.DataF
     return pl.DataFrame(rows, schema=_UPCOMING_FRAME_SCHEMA)
 
 
+def _as_utc(moment: datetime) -> datetime:
+    """Convert a datetime to UTC, treating a naive value as already UTC."""
+    if moment.tzinfo is None:
+        return moment.replace(tzinfo=UTC)
+    return moment.astimezone(UTC)
+
+
 def _parse_utc(value: str | None) -> datetime | None:
     """Parse an ISO 8601 timestamp to UTC, or return ``None`` if malformed.
 
@@ -228,10 +236,7 @@ def _parse_utc(value: str | None) -> datetime | None:
     if value is None:
         return None
     try:
-        parsed = datetime.fromisoformat(value)
-        if parsed.tzinfo is None:
-            return parsed.replace(tzinfo=UTC)
-        return parsed.astimezone(UTC)
+        return _as_utc(datetime.fromisoformat(value))
     except ValueError, OverflowError:
         return None
 
@@ -241,7 +246,7 @@ def _utc_times(timestamps: pl.Series) -> pl.Series:
     return pl.Series(
         timestamps.name,
         [_parse_utc(value) for value in timestamps.cast(pl.String)],
-        dtype=pl.Datetime("us", "UTC"),
+        dtype=_UTC_DTYPE,
     )
 
 
@@ -262,7 +267,7 @@ def next_actionable_event(
     Args:
         events: Gameweek metadata from the live bootstrap or
             ``events.parquet``.
-        now: Optional aware current time used to detect stale flags.
+        now: Optional current time used to detect stale flags.
 
     Returns:
         Tuple of ``(next_gw, next_deadline)``, either of which may be ``None``.
@@ -287,11 +292,11 @@ def next_actionable_event(
 
     if now is not None and "deadline_time" in upcoming.columns:
         flagged_deadline = _utc_times(upcoming["deadline_time"])[0]
-        if flagged_deadline is not None and flagged_deadline <= now:
+        if flagged_deadline is not None and flagged_deadline <= _as_utc(now):
             deadlines = _utc_times(events["deadline_time"]).alias("_deadline")
             upcoming = (
                 events.with_columns(deadlines)
-                .filter(pl.col("_deadline") > now.astimezone(UTC))
+                .filter(pl.col("_deadline") > _as_utc(now))
                 .sort("_deadline")
             )
             if has_id:
@@ -318,7 +323,7 @@ def next_actionable_gw(events: pl.DataFrame, now: datetime | None = None) -> int
     Args:
         events: Gameweek metadata from the live bootstrap or
             ``events.parquet``.
-        now: Optional aware current time used to detect stale flags.
+        now: Optional current time used to detect stale flags.
 
     Returns:
         The next actionable gameweek number, or ``None`` if unavailable.
@@ -335,7 +340,7 @@ def current_gw(events: pl.DataFrame, now: datetime) -> int | None:
     Args:
         events: Gameweek metadata from the live bootstrap or
             ``events.parquet``.
-        now: Aware current time compared against each deadline.
+        now: Current time compared against each deadline.
 
     Returns:
         The current gameweek number, or ``None`` before the first deadline or
@@ -347,7 +352,7 @@ def current_gw(events: pl.DataFrame, now: datetime) -> int | None:
     if events.schema.get("is_current") == pl.Boolean:
         is_current = is_current | pl.col("is_current").fill_null(False)
     if "deadline_time" in events.columns:
-        passed = _utc_times(events["deadline_time"]) <= now.astimezone(UTC)
+        passed = _utc_times(events["deadline_time"]) <= _as_utc(now)
         is_current = is_current | pl.lit(passed.fill_null(False))
     return cast(int | None, events.filter(is_current)["id"].max())
 
@@ -362,7 +367,7 @@ def planning_start_gw(events: pl.DataFrame, now: datetime) -> int | None:
     Args:
         events: Gameweek metadata from the live bootstrap or
             ``events.parquet``.
-        now: Aware current time compared against each deadline.
+        now: Current time compared against each deadline.
 
     Returns:
         The first unlocked gameweek number, which exceeds the final gameweek
@@ -408,7 +413,7 @@ def _filter_current_unstarted(
         scheduled = scheduled.filter(pl.col("event") >= window_start_gw)
     if now is not None:
         scheduled = scheduled.filter(
-            _utc_times(scheduled["kickoff_time"]) > now.astimezone(UTC)
+            _utc_times(scheduled["kickoff_time"]) > _as_utc(now)
         )
     return scheduled
 
@@ -498,7 +503,7 @@ def current_team_upcoming_fixtures(
         horizon: Number of upcoming gameweeks to include.
         window_start_gw: Optional gameweek anchoring the start of the
             ``horizon``-gameweek planning window.
-        now: Optional aware current time; earlier kickoffs are excluded.
+        now: Optional current time; earlier kickoffs are excluded.
 
     Returns:
         Mapping from team id to ordered upcoming fixture dictionaries.
@@ -510,7 +515,9 @@ def current_team_upcoming_fixtures(
     start_gw = (
         window_start_gw
         if window_start_gw is not None
-        else upcoming.sort("kickoff_time", "fixture_order", "team")["event"][0]
+        else upcoming.sort("kickoff_time", "fixture_order", "team", nulls_last=True)[
+            "event"
+        ][0]
     )
     in_window = upcoming.filter(
         pl.col("event").is_between(start_gw, start_gw + horizon, closed="left")
@@ -526,24 +533,25 @@ def _explode_to_team_rows(fixtures: pl.DataFrame) -> pl.DataFrame:
 
     Returns:
         A long frame keyed by team, carrying the opponent, gameweek, home
-        flag, and that team's difficulty rating for the fixture.
+        flag, and that team's difficulty rating for the fixture. Kickoffs are
+        parsed to UTC so mixed offsets sort by instant, with malformed or
+        missing values null.
     """
     fixture_order = (
         pl.col("id").cast(pl.Int64)
         if "id" in fixtures.columns
         else pl.col("_row_order").cast(pl.Int64)
     )
-    kickoff_time = (
-        pl.col("kickoff_time").cast(pl.String)
+    ordered = fixtures.with_row_index("_row_order").with_columns(
+        _utc_times(fixtures["kickoff_time"])
         if "kickoff_time" in fixtures.columns
-        else pl.lit(None, dtype=pl.String)
+        else pl.lit(None, dtype=_UTC_DTYPE).alias("kickoff_time")
     )
-    ordered = fixtures.with_row_index("_row_order")
     home = ordered.select(
         pl.col("team_h").alias("team"),
         pl.col("team_a").alias("opponent"),
         pl.col("event"),
-        kickoff_time.alias("kickoff_time"),
+        pl.col("kickoff_time"),
         fixture_order.alias("fixture_order"),
         pl.lit(True).alias("was_home"),
         pl.col("team_h_difficulty").alias("difficulty"),
@@ -552,7 +560,7 @@ def _explode_to_team_rows(fixtures: pl.DataFrame) -> pl.DataFrame:
         pl.col("team_a").alias("team"),
         pl.col("team_h").alias("opponent"),
         pl.col("event"),
-        kickoff_time.alias("kickoff_time"),
+        pl.col("kickoff_time"),
         fixture_order.alias("fixture_order"),
         pl.lit(False).alias("was_home"),
         pl.col("team_a_difficulty").alias("difficulty"),
@@ -651,7 +659,7 @@ def current_team_fixture_difficulty(
         horizon: Number of gameweeks to include in the difficulty aggregate.
         window_start_gw: Optional gameweek anchoring the start of the
             ``horizon``-gameweek aggregate window.
-        now: Optional aware current time; earlier kickoffs are excluded.
+        now: Optional current time; earlier kickoffs are excluded.
 
     Returns:
         One row per team with a scheduled, unstarted fixture, plus
@@ -666,7 +674,9 @@ def current_team_fixture_difficulty(
     start_gw = (
         window_start_gw
         if window_start_gw is not None
-        else upcoming.sort("kickoff_time", "fixture_order", "team")["event"][0]
+        else upcoming.sort("kickoff_time", "fixture_order", "team", nulls_last=True)[
+            "event"
+        ][0]
     )
     summary = (
         upcoming.filter(
@@ -682,7 +692,9 @@ def current_team_fixture_difficulty(
         )
     )
     next_fixture = (
-        upcoming.sort("team", "kickoff_time", "fixture_order", "opponent")
+        upcoming.sort(
+            "team", "kickoff_time", "fixture_order", "opponent", nulls_last=True
+        )
         .group_by("team", maintain_order=True)
         .agg(
             pl.col("event").first().alias("next_fixture_gw"),

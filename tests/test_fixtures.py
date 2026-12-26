@@ -704,6 +704,49 @@ def test_current_fixtures_compare_kickoffs_by_instant() -> None:
     assert is_empty(14, 0)
 
 
+def test_double_gameweek_orders_mixed_offset_kickoffs_by_instant() -> None:
+    # 15:00+01:00 is 14:00 UTC, so it precedes 14:30Z despite sorting later.
+    feed = pl.DataFrame(
+        [
+            _scheduled_fixture(5, id=1, team_a=30, kickoff_time="2026-09-19T14:30:00Z"),
+            _scheduled_fixture(5, id=2, kickoff_time="2026-09-19T15:00:00+01:00"),
+            _scheduled_fixture(4, id=3, team_a=30, kickoff_time="not-a-timestamp"),
+        ]
+    )
+    teams = pl.DataFrame({"id": [10, 20, 30], "name": ["Arsenal", "Spurs", "Villa"]})
+
+    def next_opponent(summary: pl.DataFrame) -> int:
+        return summary.filter(pl.col("team") == 10)["next_opponent"].item()
+
+    # Order a malformed kickoff last, so it cannot anchor the window either.
+    current = fixtures.current_team_fixture_difficulty(feed)
+    assert next_opponent(current) == 20
+    assert current.filter(pl.col("team") == 10)["next_fixture_gw"].item() == 5
+    assert next_opponent(fixtures.team_fixture_difficulty(feed.to_dicts(), 4)) == 20
+    upcoming = fixtures.team_upcoming_fixtures(feed, teams, 4)
+    assert [item["opponent_name"] for item in upcoming[10]] == ["Spurs", "Villa"]
+
+
+def test_naive_now_is_treated_as_utc() -> None:
+    events = pl.DataFrame(
+        {
+            "id": [17, 18],
+            "deadline_time": ["2026-12-26T11:00:00Z", "2026-12-29T18:00:00Z"],
+            "is_next": [True, False],
+        }
+    )
+    feed = pl.DataFrame([_scheduled_fixture(17, kickoff_time="2026-12-26T12:30:00Z")])
+
+    assert fixtures.next_actionable_gw(events, datetime(2026, 12, 26, 10, 59)) == 17
+    assert fixtures.next_actionable_gw(events, datetime(2026, 12, 26, 11)) == 18
+    assert fixtures.current_gw(events, datetime(2026, 12, 26, 10, 59)) is None
+    assert fixtures.current_gw(events, datetime(2026, 12, 26, 11)) == 17
+    for minute, is_empty in ((29, False), (30, True)):
+        now = datetime(2026, 12, 26, 12, minute)
+        summary = fixtures.current_team_fixture_difficulty(feed, now=now)
+        assert summary.is_empty() is is_empty
+
+
 def test_planning_start_gw_distinguishes_exhausted_from_unusable_events() -> None:
     events = pl.DataFrame(
         {
