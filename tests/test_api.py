@@ -1033,6 +1033,57 @@ def test_defcon_probability_validation_endpoint_returns_backtest_summary(
     )
 
 
+@pytest.mark.parametrize("bins", [2, 20])
+def test_defcon_validation_bins_only_change_reported_calibration(
+    client: TestClient, bins: int
+) -> None:
+    scored = defcon.backtest_defcon_count_probabilities(_history(), min_minutes=60)
+    expected = defcon.calibration_table(scored, bins=bins)
+
+    body = client.get(
+        "/players/defcon-probability-validation", params={"bins": bins}
+    ).json()
+
+    assert body["model_brier"] == pytest.approx(defcon.brier_score(scored))
+    assert body["model_ece"] == pytest.approx(
+        defcon.expected_calibration_error(expected)
+    )
+    assert [row["bin"] for row in body["calibration"]] == expected["bin"].to_list()
+    assert [row["n"] for row in body["calibration"]] == expected["n"].to_list()
+
+
+@pytest.mark.parametrize(("min_minutes", "excluded_minutes"), [(0, 0), (60, 59)])
+def test_defcon_validation_benchmark_uses_all_eligible_appearances_to_date(
+    client: TestClient, min_minutes: int, excluded_minutes: int
+) -> None:
+    history = pl.DataFrame(
+        [
+            _game(1, 1, defcon_hit=True),
+            _game(2, 1),
+            _game(3, 1, defcon_hit=True, minutes=excluded_minutes),
+            _game(4, 1, defcon_hit=None, position="GK"),
+            _game(1, 2),
+            _game(1, 2),
+            _game(5, 2, defcon_hit=True),
+            _game(1, 4, defcon_hit=True),
+        ]
+    )
+    api.app.dependency_overrides[api.get_history] = lambda: history
+
+    body = client.get(
+        "/players/defcon-probability-validation", params={"min_minutes": min_minutes}
+    ).json()
+
+    # Forecast both GW2 misses at 1/2. Include the unscored debut in the
+    # 2/5 rate carried across blank GW3 to forecast the GW4 hit.
+    expected = (2 * (1 / 2) ** 2 + (1 - 2 / 5) ** 2) / 3
+    assert body["n_predictions"] == 3
+    assert body["constant_brier"] == pytest.approx(expected)
+    assert body["model_improvement_vs_constant"] == pytest.approx(
+        1 - body["model_brier"] / expected
+    )
+
+
 def test_defcon_probability_validation_defaults_to_display_minutes_threshold(
     client: TestClient,
 ) -> None:

@@ -150,6 +150,47 @@ def _count_game(
     }
 
 
+def test_count_model_handles_an_all_zero_position() -> None:
+    history = _frame([_count_game(e, r, count=0) for e in (1, 2) for r in range(1, 5)])
+    live = defcon.calibrated_defcon_count_probabilities(history, as_of_gw=4)
+    scored = defcon.backtest_defcon_count_probabilities(history)
+
+    assert live["prob"].to_list() == [0.0, 0.0]
+    assert scored["prob"].to_list() == [0.0] * 6
+
+
+def test_negative_binomial_tail_handles_degenerate_counts() -> None:
+    assert defcon._negbin_at_least(0, 0.0, 1.0) == 1.0
+    assert defcon._negbin_at_least(-1, 2.0, 0.5) == 1.0
+    assert defcon._negbin_at_least(1, 0.0, 0.5) == 0.0
+    assert defcon._negbin_at_least(1, 2.0, 1.0) == 0.0
+
+
+@pytest.mark.parametrize("counts", [[6, 10], [8, 8]])
+def test_gamma_prior_caps_rate_when_sampling_explains_all_variance(
+    counts: list[int],
+) -> None:
+    # Match or fall below the sampling variance of 2 / 4.
+    players = pl.DataFrame(
+        {"position": ["DEF", "DEF"], "games": [4, 4], "total_count": counts}
+    )
+    priors = defcon._gamma_position_priors(players, 3, 5.0, empirical_bayes=True)
+    fixed = defcon._gamma_position_priors(players, 3, 5.0, empirical_bayes=False)
+
+    assert priors["DEF"] == (2 * defcon.MAX_CONCENTRATION, defcon.MAX_CONCENTRATION)
+    assert fixed["DEF"] == (10.0, 5.0)
+
+
+def test_binary_prior_keeps_fallback_when_sampling_explains_all_variance() -> None:
+    players = pl.DataFrame(
+        {"position": ["FWD", "FWD"], "games": [4, 4], "hits": [1, 2]}
+    )
+    priors = defcon._estimate_position_priors(players, 3, 5.0, empirical_bayes=True)
+
+    assert priors["alpha_prior"].item() == 5 * 3 / 8
+    assert priors["beta_prior"].item() == 5 * 5 / 8
+
+
 def test_count_model_rewards_higher_contribution_counts() -> None:
     rows: list[dict] = []
     # P1 clears the threshold comfortably; P2 scrapes it - same 5/6 hit rate.
