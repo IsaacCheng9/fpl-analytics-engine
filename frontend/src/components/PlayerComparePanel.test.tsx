@@ -790,3 +790,77 @@ test("still renders the whole-panel error state on non-404 player detail failure
 		within(dialog).getByRole("button", { name: "Retry" }),
 	).toBeInTheDocument();
 });
+
+test("refetches compared player details when latestGw or liveSeason advances", async () => {
+	let currentGw = 16;
+	const fetchSpy = vi.fn((input: RequestInfo | URL) => {
+		const url = String(input);
+		const element = url.includes("/api/players/1?") ? 1 : 2;
+		const webName = element === 1 ? "Mbeumo" : "Saka";
+		const teamName = element === 1 ? "Man Utd" : "Arsenal";
+		return Promise.resolve(
+			new Response(
+				JSON.stringify(
+					makeDetail(element, webName, teamName, [makeGameweek(currentGw)], {
+						asOfGw: currentGw,
+					}),
+				),
+				{
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				},
+			),
+		);
+	});
+	vi.stubGlobal("fetch", fetchSpy);
+
+	const client = new QueryClient({
+		defaultOptions: {
+			queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+		},
+	});
+	const renderPanel = (latestGw: number, liveSeason: string) => (
+		<QueryClientProvider client={client}>
+			<PlayerComparePanel
+				playerOptions={options}
+				formPlayers={[]}
+				defconPlayers={[]}
+				defconProbabilityPlayers={[]}
+				clubForms={[]}
+				contextLoading={false}
+				contextError={false}
+				leftElement={1}
+				rightElement={2}
+				window={5}
+				asOfGw={null}
+				latestGw={latestGw}
+				liveSeason={liveSeason}
+				onWindowChange={() => {}}
+				onAsOfGwChange={() => {}}
+				onLeftChange={() => {}}
+				onRightChange={() => {}}
+				onSwap={() => {}}
+				onOpenPlayer={() => {}}
+				onClose={() => {}}
+			/>
+		</QueryClientProvider>
+	);
+
+	const view = render(renderPanel(16, "2026-27"));
+	await waitFor(() => {
+		expect(fetchSpy).toHaveBeenCalledTimes(2);
+	});
+
+	currentGw = 17;
+	view.rerender(renderPanel(17, "2026-27"));
+	await waitFor(() => {
+		expect(fetchSpy).toHaveBeenCalledTimes(4);
+	});
+
+	view.rerender(renderPanel(17, "2027-28"));
+	await waitFor(() => {
+		expect(fetchSpy).toHaveBeenCalledTimes(6);
+	});
+
+	client.clear();
+});

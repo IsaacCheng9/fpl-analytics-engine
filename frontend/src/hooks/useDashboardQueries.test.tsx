@@ -488,4 +488,164 @@ describe("useDashboardQueries freshness", () => {
 
 		client.clear();
 	});
+
+	test("refetches live player, squad, and compare queries when meta advances latest_gw or season", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		const start = new Date("2026-12-26T12:00:00Z");
+		vi.setSystemTime(start);
+
+		let currentSeason = "2026-27";
+		let currentLatestGw = 16;
+		const fetchSpy = vi.fn((input: RequestInfo | URL) => {
+			const url = new URL(String(input), "http://test");
+			if (url.pathname === "/api/") {
+				return Promise.resolve(
+					jsonResponse({
+						name: "fpl-analytics-engine",
+						season: currentSeason,
+						latest_gw: currentLatestGw,
+						data_status: "ready",
+						next_deadline: null,
+						next_gw: currentLatestGw + 1,
+					}),
+				);
+			}
+			return mockDashboardFetch(input);
+		});
+		vi.stubGlobal("fetch", fetchSpy);
+
+		const client = createQueryClient();
+		const baseState = readUrlState();
+		const renderState = (overrides: Partial<UrlState>) => (
+			<QueryClientProvider client={client}>
+				<DashboardHarness urlState={{ ...baseState, ...overrides }} />
+			</QueryClientProvider>
+		);
+
+		// Start on form tab so meta is fetched at t=0.
+		const view = render(renderState({ tab: "form" }));
+		await waitFor(() => {
+			expect(countRequests(fetchSpy, "/api/")).toBe(1);
+			expect(countRequests(fetchSpy, "/api/players/form")).toBe(1);
+		});
+
+		// Open squad view and compare at t=14m30s so all live queries (including
+		// fplTeam with its 60s staleTime) are still fresh when meta expires at t=15m.
+		vi.setSystemTime(
+			new Date(start.getTime() + LIVE_OVERLAY_STALE_TIME_MS - 30_000),
+		);
+		view.rerender(
+			renderState({
+				tab: "form",
+				fplTeamId: 123,
+				showSquadView: true,
+				compareOpen: true,
+				windowSize: 6,
+				compareWindow: 5,
+			}),
+		);
+		await waitFor(() => {
+			// Initial form (w=5) + form (w=6, minMinutes=90) + squadForm (w=6, minMinutes=0)
+			// + compareForm (w=5, minMinutes=0).
+			expect(countRequests(fetchSpy, "/api/players/form")).toBe(4);
+			expect(countRequests(fetchSpy, "/api/players/defcon")).toBe(1);
+			expect(countRequests(fetchSpy, "/api/players/defcon-probability")).toBe(
+				1,
+			);
+			expect(countRequests(fetchSpy, "/api/players/current-context")).toBe(1);
+			expect(countRequests(fetchSpy, "/api/fpl-team/123")).toBe(1);
+		});
+
+		// Also visit defcon tab at t=10m so the main defcon query is cached fresh.
+		view.rerender(
+			renderState({
+				tab: "defcon",
+				fplTeamId: 123,
+				showSquadView: false,
+				compareOpen: true,
+				windowSize: 6,
+				compareWindow: 5,
+			}),
+		);
+		await waitFor(() => {
+			expect(countRequests(fetchSpy, "/api/players/defcon")).toBe(2);
+		});
+
+		// Switch back to form + squad + compare, advance latest_gw to 17, and
+		// refocus right when meta expires (t=15m) while the t=10m queries are
+		// still within their 15m staleTime.
+		view.rerender(
+			renderState({
+				tab: "form",
+				fplTeamId: 123,
+				showSquadView: true,
+				compareOpen: true,
+				windowSize: 6,
+				compareWindow: 5,
+			}),
+		);
+		currentLatestGw = 17;
+		vi.setSystemTime(new Date(start.getTime() + LIVE_OVERLAY_STALE_TIME_MS));
+		focusManager.setFocused(false);
+		focusManager.setFocused(true);
+
+		await waitFor(() => {
+			expect(countRequests(fetchSpy, "/api/")).toBe(2);
+			// form (w=6, min=90) + squadForm (w=6, min=0) + compareForm (w=5, min=0)
+			expect(countRequests(fetchSpy, "/api/players/form")).toBe(7);
+			// compareDefcon (w=5, min=0)
+			expect(countRequests(fetchSpy, "/api/players/defcon")).toBe(3);
+			// squadDefconProbability + compareDefconProbability share ["defconProb", season, 17, null]
+			expect(countRequests(fetchSpy, "/api/players/defcon-probability")).toBe(
+				2,
+			);
+			expect(countRequests(fetchSpy, "/api/players/current-context")).toBe(2);
+			expect(countRequests(fetchSpy, "/api/fpl-team/123")).toBe(2);
+		});
+
+		// Returning to the defcon tab must also refetch for GW17 rather than
+		// serving the fresh GW16 entry.
+		view.rerender(
+			renderState({
+				tab: "defcon",
+				fplTeamId: 123,
+				showSquadView: false,
+				compareOpen: true,
+				windowSize: 6,
+				compareWindow: 5,
+			}),
+		);
+		await waitFor(() => {
+			expect(countRequests(fetchSpy, "/api/players/defcon")).toBe(4);
+		});
+
+		// Roll over to a new season with the same latest_gw while all live queries
+		// are still fresh and confirm every live query refetches under the new
+		// season snapshot key.
+		view.rerender(
+			renderState({
+				tab: "form",
+				fplTeamId: 123,
+				showSquadView: true,
+				compareOpen: true,
+				windowSize: 6,
+				compareWindow: 5,
+			}),
+		);
+		currentSeason = "2027-28";
+		await client.invalidateQueries({ queryKey: ["meta"] });
+
+		await waitFor(() => {
+			expect(countRequests(fetchSpy, "/api/")).toBe(3);
+			expect(countRequests(fetchSpy, "/api/players/form")).toBe(10);
+			expect(countRequests(fetchSpy, "/api/players/defcon")).toBe(5);
+			expect(countRequests(fetchSpy, "/api/players/defcon-probability")).toBe(
+				3,
+			);
+			expect(countRequests(fetchSpy, "/api/players/current-context")).toBe(3);
+			expect(countRequests(fetchSpy, "/api/fpl-team/123")).toBe(3);
+		});
+
+		client.clear();
+	});
 });

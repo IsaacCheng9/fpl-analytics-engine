@@ -76,7 +76,7 @@ function Panel({
 	asOfGw = 2,
 }: {
 	initialSeason?: string | null;
-	asOfGw?: number;
+	asOfGw?: number | null;
 }) {
 	const [season, setSeason] = useState(initialSeason);
 	const [window, setWindow] = useState(5);
@@ -802,6 +802,87 @@ test("refetches stale live-season player detail on focus but keeps archived seas
 				).length,
 		).toBeGreaterThanOrEqual(3);
 	});
+	expect(archivedFetches).toBe(1);
+
+	client.clear();
+});
+
+test("refetches live-season detail when meta advances latest_gw without refetches for archived seasons", async () => {
+	vi.useFakeTimers({ toFake: ["Date"] });
+	const start = new Date("2026-09-01T12:00:00Z");
+	vi.setSystemTime(start);
+
+	let currentLatestGw = 16;
+	let liveFetches = 0;
+	let archivedFetches = 0;
+	vi.mocked(fetch).mockImplementation(async (input) => {
+		const url = new URL(String(input), "http://test");
+		if (url.pathname === "/api/") {
+			return new Response(
+				JSON.stringify({
+					season: currentSeason,
+					latest_gw: currentLatestGw,
+					data_status: "ready",
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		}
+		const response = await mockApiFetch(input);
+		if (url.searchParams.get("season") === previousSeason) {
+			archivedFetches += 1;
+			return response;
+		}
+		liveFetches += 1;
+		const detail = (await response.json()) as PlayerDetail;
+		return new Response(
+			JSON.stringify({
+				...detail,
+				as_of_gw: currentLatestGw,
+			}),
+			{ status: 200, headers: { "Content-Type": "application/json" } },
+		);
+	});
+
+	const client = createQueryClient();
+	render(
+		<QueryClientProvider client={client}>
+			<Panel initialSeason={null} asOfGw={null} />
+		</QueryClientProvider>,
+	);
+	expect(await screen.findByText(/As Of GW 16/)).toBeInTheDocument();
+	expect(liveFetches).toBe(1);
+
+	// Cache archived season too.
+	fireEvent.change(screen.getByLabelText("Season"), {
+		target: { value: previousSeason },
+	});
+	await screen.findByRole("heading", { name: `${previousSeason} by Gameweek` });
+	expect(archivedFetches).toBe(1);
+
+	// Return to live season at t=10m so the live detail is still fresh (5m old)
+	// when meta expires at t=15m and advances latest_gw to 17.
+	vi.setSystemTime(new Date(start.getTime() + 10 * 60_000));
+	fireEvent.change(screen.getByLabelText("Season"), {
+		target: { value: currentSeason },
+	});
+	await screen.findByText(/As Of GW 16/);
+	const liveFetchesBeforeDeploy = liveFetches;
+
+	currentLatestGw = 17;
+	vi.setSystemTime(new Date(start.getTime() + LIVE_OVERLAY_STALE_TIME_MS));
+	focusManager.setFocused(false);
+	focusManager.setFocused(true);
+
+	await waitFor(() => {
+		expect(screen.getByText(/As Of GW 17/)).toBeInTheDocument();
+	});
+	expect(liveFetches).toBe(liveFetchesBeforeDeploy + 1);
+
+	// Switching back to the archived season reuses the cached entry.
+	fireEvent.change(screen.getByLabelText("Season"), {
+		target: { value: previousSeason },
+	});
+	await screen.findByRole("heading", { name: `${previousSeason} by Gameweek` });
 	expect(archivedFetches).toBe(1);
 
 	client.clear();

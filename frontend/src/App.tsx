@@ -1526,6 +1526,7 @@ export default function App() {
 							window={effectiveCompareWindow}
 							asOfGw={compareAsOfGw}
 							latestGw={latestGw}
+							liveSeason={liveSeason}
 							onWindowChange={setCompareWindow}
 							onAsOfGwChange={setCompareAsOfGw}
 							onLeftChange={updateCompareLeft}
