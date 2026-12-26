@@ -431,6 +431,16 @@ function seasonByName(
 	return detail?.seasons.find((summary) => summary.season === season);
 }
 
+// Use the present-day option only until the detail loads, because a null club
+// on a loaded detail means it is unknown as of the comparison gameweek.
+function sideTeamName(side: CompareSide): string | null | undefined {
+	return (
+		side.detail?.team_name ??
+		side.form?.team_name ??
+		(side.detail ? null : side.option?.team_name)
+	);
+}
+
 function sideUpcomingFixtures(
 	side: CompareSide,
 	comparisonGw: number,
@@ -677,18 +687,7 @@ export function buildCompareRows(
 			right.option?.position ??
 			"-",
 	);
-	add(
-		"Player",
-		"Team",
-		left.detail?.team_name ??
-			left.form?.team_name ??
-			left.option?.team_name ??
-			"-",
-		right.detail?.team_name ??
-			right.form?.team_name ??
-			right.option?.team_name ??
-			"-",
-	);
+	add("Player", "Team", sideTeamName(left) ?? "-", sideTeamName(right) ?? "-");
 	addNumber("Player", "Price", left.form?.price, right.form?.price, {
 		format: fmtPrice,
 		lowerIsBetter: true,

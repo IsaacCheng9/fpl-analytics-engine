@@ -148,6 +148,23 @@ test("uses the historical season's latest cutoff and restores the current cutoff
 	expect(screen.getByText(/As Of GW 2/)).toBeInTheDocument();
 });
 
+test("omits an unknown club from the header", async () => {
+	vi.mocked(fetch).mockImplementation(async (input) => {
+		const response = await mockApiFetch(input);
+		return new Response(
+			JSON.stringify({
+				...(await response.json()),
+				team_name: null,
+				next_fixtures: [],
+			}),
+			{ status: 200, headers: { "Content-Type": "application/json" } },
+		);
+	});
+	renderPanel();
+
+	expect(await screen.findByText("MID - As Of GW 2")).toBeInTheDocument();
+});
+
 test("preserves the cutoff when opening an explicitly selected current season", async () => {
 	renderPanel(currentSeason);
 	await screen.findByRole("heading", { name: `${currentSeason} by Gameweek` });

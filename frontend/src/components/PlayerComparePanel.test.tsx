@@ -9,6 +9,7 @@ import {
 import { cloneElement, isValidElement, type ReactNode, useState } from "react";
 import { beforeEach, expect, test, vi } from "vitest";
 import type {
+	ClubForm,
 	FormPlayer,
 	PlayerDetail,
 	PlayerGameweek,
@@ -100,7 +101,7 @@ function makeGameweek(
 function makeDetail(
 	element: number,
 	webName: string,
-	teamName: string,
+	teamName: string | null,
 	gameweeks: PlayerGameweek[],
 	{
 		asOfGw = 5,
@@ -188,12 +189,14 @@ function renderCompare({
 	leftElement = 1,
 	rightElement = 2,
 	asOfGw = 5,
+	clubForms = [],
 	onSwap,
 	onOpenPlayer = vi.fn(),
 }: {
 	leftElement?: number | null;
 	rightElement?: number | null;
 	asOfGw?: number | null;
+	clubForms?: ClubForm[];
 	onSwap?: () => void;
 	onOpenPlayer?: (element: number) => void;
 } = {}) {
@@ -210,7 +213,7 @@ function renderCompare({
 				formPlayers={[]}
 				defconPlayers={[]}
 				defconProbabilityPlayers={[]}
-				clubForms={[]}
+				clubForms={clubForms}
 				contextLoading={false}
 				contextError={false}
 				leftElement={left}
@@ -621,6 +624,50 @@ test("renders per-side no-appearances notice and dashes for metadata-only 200 de
 			[],
 	).map((path) => path.getAttribute("stroke"));
 	expect(xgiStrokes).toEqual(["#ea580c"]);
+});
+
+test("never fills a historical detail's unknown club from the present-day option", async () => {
+	vi.stubGlobal(
+		"fetch",
+		vi.fn((input: RequestInfo | URL) => {
+			const detail = String(input).includes("/api/players/1?")
+				? makeDetail(1, "Mbeumo", null, [], { asOfGw: 2 })
+				: makeDetail(2, "Saka", "Arsenal", [makeGameweek(1)], { asOfGw: 2 });
+			return Promise.resolve(
+				new Response(JSON.stringify(detail), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+		}),
+	);
+	const clubForms = ["Man Utd", "Arsenal"].map(
+		(team_name) =>
+			({
+				team_name,
+				as_of_gw: 2,
+				avg_fdr: 3.4,
+				upcoming_fixtures: 5,
+				window_xg_per_match: 1.75,
+			}) as ClubForm,
+	);
+
+	renderCompare({ asOfGw: 2, clubForms });
+
+	const dialog = await screen.findByRole("dialog", { name: "Compare Players" });
+	await within(dialog).findByText("No gameweek data by GW 2");
+	const cells = (label: string) =>
+		within(
+			within(dialog).getByText(label).closest("tr") as HTMLElement,
+		).getAllByRole("cell");
+	for (const [label, expected] of [
+		["Team", "Arsenal"],
+		["FDR (Next 5)", "3.4"],
+		["Upcoming Fixtures", "5"],
+	]) {
+		expect(cells(label)[0], label).toHaveTextContent(/^-$/);
+		expect(cells(label)[1], label).toHaveTextContent(expected);
+	}
 });
 
 test("handles an independent 404 on one side without failing the comparison modal", async () => {
