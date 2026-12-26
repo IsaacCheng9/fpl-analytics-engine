@@ -234,16 +234,17 @@ def next_actionable_event(
     Select the earliest ``id`` flagged with ``is_next == True`` once and derive
     both fields from that same row so ``next_gw`` and ``next_deadline`` never
     disagree. When ``now`` is given and the flagged deadline has already
-    passed, advance to the earliest event with a future deadline so stale
-    metadata never points at a locked gameweek. Treat malformed deadlines as
-    unknown rather than reporting them. Return ``(None, None)`` when
-    ``events`` is empty, lacks valid flag/id columns, has no flagged upcoming
-    event, or every deadline has passed.
+    passed, or no event is flagged, advance to the earliest event with a
+    future deadline so stale or incomplete metadata never hides the next open
+    gameweek. Treat malformed deadlines as unknown rather than reporting them.
+    Return ``(None, None)`` when ``events`` is empty, lacks valid flag/id
+    columns, has no flagged event and no ``now`` to fall back on, or every
+    deadline has passed.
 
     Args:
         events: Gameweek metadata from the live bootstrap or
             ``events.parquet``.
-        now: Optional current time used to detect stale flags.
+        now: Optional current time used to detect stale or missing flags.
 
     Returns:
         Tuple of ``(next_gw, next_deadline)``, either of which may be ``None``.
@@ -252,33 +253,27 @@ def next_actionable_event(
         return None, None
     if events.schema["is_next"] not in (pl.Boolean, pl.Null):
         return None, None
-    upcoming = events.filter(pl.col("is_next").cast(pl.Boolean).fill_null(False))
-    if upcoming.is_empty():
-        return None, None
-
-    has_id = "id" in upcoming.columns
+    has_id = "id" in events.columns
     if has_id:
-        id_dtype = upcoming.schema["id"]
+        id_dtype = events.schema["id"]
         if id_dtype != pl.Null and not id_dtype.is_integer():
             return None, None
-        upcoming = upcoming.filter(pl.col("id").is_not_null())
-        if upcoming.is_empty():
-            return None, None
-        upcoming = upcoming.sort("id")
+        events = events.filter(pl.col("id").is_not_null()).sort("id")
 
-    if now is not None and "deadline_time" in upcoming.columns:
-        flagged_deadline = _utc_times(upcoming["deadline_time"])[0]
-        if flagged_deadline is not None and flagged_deadline <= _as_utc(now):
+    upcoming = events.filter(pl.col("is_next").cast(pl.Boolean).fill_null(False))
+    if now is not None and "deadline_time" in events.columns:
+        flagged = _utc_times(upcoming["deadline_time"])
+        if flagged.is_empty() or (
+            flagged[0] is not None and flagged[0] <= _as_utc(now)
+        ):
             deadlines = _utc_times(events["deadline_time"]).alias("_deadline")
             upcoming = (
                 events.with_columns(deadlines)
                 .filter(pl.col("_deadline") > _as_utc(now))
                 .sort("_deadline")
             )
-            if has_id:
-                upcoming = upcoming.filter(pl.col("id").is_not_null())
-            if upcoming.is_empty():
-                return None, None
+    if upcoming.is_empty():
+        return None, None
 
     gw_val = upcoming["id"].cast(pl.Int64)[0] if has_id else None
     next_gw = (

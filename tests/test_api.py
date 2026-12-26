@@ -182,7 +182,7 @@ def test_root_reports_next_gw_mid_gameweek_and_missing_events(
     assert client.get("/").json()["next_gw"] is None
 
     api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
-        {"id": [38], "deadline_time": ["2027-05-23T14:00:00Z"], "is_next": [False]}
+        {"id": [38], "deadline_time": ["2026-05-24T14:00:00Z"], "is_next": [False]}
     )
     assert client.get("/").json()["next_gw"] is None
 
@@ -1081,10 +1081,11 @@ def test_root_handles_null_is_next_and_selects_consistent_earliest_deadline(
             "is_next": [None],
         }
     )
+    # A payload without a usable flag falls back to the next open deadline.
     null_resp = client.get("/")
     assert null_resp.status_code == 200
-    assert null_resp.json()["next_gw"] is None
-    assert null_resp.json()["next_deadline"] is None
+    assert null_resp.json()["next_gw"] == 6
+    assert null_resp.json()["next_deadline"] == "2026-09-26T10:00:00Z"
 
     # Multiple flagged rows in descending order select the same earliest GW
     # for both next_gw and next_deadline.
