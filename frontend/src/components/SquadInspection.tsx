@@ -523,7 +523,7 @@ function SquadInsightsPanel({
 						Captaincy Shortlist
 					</h3>
 					<span className="text-[11px] text-zinc-500 dark:text-zinc-400">
-						Starting XI by Projected xGI
+						Starting XI by Next-GW Projected xGI
 					</span>
 				</div>
 				{captainCandidates.length === 0 ? (
