@@ -1132,3 +1132,12 @@ def test_needs_season_refresh_detects_new_finalised_gameweek(
         2,
         True,
     )
+
+    # Missing enriched.parquet after GW1 is archived also triggers a refresh.
+    (tmp_path / "2027-28" / "enriched.parquet").unlink()
+    assert archive.needs_season_refresh(tmp_path, gw1_events) == (
+        "2027-28",
+        1,
+        1,
+        True,
+    )

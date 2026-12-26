@@ -2649,6 +2649,7 @@ def pinned_archive_season(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         loader.cache_clear()
 
 
+@pytest.mark.usefixtures("pinned_archive_season")
 def test_default_snapshot_caches_validation_and_prior_rates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2686,49 +2687,24 @@ def test_default_snapshot_caches_validation_and_prior_rates(
     monkeypatch.setattr(api.fpl_client, "get_fpl_bootstrap_live", offline_bootstrap)
     api._clear_live_bootstrap_cache()
 
-    # Pin to an archived season with history so this test keeps passing if a
-    # preseason archive (e.g. 2027-28 before GW1) becomes the latest season.
-    monkeypatch.setattr(api, "_current_season", lambda: "2026-27")
-    for loader in (
-        api._load_history,
-        api._load_fixtures,
-        api._load_fixture_snapshots,
-        api._load_teams,
-        api._load_events,
-        api._load_players_snapshot,
-    ):
-        loader.cache_clear()
+    with TestClient(api.app) as default_client:
+        assert default_client.get("/players/form").status_code == 200
+        assert default_client.get("/players/form").status_code == 200
+        assert prior_calls == 1
 
-    try:
-        with TestClient(api.app) as default_client:
-            assert default_client.get("/players/form").status_code == 200
-            assert default_client.get("/players/form").status_code == 200
-            assert prior_calls == 1
+        assert default_client.get("/players/defcon-probability").status_code == 200
+        assert default_client.get("/players/defcon-probability").status_code == 200
+        assert defcon_prior_calls == 1
 
-            assert default_client.get("/players/defcon-probability").status_code == 200
-            assert default_client.get("/players/defcon-probability").status_code == 200
-            assert defcon_prior_calls == 1
-
-            first = default_client.get(
-                "/clubs/form-validation", params={"season": "2025-26"}
-            )
-            second = default_client.get(
-                "/clubs/form-validation", params={"season": "2025-26"}
-            )
-            assert first.status_code == 200
-            assert second.json() == first.json()
-            assert api._cached_club_form_validation.cache_info().hits == 1
-    finally:
-        monkeypatch.undo()
-        for loader in (
-            api._load_history,
-            api._load_fixtures,
-            api._load_fixture_snapshots,
-            api._load_teams,
-            api._load_events,
-            api._load_players_snapshot,
-        ):
-            loader.cache_clear()
+        first = default_client.get(
+            "/clubs/form-validation", params={"season": "2025-26"}
+        )
+        second = default_client.get(
+            "/clubs/form-validation", params={"season": "2025-26"}
+        )
+        assert first.status_code == 200
+        assert second.json() == first.json()
+        assert api._cached_club_form_validation.cache_info().hits == 1
 
 
 @pytest.mark.usefixtures("pinned_archive_season")
@@ -3130,6 +3106,7 @@ def test_player_detail_uses_season_specific_teams_and_live_next_fixtures(
         assert older_body["gameweeks"][0][field] is None
 
 
+@pytest.mark.usefixtures("pinned_archive_season")
 def test_default_snapshot_player_detail_season_context(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3138,52 +3115,30 @@ def test_default_snapshot_player_detail_season_context(
 
     monkeypatch.setattr(api.fpl_client, "get_fpl_bootstrap_live", offline_bootstrap)
     api._clear_live_bootstrap_cache()
-    monkeypatch.setattr(api, "_current_season", lambda: "2026-27")
-    for loader in (
-        api._load_history,
-        api._load_fixtures,
-        api._load_fixture_snapshots,
-        api._load_teams,
-        api._load_events,
-        api._load_players_snapshot,
-    ):
-        loader.cache_clear()
 
-    try:
-        with TestClient(api.app) as default_client:
-            form_rows = default_client.get("/players/form").json()
-            saka = next(row for row in form_rows if row["web_name"] == "Saka")
-            assert len(saka["next_fixtures"]) > 0
+    with TestClient(api.app) as default_client:
+        form_rows = default_client.get("/players/form").json()
+        saka = next(row for row in form_rows if row["web_name"] == "Saka")
+        assert len(saka["next_fixtures"]) > 0
 
-            live = default_client.get(f"/players/{saka['element']}").json()
-            assert len(live["next_fixtures"]) > 0
-            assert live["gameweeks"][0]["opponent_short_name"] is not None
-            assert live["gameweeks"][0]["was_home"] is not None
-            assert live["gameweeks"][0]["goals_scored"] is not None
+        live = default_client.get(f"/players/{saka['element']}").json()
+        assert len(live["next_fixtures"]) > 0
+        assert live["gameweeks"][0]["opponent_short_name"] is not None
+        assert live["gameweeks"][0]["was_home"] is not None
+        assert live["gameweeks"][0]["goals_scored"] is not None
 
-            prev = default_client.get(
-                f"/players/{saka['element']}", params={"season": "2025-26"}
-            ).json()
-            assert prev["next_fixtures"] == []
-            assert any(row["opponent_name"] == "Burnley" for row in prev["gameweeks"])
+        prev = default_client.get(
+            f"/players/{saka['element']}", params={"season": "2025-26"}
+        ).json()
+        assert prev["next_fixtures"] == []
+        assert any(row["opponent_name"] == "Burnley" for row in prev["gameweeks"])
 
-            older = default_client.get(
-                f"/players/{saka['element']}", params={"season": "2023-24"}
-            ).json()
-            assert older["next_fixtures"] == []
-            assert older["gameweeks"][0]["opponent_name"] is None
-            assert older["gameweeks"][0]["goals_scored"] is None
-    finally:
-        monkeypatch.undo()
-        for loader in (
-            api._load_history,
-            api._load_fixtures,
-            api._load_fixture_snapshots,
-            api._load_teams,
-            api._load_events,
-            api._load_players_snapshot,
-        ):
-            loader.cache_clear()
+        older = default_client.get(
+            f"/players/{saka['element']}", params={"season": "2023-24"}
+        ).json()
+        assert older["next_fixtures"] == []
+        assert older["gameweeks"][0]["opponent_name"] is None
+        assert older["gameweeks"][0]["goals_scored"] is None
 
 
 def test_live_player_context_overlay_attaches_across_all_player_endpoints(
@@ -3885,9 +3840,15 @@ def test_live_bootstrap_malformed_payload_falls_back_to_disk(
     api.app.dependency_overrides[api.get_teams] = lambda: pl.DataFrame(
         {"id": [10], "name": ["Liverpool"]}
     )
-    api.app.dependency_overrides[api.get_bootstrap_fetcher] = lambda: (
-        lambda: bad_payload
+    # Supply matching-season events for dict payloads so season validation
+    # passes and the malformed-elements guards in _parse_bootstrap_players run.
+    valid_events = [{"id": 1, "deadline_time": "2025-08-15T17:30:00Z"}]
+    payload: object = (
+        {"events": valid_events, **bad_payload}
+        if isinstance(bad_payload, dict) and "events" not in bad_payload
+        else bad_payload
     )
+    api.app.dependency_overrides[api.get_bootstrap_fetcher] = lambda: lambda: payload
 
     response = client.get("/players/current-context")
     assert response.status_code == 200

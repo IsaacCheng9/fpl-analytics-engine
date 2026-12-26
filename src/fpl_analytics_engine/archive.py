@@ -107,9 +107,10 @@ def needs_season_refresh(
     """Determine whether the live season needs a scheduled snapshot refresh.
 
     Trigger a refresh when FPL has finalised a newer gameweek than the local
-    archive holds, or when the detected season directory is missing any
-    required raw snapshot (for example, a newly launched preseason before GW1
-    finishes).
+    archive holds, when the detected season directory is missing any required
+    raw snapshot (for example, a newly launched preseason before GW1 finishes),
+    or when ``enriched.parquet`` is missing once at least one gameweek has been
+    archived.
 
     Args:
         data_root: Root directory holding per-season snapshot folders.

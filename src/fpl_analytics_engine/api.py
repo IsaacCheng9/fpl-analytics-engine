@@ -2772,6 +2772,7 @@ def player_detail(
     )
     if current.is_empty() and snapshot_row.is_empty():
         raise HTTPException(status_code=404, detail="Player not found")
+
     code = (
         current.sort("round")["code"][-1]
         if not current.is_empty() and "code" in current.columns
