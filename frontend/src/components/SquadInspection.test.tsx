@@ -6,6 +6,7 @@ import type {
 	FormPlayer,
 	FplTeamPick,
 } from "../api";
+import dgwNullFdrContext from "../test/dgwNullFdrContext.json";
 import { SquadInspection } from "./SquadInspection";
 
 const picks: FplTeamPick[] = [
@@ -575,6 +576,62 @@ describe("SquadInspection", () => {
 			.parentElement as HTMLElement;
 		expect(within(total).getByText("1.20")).toBeInTheDocument();
 		expect(within(total).queryByText(/with data/)).not.toBeInTheDocument();
+	});
+
+	test("counts a double gameweek match that has no FDR yet", () => {
+		// test_api.py checks that /players/current-context returns this payload.
+		// Man City double, but next_fixtures lists only the match with an FDR.
+		const projections = [
+			{ element: 1, web_name: "Haaland", projected_xgi: 0.5 },
+			{ element: 2, web_name: "Palmer", projected_xgi: 0.7 },
+			{ element: 3, web_name: "Saka", projected_xgi: 0.6 },
+			{ element: 4, web_name: "Foden", projected_xgi: 0.4 },
+		];
+		render(
+			<SquadInspection
+				picks={projections.map(({ element, web_name }) =>
+					makePick({
+						element,
+						web_name,
+						position: element === 1 ? "FWD" : "MID",
+						is_starting: element !== 4,
+					}),
+				)}
+				formPlayers={projections.map((player) => makeForm(player))}
+				currentPlayers={dgwNullFdrContext}
+				defconPlayers={[]}
+				window={5}
+				asOfGw={5}
+				latestGw={5}
+				nextGw={6}
+				loading={false}
+				error={false}
+				onPlayerClick={() => {}}
+				onFindReplacement={() => {}}
+			/>,
+		);
+
+		// Haaland doubles to 1.00, while Palmer and Saka play once.
+		const total = screen.getByText("Starting XI Projected xGI")
+			.parentElement as HTMLElement;
+		expect(within(total).getByText("2.30")).toBeInTheDocument();
+
+		const captains = within(
+			screen.getByRole("region", { name: "Captaincy Shortlist" }),
+		).getAllByRole("listitem");
+		expect(captains[0]).toHaveTextContent("1. Haaland");
+		expect(captains[0]).toHaveTextContent("1.00 xGI");
+		expect(captains[1]).toHaveTextContent("2. Palmer");
+		expect(captains[1]).toHaveTextContent("0.70 xGI");
+
+		// Foden doubles to 0.80, which beats Saka's single 0.60.
+		const startSit = screen.getByRole("region", { name: "Start / Sit Watch" });
+		expect(
+			within(startSit).getByRole("button", { name: "Inspect Foden" }),
+		).toBeInTheDocument();
+		expect(
+			within(startSit).getByRole("button", { name: "Inspect Saka" }),
+		).toBeInTheDocument();
 	});
 
 	test("flags Low Threat only for midfielders and forwards", () => {

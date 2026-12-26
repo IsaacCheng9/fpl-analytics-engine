@@ -201,11 +201,16 @@ export function countNextGwFixtures(
 	if (nextGw === null || !row.current) {
 		return 1;
 	}
+	// Prefer the schedule, because next_fixtures omits matches with incomplete
+	// metadata and would count such a double as a single.
+	if (Array.isArray(row.current.scheduled_fixture_gws)) {
+		return row.current.scheduled_fixture_gws.filter((gw) => gw === nextGw)
+			.length;
+	}
 	if (hasBlankNextGw(row, nextGw)) {
 		return 0;
 	}
-	// A scheduled match with incomplete metadata can be missing from
-	// next_fixtures, so a player who is not blanking has at least one.
+	// Without a schedule, a player who is not blanking has at least one match.
 	const listed = (row.current.next_fixtures ?? []).filter(
 		(fixture) => fixture.gw === nextGw,
 	).length;

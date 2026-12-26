@@ -515,7 +515,8 @@ def current_team_fixture_difficulty(
     of the earliest scheduled, unstarted kickoff anywhere in the snapshot.
     Exclude gameweeks outside that range, including rearranged earlier rounds.
     Require an assigned gameweek and kickoff so postponements without a
-    schedule cannot be next. Preserve ``scheduled_fixture_gws`` across the
+    schedule cannot be next. List each fixture's gameweek in
+    ``scheduled_fixture_gws``, so a double gameweek appears twice, across the
     window independently of FDR or opponent completeness.
     Null ``started`` is normal for future FPL fixtures; unknown ``finished``
     or missing status columns cannot establish that a fixture is unplayed.
@@ -550,11 +551,8 @@ def current_team_fixture_difficulty(
             pl.len().alias("n_fixtures"),
             pl.col("difficulty").mean().alias("avg_difficulty"),
             pl.col("difficulty").sum().alias("total_difficulty"),
-            pl.col("event")
-            .cast(pl.Int64)
-            .unique()
-            .sort()
-            .alias("scheduled_fixture_gws"),
+            # Keep one entry per fixture so doubles stay countable.
+            pl.col("event").cast(pl.Int64).sort().alias("scheduled_fixture_gws"),
         )
     )
     next_fixture = (
