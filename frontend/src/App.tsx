@@ -1100,7 +1100,7 @@ export default function App() {
 							</>
 						) : (
 							<>
-								Attacking Form ranks players by projected xGI per gameweek – an
+								Attacking Form ranks players by projected xGI per match – an
 								estimated underlying rate, pulled towards last season's, times
 								expected minutes. DefCon Form ranks recent hit rates, DefCon
 								Probability ranks the calibrated chance of a hit given 60+

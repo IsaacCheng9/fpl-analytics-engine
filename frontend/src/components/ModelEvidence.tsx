@@ -74,7 +74,7 @@ const FORM_SIGNAL_LABELS: Record<string, string> = {
 // Explain the two projections, which differ only in how minutes are expected.
 const FORM_SIGNAL_TOOLTIPS: Record<string, string> = {
 	projected_xgi:
-		"Estimated xGI per 90 times projected minutes, which blend recent-window and season-average minutes per gameweek evenly",
+		"Estimated xGI per 90 times projected minutes, which blend recent-window and season-average minutes per match evenly",
 	projected_xgi_season_minutes:
 		"The same projection with expected minutes taken from the season average alone, ignoring recent playing time. The gap to the default sort shows what recent minutes add",
 };
@@ -185,7 +185,7 @@ function FormSignalSection({
 				<MetricCard
 					label="Recent Minutes Swing That Persists"
 					value={fmtSignedRate(validation?.minutes_persistence)}
-					detail="Minutes per gameweek, window versus season"
+					detail="Minutes per match, window versus season"
 				/>
 				<MetricCard
 					label="Predictions"
