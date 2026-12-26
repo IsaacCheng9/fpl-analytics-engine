@@ -7,6 +7,7 @@ import type {
 } from "../api";
 import { fmtNum, fmtPct, fmtPctPoints, fmtPrice } from "../lib/format";
 import { formatChipLabel, normaliseActiveChip } from "../lib/fplChip";
+import { describePicksProvenance } from "../lib/picksProvenance";
 import {
 	availabilityTooltip,
 	cardRiskBadge,
@@ -984,6 +985,7 @@ export function SquadInspection({
 	latestGw,
 	picksGw = null,
 	activeChip = null,
+	autosubsReverted = 0,
 	nextGw = null,
 	importedBank = null,
 	bankOverride = null,
@@ -1003,6 +1005,7 @@ export function SquadInspection({
 	latestGw: number;
 	picksGw?: number | null;
 	activeChip?: string | null;
+	autosubsReverted?: number;
 	nextGw?: number | null;
 	importedBank?: number | null;
 	bankOverride?: number | null;
@@ -1187,9 +1190,12 @@ export function SquadInspection({
 							: "Imported squad picks scored with the same point-in-time metrics as the main tables."}
 					</p>
 					<p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-						{picksGw !== null
-							? `Picks and bank reflect the GW${picksGw} deadline snapshot. Later transfers and picks appear only after a newer gameweek is finalised and the dashboard data is refreshed.`
-							: "Picks and bank reflect the imported deadline snapshot. Later transfers and picks appear only after a newer gameweek is finalised and the dashboard data is refreshed."}
+						{describePicksProvenance(
+							picksGw !== null
+								? `Picks and bank reflect the GW${picksGw} deadline snapshot.`
+								: "Picks and bank reflect the imported deadline snapshot.",
+							autosubsReverted,
+						)}
 					</p>
 				</div>
 				<div className="flex flex-wrap gap-2 text-xs">

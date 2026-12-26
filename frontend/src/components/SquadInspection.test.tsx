@@ -2592,7 +2592,7 @@ describe("SquadInspection", () => {
 		).toBeInTheDocument();
 		expect(
 			screen.getByText(
-				"Picks and bank reflect the GW10 deadline snapshot. Later transfers and picks appear only after a newer gameweek is finalised and the dashboard data is refreshed.",
+				"Picks and bank reflect the GW10 deadline snapshot. Later transfers and picks appear once FPL publishes them after the next deadline.",
 			),
 		).toBeInTheDocument();
 		expect(
@@ -2738,7 +2738,7 @@ describe("SquadInspection", () => {
 		expect(screen.getByText("As Of GW 10")).toBeInTheDocument();
 		expect(
 			screen.getByText(
-				"Picks and bank reflect the imported deadline snapshot. Later transfers and picks appear only after a newer gameweek is finalised and the dashboard data is refreshed.",
+				"Picks and bank reflect the imported deadline snapshot. Later transfers and picks appear once FPL publishes them after the next deadline.",
 			),
 		).toBeInTheDocument();
 	});
