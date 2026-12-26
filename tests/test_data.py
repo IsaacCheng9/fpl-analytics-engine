@@ -50,6 +50,41 @@ def test_load_fixture_snapshots_reads_archived_file(tmp_path: Path) -> None:
     assert loaded.drop("observed_at").equals(written)
 
 
+def test_load_player_snapshots_returns_empty_typed_frame_when_absent(
+    tmp_path: Path,
+) -> None:
+    snapshots = data.load_player_snapshots("2026-27", data_dir=tmp_path)
+    assert snapshots.is_empty()
+    assert snapshots.schema == data.PLAYER_SNAPSHOT_SCHEMA
+
+
+def test_player_snapshots_as_of_matches_only_the_exact_gameweek(
+    tmp_path: Path,
+) -> None:
+    written = pl.DataFrame(
+        [
+            {"as_of_gw": 1, "element": 7, "now_cost": 50},
+            {"as_of_gw": 3, "element": 7, "now_cost": 52},
+        ],
+        schema=data.PLAYER_SNAPSHOT_SCHEMA,
+    )
+    season = tmp_path / "2026-27"
+    season.mkdir()
+    written.write_parquet(season / "player_snapshots.parquet")
+    # A live snapshot must never fill the uncaptured GW2.
+    pl.DataFrame({"id": [7], "now_cost": [99]}).write_parquet(
+        season / "players.parquet"
+    )
+
+    loaded = data.load_player_snapshots("2026-27", data_dir=tmp_path)
+    assert loaded.equals(written)
+    assert data.player_snapshots_as_of(loaded, 3)["now_cost"].to_list() == [52]
+    for snapshots, gw in [(loaded, 2), (loaded, 4), (pl.DataFrame(), 1)]:
+        missing = data.player_snapshots_as_of(snapshots, gw)
+        assert missing.is_empty()
+        assert missing.schema == data.PLAYER_SNAPSHOT_SCHEMA
+
+
 def test_enrich_history_casts_stats_and_labels_positions() -> None:
     history = pl.DataFrame(
         {

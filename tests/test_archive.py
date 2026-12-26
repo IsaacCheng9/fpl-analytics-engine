@@ -17,12 +17,32 @@ from fpl_analytics_engine import (
 )
 
 
+def _element(id_: int, **overrides: object) -> dict:
+    """Build a bootstrap player with string decimals, as FPL sends them."""
+    return {
+        "id": id_,
+        "code": 100 + id_,
+        "team": 10,
+        "now_cost": 60,
+        "selected_by_percent": "12.5",
+        "status": "a",
+        "chance_of_playing_next_round": None,
+        "ep_next": "4.5",
+        "ep_this": "3.0",
+        "news": "",
+        "penalties_order": 1,
+        "corners_and_indirect_freekicks_order": None,
+        "direct_freekicks_order": 2,
+        **overrides,
+    }
+
+
 def _enrichable_bootstrap() -> dict:
     """Build a bootstrap payload rich enough to enrich into the served view."""
     return {
         "elements": [
-            {"id": 1, "code": 101, "web_name": "Saliba", "element_type": 2, "team": 10},
-            {"id": 2, "code": 102, "web_name": "Saka", "element_type": 3, "team": 10},
+            _element(1, web_name="Saliba", element_type=2),
+            _element(2, web_name="Saka", element_type=3),
         ],
         "teams": [{"id": 10, "name": "Arsenal"}],
         "events": [
@@ -78,26 +98,20 @@ def _fixtures() -> list[dict]:
 def refresh_events(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     """Serve three gameweeks and let tests finalise them between refreshes."""
     elements = [
-        {"id": 1, "code": 101, "web_name": "Saliba", "element_type": 2, "team": 10},
-        {"id": 2, "code": 102, "web_name": "Saka", "element_type": 3, "team": 10},
+        _element(1, web_name="Saliba", element_type=2),
+        _element(2, web_name="Saka", element_type=3),
         *[
-            {
-                "id": slot,
-                "code": 100 + slot,
-                "web_name": f"Arsenal{slot}",
-                "element_type": 3,
-                "team": 10,
-            }
+            _element(slot, web_name=f"Arsenal{slot}", element_type=3)
             for slot in range(3, 12)
         ],
         *[
-            {
-                "id": 20 + slot,
-                "code": 200 + slot,
-                "web_name": f"Chelsea{slot}",
-                "element_type": 3,
-                "team": 20,
-            }
+            _element(
+                20 + slot,
+                code=200 + slot,
+                web_name=f"Chelsea{slot}",
+                element_type=3,
+                team=20,
+            )
             for slot in range(1, 12)
         ],
     ]
@@ -189,6 +203,7 @@ def test_refresh_preserves_observations_across_a_skipped_gameweek(
     first = refresh.run_refresh(options)
     assert all(step.ok for step in first), first
     original = data.load_fixture_snapshots(season)
+    original_players = data.load_player_snapshots("2026-27", data_dir=tmp_path)
 
     for event in refresh_events[1:]:
         event.update(finished=True, data_checked=True)
@@ -200,6 +215,10 @@ def test_refresh_preserves_observations_across_a_skipped_gameweek(
     assert set(snapshots["as_of_gw"]) == {1, 3}
     assert snapshots.filter(pl.col("as_of_gw") == 1).equals(original)
     assert fixtures.fixtures_as_of(data.load_fixtures(season), snapshots, 2).is_empty()
+    players = data.load_player_snapshots("2026-27", data_dir=tmp_path)
+    assert set(players["as_of_gw"]) == {1, 3}
+    assert data.player_snapshots_as_of(players, 1).equals(original_players)
+    assert data.player_snapshots_as_of(players, 2).is_empty()
 
 
 def test_detect_season_uses_earliest_deadline_year() -> None:
@@ -230,7 +249,7 @@ def test_archive_season_writes_parquet_files(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     bootstrap = {
-        "elements": [{"id": 1, "web_name": "A"}, {"id": 2, "web_name": "B"}],
+        "elements": [_element(1, web_name="A"), _element(2, web_name="B")],
         "teams": [{"id": 10, "name": "Team"}],
         "events": [{"id": 1, "finished": True, "data_checked": True}],
     }
@@ -267,7 +286,7 @@ def test_archive_season_respects_limit(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     bootstrap = {
-        "elements": [{"id": 1}, {"id": 2}, {"id": 3}],
+        "elements": [_element(1), _element(2), _element(3)],
         "teams": [{"id": 10}],
         "events": [{"id": 1, "finished": True, "data_checked": True}],
     }
@@ -458,6 +477,8 @@ def test_preseason_archive_removes_stale_served_history(
     assert "fixture_snapshots" not in paths
     assert not (tmp_path / "enriched.parquet").exists()
     assert not (tmp_path / "fixture_snapshots.parquet").exists()
+    assert "player_snapshots" not in paths
+    assert not (tmp_path / "player_snapshots.parquet").exists()
     assert pl.read_parquet(paths["player_gw_history"]).is_empty()
 
 
@@ -756,3 +777,106 @@ def test_archive_rejects_truncated_fixture_feed_against_prior_snapshot(
     with pytest.raises(ValueError, match="missing 1 previously archived fixture"):
         archive.archive_season(tmp_path, bootstrap=bootstrap_gw2)
     assert data.load_fixture_snapshots(tmp_path).equals(before)
+
+
+@pytest.fixture
+def player_archive(monkeypatch: pytest.MonkeyPatch) -> dict:
+    """Serve a GW1 bootstrap whose players tests can revise."""
+    monkeypatch.setattr(app, "get_fixtures", _fixtures)
+    monkeypatch.setattr(app, "get_player_history", lambda _id: [_history_row(1, 12)])
+    monkeypatch.setattr(archive.time, "sleep", lambda _seconds: None)
+    return _enrichable_bootstrap()
+
+
+def _load_player_snapshots(season_dir: Path) -> pl.DataFrame:
+    """Load the player snapshots written into an arbitrary season directory."""
+    return data.load_player_snapshots(season_dir.name, data_dir=season_dir.parent)
+
+
+def test_archive_season_upserts_current_player_snapshot(
+    tmp_path: Path, player_archive: dict
+) -> None:
+    paths = archive.archive_season(tmp_path, bootstrap=player_archive)
+
+    assert paths["player_snapshots"] == tmp_path / "player_snapshots.parquet"
+    first = _load_player_snapshots(tmp_path)
+    assert first.schema == data.PLAYER_SNAPSHOT_SCHEMA
+    observed_at = first["observed_at"].unique().item()
+    assert datetime.fromisoformat(observed_at).tzinfo == UTC
+    assert first.drop("observed_at").row(0, named=True) == {
+        "as_of_gw": 1,
+        "element": 1,
+        "code": 101,
+        "team": 10,
+        "now_cost": 60,
+        "selected_by_percent": 12.5,
+        "status": "a",
+        "chance_of_playing_next_round": None,
+        "ep_next": 4.5,
+        "ep_this": 3.0,
+        "news": "",
+        "penalties_order": 1,
+        "corners_and_indirect_freekicks_order": None,
+        "direct_freekicks_order": 2,
+    }
+
+    # Refreshing within the same gameweek replaces only that observation.
+    prior = first.with_columns(pl.lit(0, dtype=pl.Int64).alias("as_of_gw"))
+    pl.concat([prior, first]).write_parquet(paths["player_snapshots"])
+    player_archive["elements"][0]["now_cost"] = 61
+    archive.archive_season(tmp_path, bootstrap=player_archive)
+
+    updated = _load_player_snapshots(tmp_path)
+    assert data.player_snapshots_as_of(updated, 0).equals(prior)
+    current = data.player_snapshots_as_of(updated, 1)
+    assert current["now_cost"].to_list() == [61, 60]
+    assert current["observed_at"].unique().item() > observed_at
+
+
+def test_archive_season_nulls_malformed_player_decimals(
+    tmp_path: Path, player_archive: dict
+) -> None:
+    player_archive["elements"] = [
+        _element(1, web_name="A", element_type=2, ep_next="", ep_this=None),
+        _element(2, web_name="B", element_type=3, selected_by_percent="n/a"),
+    ]
+
+    archive.archive_season(tmp_path, bootstrap=player_archive)
+
+    snapshots = _load_player_snapshots(tmp_path)
+    assert snapshots["ep_next"].to_list() == [None, 4.5]
+    assert snapshots["ep_this"].to_list() == [None, 3.0]
+    assert snapshots["selected_by_percent"].to_list() == [12.5, None]
+
+
+def test_preseason_archive_preserves_existing_player_snapshots(
+    tmp_path: Path, player_archive: dict
+) -> None:
+    existing = pl.DataFrame(
+        [{"as_of_gw": 1, "element": 1, "now_cost": 55}],
+        schema=data.PLAYER_SNAPSHOT_SCHEMA,
+    )
+    existing.write_parquet(tmp_path / "player_snapshots.parquet")
+    player_archive["events"][0]["finished"] = False
+
+    paths = archive.archive_season(tmp_path, bootstrap=player_archive)
+
+    assert pl.read_parquet(paths["player_snapshots"]).equals(existing)
+
+
+@pytest.mark.parametrize(
+    ("elements", "message"),
+    [
+        ([_element(1), _element(1)], "2 duplicate player id rows"),
+        ([_element(1, now_cost=None)], "nulls in required columns: now_cost"),
+        ([{"id": 1, "code": 101, "team": 10}], "missing required columns: now_cost"),
+    ],
+)
+def test_archive_rejects_invalid_player_snapshots(
+    tmp_path: Path, player_archive: dict, elements: list[dict], message: str
+) -> None:
+    player_archive["elements"] = elements
+
+    with pytest.raises(ValueError, match=message):
+        archive.archive_season(tmp_path, bootstrap=player_archive, enrich=False)
+    assert not list(tmp_path.iterdir())
