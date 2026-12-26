@@ -20,6 +20,8 @@ DGW_CONTEXT_FIXTURE = (
     / "test"
     / "dgwNullFdrContext.json"
 )
+# Mark a pick field to delete, as distinct from an explicit null.
+_MISSING = object()
 
 
 def _game(
@@ -463,6 +465,73 @@ def test_fpl_team_ignores_invalid_automatic_subs(
     assert body["autosubs_reverted"] == 0
     assert all(pick["element"] == pick["squad_position"] for pick in body["picks"])
     assert body["picks"][0]["multiplier"] == 1
+
+
+@pytest.mark.parametrize("picks", [None, "invalid", {"element": 1}])
+def test_fpl_team_rejects_missing_or_non_list_picks(
+    client: TestClient, picks: object
+) -> None:
+    api.app.dependency_overrides[api.get_entry_picks_fetcher] = lambda: (
+        lambda _entry_id, _event: {"picks": picks}
+    )
+
+    assert client.get("/fpl-team/123").status_code == 502
+
+
+@pytest.mark.parametrize("pick", [None, "invalid", 1, [], {}])
+def test_fpl_team_rejects_malformed_pick_entries(
+    client: TestClient, pick: object
+) -> None:
+    api.app.dependency_overrides[api.get_entry_picks_fetcher] = lambda: (
+        lambda _entry_id, _event: {"picks": [*_finalised_picks()[:14], pick]}
+    )
+
+    response = client.get("/fpl-team/123")
+
+    assert response.status_code == 502
+    assert response.json() == {"detail": "FPL picks payload is invalid"}
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        (field, value)
+        for field in ("element", "position", "multiplier")
+        for value in (_MISSING, None, True, False, "1", 1.0, 1.5, [1], -1, 2**63)
+    ]
+    + [("element", 0), ("position", 0)]
+    + [
+        (field, value)
+        for field in ("is_captain", "is_vice_captain")
+        for value in (_MISSING, None, "false", "true", 0, 1, [])
+    ],
+)
+def test_fpl_team_rejects_malformed_pick_fields(
+    client: TestClient, field: str, value: object
+) -> None:
+    picks = _finalised_picks()
+    if value is _MISSING:
+        del picks[-1][field]
+    else:
+        picks[-1][field] = value
+    api.app.dependency_overrides[api.get_entry_picks_fetcher] = lambda: (
+        lambda _entry_id, _event: {"picks": picks}
+    )
+
+    response = client.get("/fpl-team/123")
+
+    assert response.status_code == 502
+    assert response.json() == {"detail": "FPL picks payload is invalid"}
+
+
+def test_fpl_team_rejects_duplicate_elements(client: TestClient) -> None:
+    picks = _finalised_picks()
+    picks[-1]["element"] = picks[0]["element"]
+    api.app.dependency_overrides[api.get_entry_picks_fetcher] = lambda: (
+        lambda _entry_id, _event: {"picks": picks}
+    )
+
+    assert client.get("/fpl-team/123").status_code == 502
 
 
 @pytest.mark.parametrize(

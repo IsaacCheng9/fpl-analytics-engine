@@ -1224,6 +1224,39 @@ def _restore_captaincy(records: list[dict], payload: dict, reverted: int) -> Non
         vice["multiplier"] = 1
 
 
+def _parse_pick(pick: object) -> dict:
+    """Return one validated squad row from an FPL pick entry.
+
+    Reject booleans explicitly, since Python treats them as integers.
+
+    Raises:
+        ValueError: If the entry is not a dict, or any field is missing, has
+            the wrong type, or is out of range.
+    """
+    if not isinstance(pick, dict):
+        raise ValueError("Pick must be a dict")
+    record: dict[str, int | bool] = {}
+    for name, field, minimum in (
+        ("element", "element", 1),
+        ("squad_position", "position", 1),
+        ("multiplier", "multiplier", 0),
+    ):
+        value = pick.get(field)
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or not minimum <= value <= _INT64_MAX
+        ):
+            raise ValueError(f"Pick {field} must be an integer of at least {minimum}")
+        record[name] = value
+    for field in ("is_captain", "is_vice_captain"):
+        value = pick.get(field)
+        if not isinstance(value, bool):
+            raise ValueError(f"Pick {field} must be a boolean")
+        record[field] = value
+    return record
+
+
 def _team_pick_frame(payload: dict) -> tuple[pl.DataFrame, int]:
     """Normalise an FPL entry-picks payload into deadline-selected squad rows.
 
@@ -1234,25 +1267,20 @@ def _team_pick_frame(payload: dict) -> tuple[pl.DataFrame, int]:
         The owned player rows and the number of automatic substitutions undone.
 
     Raises:
-        HTTPException: If the payload has no picks list.
+        HTTPException: If the payload has no picks list, or any pick is
+            malformed or repeats a player.
     """
     picks = payload.get("picks")
     if not isinstance(picks, list):
         raise HTTPException(status_code=502, detail="FPL picks payload is invalid")
-
-    records = []
-    for pick in picks:
-        if not isinstance(pick, dict) or "element" not in pick:
-            continue
-        records.append(
-            {
-                "element": int(pick["element"]),
-                "squad_position": int(pick.get("position") or 0),
-                "multiplier": int(pick.get("multiplier") or 0),
-                "is_captain": bool(pick.get("is_captain", False)),
-                "is_vice_captain": bool(pick.get("is_vice_captain", False)),
-            }
-        )
+    try:
+        records = [_parse_pick(pick) for pick in picks]
+        if len({record["element"] for record in records}) != len(records):
+            raise ValueError("Picks must not repeat a player")
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=502, detail="FPL picks payload is invalid"
+        ) from exc
     autosubs_reverted = _revert_automatic_subs(records, payload)
     _restore_captaincy(records, payload, autosubs_reverted)
     frame = pl.DataFrame(
