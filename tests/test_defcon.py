@@ -536,6 +536,33 @@ def test_calibrated_count_probabilities_skip_unused_binary_history(
     assert binary_calls == [4]
 
 
+@pytest.mark.parametrize("min_minutes", [1, 200], ids=["eligible", "empty"])
+def test_calibrated_count_probabilities_can_omit_the_binary_model(
+    monkeypatch: pytest.MonkeyPatch, min_minutes: int
+) -> None:
+    history = _frame(
+        [
+            _count_game(e, r, count=8 + 4 * ((e + r) % 2))
+            for e in (1, 2, 3)
+            for r in (1, 2, 3, 4)
+        ]
+    )
+    full = defcon.calibrated_defcon_count_probabilities(
+        history, as_of_gw=4, min_minutes=min_minutes
+    )
+
+    def reject_binary(*args, **kwargs):
+        raise AssertionError("The binary model must not be fitted")
+
+    monkeypatch.setattr(defcon, "defcon_probabilities", reject_binary)
+    count_only = defcon.calibrated_defcon_count_probabilities(
+        history, as_of_gw=4, min_minutes=min_minutes, include_binary=False
+    )
+
+    assert full.is_empty() is (min_minutes == 200)
+    assert_frame_equal(count_only, full.drop("binary_prob"), check_row_order=False)
+
+
 def _coded_count_game(
     element: int,
     code: int | None,

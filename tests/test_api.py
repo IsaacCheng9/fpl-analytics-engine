@@ -11,6 +11,7 @@ import pytest
 import requests
 from fastapi import Request
 from fastapi.testclient import TestClient
+from polars.testing import assert_frame_equal
 
 from fpl_analytics_engine import api, data, defcon, form
 
@@ -2243,6 +2244,7 @@ def test_default_snapshot_caches_validation_and_prior_rates(
 ) -> None:
     api._cached_prior_rates.cache_clear()
     api._cached_prior_defcon.cache_clear()
+    api._cached_defcon_probabilities.cache_clear()
     api._cached_form_validation.cache_clear()
     api._cached_defcon_probability_validation.cache_clear()
     api._cached_club_form_validation.cache_clear()
@@ -2292,6 +2294,90 @@ def test_default_snapshot_caches_validation_and_prior_rates(
         assert first.status_code == 200
         assert second.json() == first.json()
         assert api._cached_club_form_validation.cache_info().hits == 1
+
+
+def test_default_snapshot_caches_defcon_probabilities_without_changing_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def offline_bootstrap() -> dict:
+        raise requests.ConnectionError("offline")
+
+    monkeypatch.setattr(api.fpl_client, "get_fpl_bootstrap_live", offline_bootstrap)
+    api._cached_defcon_probabilities.cache_clear()
+    fits: list[tuple[int, int]] = []
+    original = defcon.calibrated_defcon_count_probabilities
+
+    def record_fit(history, as_of_gw, *, min_minutes, **kwargs):
+        fits.append((as_of_gw, min_minutes))
+        return original(history, as_of_gw, min_minutes=min_minutes, **kwargs)
+
+    def reject_binary(*args, **kwargs):
+        raise AssertionError("The live endpoint must not fit the binary model")
+
+    season = api._current_season()
+    history = api._load_history()
+    latest = api._latest_gw(history)
+    expected = {
+        (gw, minutes): original(
+            history,
+            gw,
+            min_minutes=minutes,
+            prior=api._prior_defcon(api._load_all_seasons(), season, minutes),
+        )
+        for gw, minutes in ((latest, 60), (latest - 1, 60), (latest, 0))
+    }
+    monkeypatch.setattr(defcon, "calibrated_defcon_count_probabilities", record_fit)
+    monkeypatch.setattr(defcon, "defcon_probabilities", reject_binary)
+
+    url = "/players/defcon-probability"
+    with TestClient(api.app) as default_client:
+        first = default_client.get(url)
+        assert first.status_code == 200
+        # Post-processing, live overlays, and the resolved default gameweek
+        # all share one fit.
+        filtered = default_client.get(url, params={"position": "DEF", "top_k": 3})
+        assert (
+            filtered.json()
+            == [row for row in first.json() if row["position"] == "DEF"][:3]
+        )
+        explicit = default_client.get(url, params={"as_of_gw": latest})
+        assert explicit.status_code == 200
+        assert default_client.get(url).json() == first.json()
+        assert fits == [(latest, 60)]
+        assert api._cached_defcon_probabilities.cache_info().hits == 3
+
+        # Each gameweek and minutes threshold is a separate entry.
+        previous = default_client.get(url, params={"as_of_gw": latest - 1})
+        any_minutes = default_client.get(url, params={"min_minutes": 0})
+        assert fits == [(latest, 60), (latest - 1, 60), (latest, 0)]
+
+    for (gw, minutes), response in zip(
+        expected, (first, previous, any_minutes), strict=True
+    ):
+        full = expected[(gw, minutes)]
+        # Allow float noise: Polars sums unordered groups in varying order.
+        assert_frame_equal(
+            api._cached_defcon_probabilities(season, gw, minutes),
+            full.drop("binary_prob"),
+            check_row_order=False,
+            check_exact=False,
+            rel_tol=1e-12,
+            abs_tol=1e-12,
+        )
+        probabilities = dict(full.select("element", "prob").iter_rows())
+        assert {row["element"]: row["prob"] for row in response.json()} == (
+            pytest.approx(probabilities, rel=1e-12, abs=1e-12)
+        )
+
+
+def test_overridden_history_bypasses_the_defcon_probability_cache(
+    client: TestClient,
+) -> None:
+    api._cached_defcon_probabilities.cache_clear()
+
+    assert client.get("/players/defcon-probability").status_code == 200
+
+    assert api._cached_defcon_probabilities.cache_info().currsize == 0
 
 
 def test_clubs_form_and_player_endpoints_expose_next_fixtures(

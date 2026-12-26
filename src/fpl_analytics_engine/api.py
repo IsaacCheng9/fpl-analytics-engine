@@ -752,10 +752,10 @@ def _resolve_prior_defcon(
     return _prior_defcon(all_seasons, season, min_minutes)
 
 
-def _using_default_validation_snapshots(
+def _using_default_snapshots(
     history: pl.DataFrame, all_seasons: pl.DataFrame, current_season: str
 ) -> bool:
-    """Return whether validation inputs match the cached on-disk snapshots."""
+    """Return whether model inputs match the cached on-disk snapshots."""
     return (
         not app.dependency_overrides
         and history is _load_history()
@@ -1640,7 +1640,7 @@ def players_form_validation(
     gameweeks. The summary also reports how much of a recent xGI90 or minutes
     swing persisted.
     """
-    if _using_default_validation_snapshots(history, all_seasons, current_season):
+    if _using_default_snapshots(history, all_seasons, current_season):
         return _cached_form_validation(window, horizon, season)
     return _compute_form_validation(
         history, all_seasons, current_season, window, horizon, season
@@ -1685,6 +1685,34 @@ def players_defcon(
     return [DefconPlayer(**row) for row in flagged.select(DEFCON_COLUMNS).to_dicts()]
 
 
+def _compute_defcon_probabilities(
+    history: pl.DataFrame,
+    all_seasons: pl.DataFrame,
+    season: str,
+    as_of_gw: int,
+    min_minutes: int,
+) -> pl.DataFrame:
+    """Fit the calibrated count model without its unused binary diagnostic."""
+    prior = _resolve_prior_defcon(all_seasons, season, min_minutes)
+    return defcon.calibrated_defcon_count_probabilities(
+        history, as_of_gw, min_minutes=min_minutes, prior=prior, include_binary=False
+    )
+
+
+@lru_cache(maxsize=32)
+def _cached_defcon_probabilities(
+    season: str, as_of_gw: int, min_minutes: int
+) -> pl.DataFrame:
+    """Cache deterministic DefCon probabilities for default snapshots.
+
+    Callers share the returned frame, so derive new frames from it and never
+    modify it in place.
+    """
+    return _compute_defcon_probabilities(
+        _load_history(), _load_all_seasons(), season, as_of_gw, min_minutes
+    )
+
+
 @app.get("/players/defcon-probability")
 def players_defcon_probability(
     history: Annotated[pl.DataFrame, Depends(get_history)],
@@ -1717,10 +1745,12 @@ def players_defcon_probability(
     """
     _require_current_history(history)
     gw = _resolve_as_of_gw(history, as_of_gw)
-    prior = _resolve_prior_defcon(all_seasons, current_season, min_minutes)
-    probabilities = defcon.calibrated_defcon_count_probabilities(
-        history, gw, min_minutes=min_minutes, prior=prior
-    )
+    if _using_default_snapshots(history, all_seasons, current_season):
+        probabilities = _cached_defcon_probabilities(current_season, gw, min_minutes)
+    else:
+        probabilities = _compute_defcon_probabilities(
+            history, all_seasons, current_season, gw, min_minutes
+        )
     ranked = defcon.flag_defcon_probabilities(
         probabilities,
         min_games=min_games,
@@ -1858,7 +1888,7 @@ def players_defcon_probability_validation(
     through the as-of gameweek. The bins parameter controls the reliability
     diagram and ECE only. Model calibration uses the live model's defaults.
     """
-    if _using_default_validation_snapshots(history, all_seasons, current_season):
+    if _using_default_snapshots(history, all_seasons, current_season):
         return _cached_defcon_probability_validation(bins, min_minutes, season)
     return _compute_defcon_probability_validation(
         history, all_seasons, current_season, bins, min_minutes, season
@@ -1957,7 +1987,7 @@ def clubs_form_validation(
     by the scored as-of gameweek. Historical FDR is excluded because the
     archive does not contain point-in-time FDR revisions.
     """
-    if _using_default_validation_snapshots(history, all_seasons, current_season):
+    if _using_default_snapshots(history, all_seasons, current_season):
         return list(
             _cached_club_form_validation(window, horizon, min_train_rows, season)
         )

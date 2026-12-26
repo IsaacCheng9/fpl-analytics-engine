@@ -942,6 +942,8 @@ def calibrated_defcon_count_probabilities(
     calibration_bins: int = DEFAULT_COUNT_CALIBRATION_BINS,
     calibration_prior_strength: float = DEFAULT_COUNT_CALIBRATION_PRIOR_STRENGTH,
     prior: pl.DataFrame | None = None,
+    *,
+    include_binary: bool = True,
 ) -> pl.DataFrame:
     """Estimate calibrated DefCon hit probabilities from contribution counts.
 
@@ -957,12 +959,28 @@ def calibrated_defcon_count_probabilities(
         calibration_prior_strength: Pseudo-prediction strength for each bucket.
         prior: Optional output of :func:`prior_season_defcon` forwarded to the
             count model and its calibration history.
+        include_binary: Also fit the binary model for the diagnostic
+            ``binary_prob`` column, which never affects ``prob``.
 
     Returns:
         One row per eligible player with calibrated ``prob``, raw hit-rate,
-        uncalibrated count probability, and binary-model probability.
+        uncalibrated count probability, and, when ``include_binary`` is set,
+        binary-model probability.
     """
-    current = _count_and_binary_probabilities(
+    columns = [
+        "element",
+        "web_name",
+        "position",
+        "team_name",
+        "games",
+        "hits",
+        "raw_rate",
+        "prob",
+        "count_prob",
+        *(["binary_prob"] if include_binary else []),
+        "as_of_gw",
+    ]
+    model_args = (
         history,
         as_of_gw,
         prior_strength,
@@ -971,22 +989,15 @@ def calibrated_defcon_count_probabilities(
         min_games_for_prior,
         prior,
     )
+    current = (
+        _count_and_binary_probabilities(*model_args)
+        if include_binary
+        else defcon_count_probabilities(*model_args).rename({"prob": "count_prob"})
+    )
     if current.is_empty():
         return current.with_columns(
             pl.lit(None, dtype=pl.Float64).alias("prob")
-        ).select(
-            "element",
-            "web_name",
-            "position",
-            "team_name",
-            "games",
-            "hits",
-            "raw_rate",
-            "prob",
-            "count_prob",
-            "binary_prob",
-            "as_of_gw",
-        )
+        ).select(columns)
 
     calibration_rows = _raw_count_calibration_rows(
         history,
@@ -1003,16 +1014,4 @@ def calibrated_defcon_count_probabilities(
         calibration_bins,
         calibration_prior_strength,
     )
-    return calibrated.select(
-        "element",
-        "web_name",
-        "position",
-        "team_name",
-        "games",
-        "hits",
-        "raw_rate",
-        "prob",
-        "count_prob",
-        "binary_prob",
-        "as_of_gw",
-    )
+    return calibrated.select(columns)
