@@ -648,4 +648,49 @@ describe("useDashboardQueries freshness", () => {
 
 		client.clear();
 	});
+
+	test("forwards TanStack Query AbortSignal and aborts superseded in-flight requests", async () => {
+		const signalsByWindow = new Map<string, AbortSignal>();
+		const fetchSpy = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+			const url = new URL(String(input), "http://test");
+			if (url.pathname === "/api/players/form") {
+				const windowParam = url.searchParams.get("window") ?? "";
+				if (init?.signal) {
+					signalsByWindow.set(windowParam, init.signal);
+				}
+				if (windowParam === "6") {
+					return new Promise<Response>(() => {});
+				}
+			}
+			return mockDashboardFetch(input);
+		});
+		vi.stubGlobal("fetch", fetchSpy);
+
+		const client = createQueryClient();
+		const baseState = readUrlState();
+		const renderWithWindow = (windowSize: number) => (
+			<QueryClientProvider client={client}>
+				<DashboardHarness
+					urlState={{ ...baseState, tab: "form", windowSize }}
+				/>
+			</QueryClientProvider>
+		);
+
+		const view = render(renderWithWindow(6));
+		await waitFor(() => {
+			expect(signalsByWindow.has("6")).toBe(true);
+		});
+		const pendingSignal = signalsByWindow.get("6");
+		expect(pendingSignal?.aborted).toBe(false);
+
+		// Supersede the in-flight window=6 query by switching to window=7.
+		view.rerender(renderWithWindow(7));
+		await waitFor(() => {
+			expect(signalsByWindow.has("7")).toBe(true);
+			expect(pendingSignal?.aborted).toBe(true);
+		});
+		expect(signalsByWindow.get("7")?.aborted).toBe(false);
+
+		client.clear();
+	});
 });

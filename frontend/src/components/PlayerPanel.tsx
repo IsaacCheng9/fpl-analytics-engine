@@ -167,7 +167,10 @@ export function PlayerPanel({
 	onSeasonChange: (season: string) => void;
 	onClose: () => void;
 }) {
-	const meta = useQuery({ queryKey: ["meta"], queryFn: fetchMeta });
+	const meta = useQuery({
+		queryKey: ["meta"],
+		queryFn: ({ signal }) => fetchMeta(signal),
+	});
 	const needsMetadata = season !== null && !meta.data;
 	const waitingForMetadata = needsMetadata || meta.isPending;
 	const requestAsOfGw =
@@ -190,8 +193,8 @@ export function PlayerPanel({
 			] as const);
 	const query = useQuery({
 		queryKey,
-		queryFn: () =>
-			fetchPlayerDetail(element, rollingWindow, season, requestAsOfGw),
+		queryFn: ({ signal }) =>
+			fetchPlayerDetail(element, rollingWindow, season, requestAsOfGw, signal),
 		enabled: !waitingForMetadata,
 		...(isArchivedSeason ? SNAPSHOT_QUERY_OPTIONS : undefined),
 	});

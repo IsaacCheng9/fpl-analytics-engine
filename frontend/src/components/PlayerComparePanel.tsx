@@ -101,8 +101,14 @@ export function PlayerComparePanel({
 			effectiveWindow,
 			asOfGw,
 		],
-		queryFn: () =>
-			fetchPlayerDetail(leftElement as number, effectiveWindow, null, asOfGw),
+		queryFn: ({ signal }) =>
+			fetchPlayerDetail(
+				leftElement as number,
+				effectiveWindow,
+				null,
+				asOfGw,
+				signal,
+			),
 		enabled: leftElement !== null,
 	});
 	const rightQuery = useQuery({
@@ -114,8 +120,14 @@ export function PlayerComparePanel({
 			effectiveWindow,
 			asOfGw,
 		],
-		queryFn: () =>
-			fetchPlayerDetail(rightElement as number, effectiveWindow, null, asOfGw),
+		queryFn: ({ signal }) =>
+			fetchPlayerDetail(
+				rightElement as number,
+				effectiveWindow,
+				null,
+				asOfGw,
+				signal,
+			),
 		enabled: rightElement !== null,
 	});
 	const leftNotFound = leftQuery.isError && isNotFoundError(leftQuery.error);

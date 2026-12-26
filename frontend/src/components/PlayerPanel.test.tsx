@@ -116,16 +116,30 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
+const withSignal = expect.objectContaining({
+	signal: expect.any(AbortSignal),
+});
+
+function requestedUrls() {
+	return vi.mocked(fetch).mock.calls.map(([input]) => String(input));
+}
+
 test("uses the historical season's latest cutoff and restores the current cutoff", async () => {
 	renderPanel();
 	await screen.findByRole("heading", { name: `${currentSeason} by Gameweek` });
-	expect(fetch).toHaveBeenCalledWith("/api/players/7?window=5&as_of_gw=2");
+	expect(fetch).toHaveBeenCalledWith(
+		"/api/players/7?window=5&as_of_gw=2",
+		withSignal,
+	);
 
 	fireEvent.change(screen.getByLabelText("Season"), {
 		target: { value: previousSeason },
 	});
 	await screen.findByRole("heading", { name: `${previousSeason} by Gameweek` });
-	expect(fetch).toHaveBeenCalledWith("/api/players/7?window=5&season=2025-26");
+	expect(fetch).toHaveBeenCalledWith(
+		"/api/players/7?window=5&season=2025-26",
+		withSignal,
+	);
 	expect(screen.getByText(/As Of GW 38/)).toBeInTheDocument();
 
 	fireEvent.change(screen.getByLabelText("Rolling Window (Gameweeks)"), {
@@ -134,6 +148,7 @@ test("uses the historical season's latest cutoff and restores the current cutoff
 	await waitFor(() => {
 		expect(fetch).toHaveBeenCalledWith(
 			"/api/players/7?window=6&season=2025-26",
+			withSignal,
 		);
 	});
 	await screen.findByRole("heading", { name: `${previousSeason} by Gameweek` });
@@ -144,6 +159,7 @@ test("uses the historical season's latest cutoff and restores the current cutoff
 	await screen.findByRole("heading", { name: `${currentSeason} by Gameweek` });
 	expect(fetch).toHaveBeenCalledWith(
 		"/api/players/7?window=6&season=2026-27&as_of_gw=2",
+		withSignal,
 	);
 	expect(screen.getByText(/As Of GW 2/)).toBeInTheDocument();
 });
@@ -170,8 +186,9 @@ test("preserves the cutoff when opening an explicitly selected current season", 
 	await screen.findByRole("heading", { name: `${currentSeason} by Gameweek` });
 	expect(fetch).toHaveBeenCalledWith(
 		"/api/players/7?window=5&season=2026-27&as_of_gw=2",
+		withSignal,
 	);
-	expect(fetch).not.toHaveBeenCalledWith(
+	expect(requestedUrls()).not.toContain(
 		"/api/players/7?window=5&season=2026-27",
 	);
 });
@@ -204,6 +221,7 @@ test("keeps selectors usable after a failed season request without stale charts"
 	await waitFor(() => {
 		expect(fetch).toHaveBeenCalledWith(
 			"/api/players/7?window=6&season=2025-26",
+			withSignal,
 		);
 	});
 	await screen.findByText("Failed to load player.");
@@ -233,6 +251,7 @@ test("can return to the current season after an initial historical request fails
 	await screen.findByRole("heading", { name: `${currentSeason} by Gameweek` });
 	expect(fetch).toHaveBeenCalledWith(
 		"/api/players/7?window=5&season=2026-27&as_of_gw=2",
+		withSignal,
 	);
 });
 
@@ -278,6 +297,7 @@ test("keeps cached metadata usable after a failed refetch", async () => {
 	await screen.findByRole("heading", { name: `${currentSeason} by Gameweek` });
 	expect(fetch).toHaveBeenCalledWith(
 		"/api/players/7?window=5&season=2026-27&as_of_gw=2",
+		withSignal,
 	);
 });
 
@@ -296,24 +316,28 @@ test("retries missing metadata before requesting an explicit current season", as
 	await screen.findByRole("heading", { name: `${currentSeason} by Gameweek` });
 	expect(fetch).toHaveBeenCalledWith(
 		"/api/players/7?window=5&season=2026-27&as_of_gw=2",
+		withSignal,
 	);
-	expect(fetch).not.toHaveBeenCalledWith(
+	expect(requestedUrls()).not.toContain(
 		"/api/players/7?window=5&season=2026-27",
 	);
 });
 
-test("keeps selectors usable while loading and ignores a superseded response", async () => {
+test("keeps selectors usable while loading and aborts a superseded request", async () => {
 	let resolvePrevious!: (response: Response) => void;
+	let previousSignal: AbortSignal | undefined;
 	const previousResponse = new Promise<Response>((resolve) => {
 		resolvePrevious = resolve;
 	});
 	vi.stubGlobal(
 		"fetch",
-		vi.fn((input: RequestInfo | URL) =>
-			String(input).includes(`season=${previousSeason}`)
-				? previousResponse
-				: mockApiFetch(input),
-		),
+		vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+			if (String(input).includes(`season=${previousSeason}`)) {
+				previousSignal = init?.signal ?? undefined;
+				return previousResponse;
+			}
+			return mockApiFetch(input);
+		}),
 	);
 	const client = renderPanel();
 	await screen.findByText("Season History");
@@ -321,6 +345,7 @@ test("keeps selectors usable while loading and ignores a superseded response", a
 		target: { value: previousSeason },
 	});
 	await screen.findByText("Loading...");
+	expect(previousSignal?.aborted).toBe(false);
 	expect(screen.getByLabelText("Season")).toHaveValue(previousSeason);
 	expect(screen.getByLabelText("Season")).toBeEnabled();
 	expect(screen.getByLabelText("Rolling Window (Gameweeks)")).toBeEnabled();
@@ -329,14 +354,13 @@ test("keeps selectors usable while loading and ignores a superseded response", a
 		target: { value: olderSeason },
 	});
 	await screen.findByRole("heading", { name: `${olderSeason} by Gameweek` });
+	expect(previousSignal?.aborted).toBe(true);
 	await act(async () => {
 		resolvePrevious(await mockApiFetch("/api/players/7?season=2025-26"));
 	});
-	await waitFor(() => {
-		expect(
-			client.getQueryState(["player", 7, 5, previousSeason, null])?.status,
-		).toBe("success");
-	});
+	expect(
+		client.getQueryState(["player", 7, 5, previousSeason, null])?.status,
+	).toBe("pending");
 	expect(screen.getByLabelText("Season")).toHaveValue(olderSeason);
 	expect(
 		screen.getByRole("heading", { name: `${olderSeason} by Gameweek` }),
@@ -366,7 +390,7 @@ test("does not reuse cached live detail after the main cutoff changes", async ()
 		</QueryClientProvider>,
 	);
 	expect(screen.getByText(/As Of GW 38/)).toBeInTheDocument();
-	expect(fetch).not.toHaveBeenCalledWith(
+	expect(requestedUrls()).not.toContain(
 		"/api/players/7?window=5&season=2025-26&as_of_gw=1",
 	);
 	fireEvent.change(screen.getByLabelText("Season"), {
@@ -375,6 +399,7 @@ test("does not reuse cached live detail after the main cutoff changes", async ()
 	await screen.findByText(/As Of GW 1/);
 	expect(fetch).toHaveBeenCalledWith(
 		"/api/players/7?window=5&season=2026-27&as_of_gw=1",
+		withSignal,
 	);
 });
 

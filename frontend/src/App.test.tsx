@@ -844,7 +844,10 @@ test("shows the live preseason status without requesting analytics", async () =>
 	expect(screen.getByText(/Friday 21 August/)).toBeInTheDocument();
 	expect(screen.queryByText("Mbeumo")).not.toBeInTheDocument();
 	expect(fetchMock).toHaveBeenCalledTimes(1);
-	expect(fetchMock).toHaveBeenCalledWith("/api/");
+	expect(fetchMock).toHaveBeenCalledWith(
+		"/api/",
+		expect.objectContaining({ signal: expect.any(AbortSignal) }),
+	);
 });
 
 test("starts the attacking form chart collapsed and remembers opening it", async () => {

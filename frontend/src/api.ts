@@ -357,8 +357,9 @@ export class ApiError extends Error {
 	}
 }
 
-async function getJson<T>(path: string): Promise<T> {
-	const response = await fetch(`${API_BASE}${path}`);
+async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+	const url = `${API_BASE}${path}`;
+	const response = signal ? await fetch(url, { signal }) : await fetch(url);
 	if (!response.ok) {
 		throw new ApiError(response.status);
 	}
@@ -378,30 +379,42 @@ function baseSearchParams(params: BaseParams): URLSearchParams {
 	return search;
 }
 
-export function fetchMeta(): Promise<Meta> {
-	return getJson<Meta>("/");
+export function fetchMeta(signal?: AbortSignal): Promise<Meta> {
+	return getJson<Meta>("/", signal);
 }
 
-export function fetchForm(params: FormParams): Promise<FormPlayer[]> {
+export function fetchForm(
+	params: FormParams,
+	signal?: AbortSignal,
+): Promise<FormPlayer[]> {
 	const search = baseSearchParams(params);
 	if (params.minDelta !== undefined) {
 		search.set("min_delta", String(params.minDelta));
 	}
-	return getJson<FormPlayer[]>(`/players/form?${search.toString()}`);
+	return getJson<FormPlayer[]>(`/players/form?${search.toString()}`, signal);
 }
 
-export function fetchCurrentPlayerContext(): Promise<CurrentPlayerContext[]> {
-	return getJson<CurrentPlayerContext[]>("/players/current-context");
+export function fetchCurrentPlayerContext(
+	signal?: AbortSignal,
+): Promise<CurrentPlayerContext[]> {
+	return getJson<CurrentPlayerContext[]>("/players/current-context", signal);
 }
 
-export function fetchDefcon(params: DefconParams): Promise<DefconPlayer[]> {
+export function fetchDefcon(
+	params: DefconParams,
+	signal?: AbortSignal,
+): Promise<DefconPlayer[]> {
 	const search = baseSearchParams(params);
 	search.set("min_hit_rate", String(params.minHitRate));
-	return getJson<DefconPlayer[]>(`/players/defcon?${search.toString()}`);
+	return getJson<DefconPlayer[]>(
+		`/players/defcon?${search.toString()}`,
+		signal,
+	);
 }
 
 export function fetchDefconProbability(
 	params: DefconProbabilityParams,
+	signal?: AbortSignal,
 ): Promise<DefconProbabilityPlayer[]> {
 	const search = new URLSearchParams();
 	search.set("min_games", String(params.minGames));
@@ -413,20 +426,25 @@ export function fetchDefconProbability(
 	}
 	return getJson<DefconProbabilityPlayer[]>(
 		`/players/defcon-probability?${search.toString()}`,
+		signal,
 	);
 }
 
-export function fetchClubForm(params: ClubFormParams): Promise<ClubForm[]> {
+export function fetchClubForm(
+	params: ClubFormParams,
+	signal?: AbortSignal,
+): Promise<ClubForm[]> {
 	const search = new URLSearchParams();
 	search.set("window", String(params.window));
 	if (params.asOfGw !== null) {
 		search.set("as_of_gw", String(params.asOfGw));
 	}
-	return getJson<ClubForm[]>(`/clubs/form?${search.toString()}`);
+	return getJson<ClubForm[]>(`/clubs/form?${search.toString()}`, signal);
 }
 
 export function fetchFormValidation(
 	params: FormValidationParams = {},
+	signal?: AbortSignal,
 ): Promise<FormValidation> {
 	const search = new URLSearchParams();
 	if (params.window !== undefined) {
@@ -441,11 +459,13 @@ export function fetchFormValidation(
 	const query = search.toString();
 	return getJson<FormValidation>(
 		`/players/form-validation${query ? `?${query}` : ""}`,
+		signal,
 	);
 }
 
 export function fetchClubFormValidation(
 	params: ClubFormValidationParams = {},
+	signal?: AbortSignal,
 ): Promise<ClubFormValidation[]> {
 	const search = new URLSearchParams();
 	if (params.window !== undefined) {
@@ -463,11 +483,13 @@ export function fetchClubFormValidation(
 	const query = search.toString();
 	return getJson<ClubFormValidation[]>(
 		`/clubs/form-validation${query ? `?${query}` : ""}`,
+		signal,
 	);
 }
 
 export function fetchDefconProbabilityValidation(
 	params: DefconProbabilityValidationParams = {},
+	signal?: AbortSignal,
 ): Promise<DefconProbabilityValidation> {
 	const search = new URLSearchParams();
 	if (params.bins !== undefined) {
@@ -482,6 +504,7 @@ export function fetchDefconProbabilityValidation(
 	const query = search.toString();
 	return getJson<DefconProbabilityValidation>(
 		`/players/defcon-probability-validation${query ? `?${query}` : ""}`,
+		signal,
 	);
 }
 
@@ -490,6 +513,7 @@ export function fetchPlayerDetail(
 	window: number,
 	season?: string | null,
 	asOfGw?: number | null,
+	signal?: AbortSignal,
 ): Promise<PlayerDetail> {
 	const params = new URLSearchParams({ window: String(window) });
 	if (season) {
@@ -498,17 +522,21 @@ export function fetchPlayerDetail(
 	if (asOfGw !== null && asOfGw !== undefined) {
 		params.set("as_of_gw", String(asOfGw));
 	}
-	return getJson<PlayerDetail>(`/players/${element}?${params}`);
+	return getJson<PlayerDetail>(`/players/${element}?${params}`, signal);
 }
 
 export function fetchFplTeam(
 	entryId: number,
 	event: number | null = null,
+	signal?: AbortSignal,
 ): Promise<FplTeam> {
 	const params = new URLSearchParams();
 	if (event !== null) {
 		params.set("event", String(event));
 	}
 	const query = params.toString();
-	return getJson<FplTeam>(`/fpl-team/${entryId}${query ? `?${query}` : ""}`);
+	return getJson<FplTeam>(
+		`/fpl-team/${entryId}${query ? `?${query}` : ""}`,
+		signal,
+	);
 }
