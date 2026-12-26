@@ -4,7 +4,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from fpl_analytics_engine.api import app as api_app
@@ -79,6 +79,16 @@ def create_app(dist: Path = DIST) -> FastAPI:
     assets = (dist / "assets").resolve()
     if assets.is_relative_to(dist) and assets.is_dir():
         vercel_app.mount("/assets", StaticFiles(directory=assets), name="assets")
+
+    @vercel_app.get(API_META_PATH, include_in_schema=False)
+    def api_root_redirect(request: Request) -> RedirectResponse:
+        """Redirect bare /api to the mounted API root ahead of SPA fallback."""
+        target = (
+            f"{API_META_PATH}/?{request.url.query}"
+            if request.url.query
+            else f"{API_META_PATH}/"
+        )
+        return RedirectResponse(url=target, status_code=307)
 
     @vercel_app.get("/{path:path}", include_in_schema=False)
     def frontend(path: str) -> FileResponse:
