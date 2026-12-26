@@ -5,7 +5,7 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-from fpl_analytics_engine import data_health
+from fpl_analytics_engine import data, data_health
 
 
 def _row(
@@ -286,7 +286,8 @@ def test_validate_data_root_discovers_newer_enriched_seasons(
 
     assert any(c.ok and c.subject == "2027-28/enriched.parquet" for c in checks)
     assert [c.subject for c in checks if not c.ok] == [
-        "2027-28/fixture_snapshots.parquet"
+        "2027-28/fixture_snapshots.parquet",
+        "2027-28/player_snapshots.parquet",
     ]
 
 
@@ -955,6 +956,22 @@ def _write_complete_live_archive(
     fixtures.join(pl.DataFrame({"as_of_gw": [1, 2]}), how="cross").write_parquet(
         season_dir / "fixture_snapshots.parquet"
     )
+    pl.DataFrame(
+        [
+            {
+                "as_of_gw": gw,
+                "observed_at": f"2026-08-{7 * gw:02d}T12:00:00+00:00",
+                "element": player["id"],
+                "code": player["id"],
+                "team": player["team"],
+                "now_cost": 50,
+                "selected_by_percent": 1.5,
+            }
+            for gw in (1, 2)
+            for player in players_rows
+        ],
+        schema=data.PLAYER_SNAPSHOT_SCHEMA,
+    ).write_parquet(season_dir / "player_snapshots.parquet")
     return season_dir
 
 
@@ -1021,18 +1038,89 @@ def test_validate_fixture_snapshot_coverage(
         ), failures
 
 
+_OWNERSHIP_MESSAGE = "finite, non-negative selected_by_percent"
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"selected_by_percent": pl.lit(None, pl.Float64)}, None),
+        ({"as_of_gw": pl.col("as_of_gw").replace(1, 0)}, "Invalid as_of_gw: 0"),
+        ({"as_of_gw": pl.col("as_of_gw").replace(1, 3)}, "Invalid as_of_gw: 3"),
+        ({"as_of_gw": pl.lit(2)}, "96 rows share an as_of_gw and element"),
+        ({"element": pl.lit(None, pl.Int64)}, "non-null integers in element"),
+        ({"element": -pl.col("element")}, "Expected positive element"),
+        ({"now_cost": pl.lit(None, pl.Int64)}, "non-null integers in now_cost"),
+        ({"now_cost": pl.lit(0)}, "Expected positive now_cost"),
+        ({"selected_by_percent": pl.lit(-0.1)}, _OWNERSHIP_MESSAGE),
+        ({"selected_by_percent": pl.lit(float("nan"))}, _OWNERSHIP_MESSAGE),
+        ({"selected_by_percent": pl.lit("1.5")}, _OWNERSHIP_MESSAGE),
+        ({"observed_at": pl.lit(None, pl.String)}, "single UTC observed_at"),
+        ({"observed_at": pl.lit("2026-08-07T12:00:00")}, "single UTC observed_at"),
+        (
+            {"observed_at": pl.lit("2026-08-07T12:00:00+01:00")},
+            "single UTC observed_at",
+        ),
+    ],
+)
+def test_validate_player_snapshot_values(
+    tmp_path: Path, changes: dict[str, pl.Expr], message: str | None
+) -> None:
+    path = _write_live_archive(tmp_path) / "player_snapshots.parquet"
+    pl.read_parquet(path).with_columns(**changes).write_parquet(path)
+
+    _assert_player_snapshot_failure(tmp_path, message)
+
+
+@pytest.mark.parametrize(
+    ("captured", "message"),
+    [
+        ([2], None),
+        ([1], "Missing observation for latest completed gameweek: 2"),
+        ([], "Missing observation for latest completed gameweek: 2"),
+    ],
+)
+def test_validate_player_snapshot_coverage(
+    tmp_path: Path, captured: list[int], message: str | None
+) -> None:
+    path = _write_live_archive(tmp_path) / "player_snapshots.parquet"
+    pl.read_parquet(path).filter(pl.col("as_of_gw").is_in(captured)).write_parquet(path)
+
+    _assert_player_snapshot_failure(tmp_path, message)
+
+
+def test_validate_player_snapshot_requires_every_column(tmp_path: Path) -> None:
+    path = _write_live_archive(tmp_path) / "player_snapshots.parquet"
+    pl.read_parquet(path).drop("ep_next").write_parquet(path)
+
+    _assert_player_snapshot_failure(tmp_path, "Missing required columns: ep_next")
+
+
+def _assert_player_snapshot_failure(data_root: Path, message: str | None) -> None:
+    """Expect only the given player snapshot failure, or a healthy archive."""
+    failures = [
+        check for check in data_health.validate_data_root(data_root) if not check.ok
+    ]
+    if message is None:
+        assert not failures
+        return
+    assert {check.subject for check in failures} == {"2026-27/player_snapshots.parquet"}
+    assert any(message in check.message for check in failures), failures
+
+
+@pytest.mark.parametrize("name", ["fixture_snapshots", "player_snapshots"])
 @pytest.mark.parametrize("live", [True, False])
-def test_validate_data_root_requires_fixture_snapshots_after_season_start(
-    tmp_path: Path, live: bool
+def test_validate_data_root_requires_context_snapshots_after_season_start(
+    tmp_path: Path, live: bool, name: str
 ) -> None:
     season = _write_live_archive(tmp_path)
-    (season / "fixture_snapshots.parquet").unlink()
+    (season / f"{name}.parquet").unlink()
     checks = data_health.validate_data_root(
         tmp_path, seasons=None if live else ["2026-27"]
     )
     assert any(
         not check.ok
-        and check.subject == "2026-27/fixture_snapshots.parquet"
+        and check.subject == f"2026-27/{name}.parquet"
         and "Snapshot is missing" in check.message
         for check in checks
     ), checks

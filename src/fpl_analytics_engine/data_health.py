@@ -17,6 +17,7 @@ from fpl_analytics_engine.domain import DEFCON_THRESHOLDS
 BASE_EXPECTED_SEASONS = ("2022-23", "2023-24", "2024-25", "2025-26")
 DEFCON_START_SEASON = "2025-26"
 FIXTURE_SNAPSHOT_START_SEASON = "2026-27"
+PLAYER_SNAPSHOT_START_SEASON = "2026-27"
 PARTIAL_EXPECTED_STAT_SEASON = "2022-23"
 PARTIAL_EXPECTED_STAT_START_GW = 16
 # Re-export the shared xGI rounding tolerance used by backfill repair.
@@ -1037,6 +1038,14 @@ def _check_history_completeness(
     return checks
 
 
+def _is_single_utc_timestamp(timestamps: pl.Series) -> bool:
+    """Return whether unique timestamps hold exactly one UTC ISO value."""
+    try:
+        return datetime.fromisoformat(timestamps.item()).tzinfo == UTC
+    except TypeError, ValueError:
+        return False
+
+
 def _check_fixture_snapshots(
     data_dir: Path,
     fixtures: pl.DataFrame | None = None,
@@ -1109,11 +1118,82 @@ def _check_fixture_snapshots(
         timestamps = observed["observed_at"].unique()
         if timestamps.len() == 1 and timestamps[0] is None:
             continue
-        try:
-            timestamp = datetime.fromisoformat(timestamps.item())
-        except TypeError, ValueError:
-            timestamp = None
-        if timestamp is None or timestamp.tzinfo != UTC:
+        if not _is_single_utc_timestamp(timestamps):
+            checks.append(
+                _fail(subject, f"GW{gw} must have a single UTC observed_at timestamp.")
+            )
+    return checks
+
+
+def _check_player_snapshots(
+    data_dir: Path, events: pl.DataFrame | None = None
+) -> list[HealthCheck]:
+    """Require the latest cutoff and validate each captured player context.
+
+    Leave earlier gaps empty, as for fixture snapshots, because live player
+    records cannot reconstruct past observations.
+    """
+    path = data_dir / "player_snapshots.parquet"
+    subject = f"{data_dir.name}/{path.name}"
+    if not path.exists():
+        if data.season_sort_key(data_dir.name) < data.season_sort_key(
+            PLAYER_SNAPSHOT_START_SEASON
+        ):
+            return []
+        return [_fail(subject, "Snapshot is missing.")]
+    try:
+        snapshots = data.load_player_snapshots(data_dir.name, data_dir.parent)
+        if events is None:
+            events = data.load_events(data_dir)
+        completed = archive.completed_gameweek_ids(
+            events.select("id", "finished", "data_checked").drop_nulls("id").to_dicts()
+        )
+    except Exception as exc:
+        return [_fail(subject, f"Snapshot could not be read: {exc}.")]
+
+    missing = sorted(set(data.PLAYER_SNAPSHOT_SCHEMA) - set(snapshots.columns))
+    if missing:
+        return [_fail(subject, f"Missing required columns: {', '.join(missing)}.")]
+    invalid = [
+        col
+        for col in ("as_of_gw", "element", "now_cost")
+        if not snapshots.schema[col].is_integer() or snapshots[col].null_count()
+    ]
+    if invalid:
+        return [_fail(subject, f"Expected non-null integers in {', '.join(invalid)}.")]
+    if not completed:
+        return [_fail(subject, "No completed gameweek for archived history.")]
+
+    checks = []
+    latest = max(completed)
+    if latest not in snapshots["as_of_gw"]:
+        checks.append(
+            _fail(
+                subject, f"Missing observation for latest completed gameweek: {latest}."
+            )
+        )
+    for column in ("element", "now_cost"):
+        if not (snapshots[column] > 0).all():
+            checks.append(_fail(subject, f"Expected positive {column}."))
+    duplicates = snapshots.select("as_of_gw", "element").is_duplicated().sum()
+    if duplicates:
+        checks.append(
+            _fail(subject, f"{duplicates} rows share an as_of_gw and element.")
+        )
+    ownership = snapshots["selected_by_percent"]
+    if (
+        not ownership.dtype.is_numeric()
+        or not ownership.is_finite().all()
+        or not (ownership >= 0).all()
+    ):
+        checks.append(
+            _fail(subject, "Expected finite, non-negative selected_by_percent.")
+        )
+
+    for (gw,), observed in snapshots.group_by("as_of_gw"):
+        if not 1 <= gw <= 38 or gw not in completed:
+            checks.append(_fail(subject, f"Invalid as_of_gw: {gw}."))
+        if not _is_single_utc_timestamp(observed["observed_at"].unique()):
             checks.append(
                 _fail(subject, f"GW{gw} must have a single UTC observed_at timestamp.")
             )
@@ -1177,6 +1257,7 @@ def _check_live_archive(data_root: Path, season: str) -> list[HealthCheck]:
             checks.extend(_check_history_keys(history, enriched, season))
             if not enriched.is_empty():
                 checks.extend(_check_fixture_snapshots(data_dir, fixtures, events))
+                checks.extend(_check_player_snapshots(data_dir, events))
     elif not history.is_empty():
         checks.append(_fail(enriched_subject, "Snapshot is missing."))
 
@@ -1400,6 +1481,7 @@ def validate_data_root(
         checks.extend(_check_frame(frame, season))
         if season != live_season and not frame.is_empty():
             checks.extend(_check_fixture_snapshots(path.parent))
+            checks.extend(_check_player_snapshots(path.parent))
         # Historical API archives retain raw history, unlike CSV backfills.
         raw_path = path.parent / "player_gw_history.parquet"
         if season != live_season and "fixture" in frame.columns and raw_path.exists():
