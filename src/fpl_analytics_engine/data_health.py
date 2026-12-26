@@ -12,6 +12,7 @@ from pathlib import Path
 import polars as pl
 
 from fpl_analytics_engine import archive, backfill, data
+from fpl_analytics_engine.domain import DEFCON_THRESHOLDS
 
 BASE_EXPECTED_SEASONS = ("2022-23", "2023-24", "2024-25", "2025-26")
 DEFCON_START_SEASON = "2025-26"
@@ -646,12 +647,12 @@ def _check_enriched_club_coverage(
     return checks
 
 
-def _check_enriched_participation_parity(
+def _check_enriched_parity(
     history: pl.DataFrame,
     enriched: pl.DataFrame,
     enriched_subject: str,
 ) -> list[HealthCheck]:
-    """Require enriched minutes and starts to match raw player history."""
+    """Require enriched minutes, starts and points to match raw history."""
     if history.is_empty() or enriched.is_empty():
         return []
     keys = ("element", "fixture", "round")
@@ -665,7 +666,14 @@ def _check_enriched_participation_parity(
         return []
 
     checks: list[HealthCheck] = []
-    for col in ("minutes", "starts"):
+    for col in ("minutes", "starts", "total_points"):
+        if col == "total_points" and (
+            col not in history.columns or not history.schema[col].is_integer()
+        ):
+            checks.append(
+                _fail(enriched_subject, "Raw total_points must be present and integer.")
+            )
+            continue
         if col not in history.columns:
             continue
         if col not in enriched.columns:
@@ -1023,11 +1031,7 @@ def _check_history_completeness(
                     enriched, present_fixtures, subject, enriched_subject
                 )
             )
-            checks.extend(
-                _check_enriched_participation_parity(
-                    history, enriched, enriched_subject
-                )
-            )
+            checks.extend(_check_enriched_parity(history, enriched, enriched_subject))
 
     return checks
 
@@ -1060,7 +1064,12 @@ def _check_fixture_snapshots(
     ]
     if invalid:
         return [_fail(subject, f"Expected non-null integers in {', '.join(invalid)}.")]
-    if "id" not in fixtures.columns or "round" not in enriched.columns:
+    if (
+        "id" not in fixtures.columns
+        or not fixtures.schema["id"].is_integer()
+        or "round" not in enriched.columns
+        or not enriched.schema["round"].is_integer()
+    ):
         return [_fail(subject, "Cannot reconcile fixture IDs or gameweeks.")]
 
     checks = []
@@ -1177,6 +1186,33 @@ def _check_live_archive(data_root: Path, season: str) -> list[HealthCheck]:
     ]
 
 
+def _check_defcon(frame: pl.DataFrame, subject: str) -> list[HealthCheck]:
+    """Recompute eligible thresholds and hits, including nulls for keepers."""
+    checks = []
+    counts = frame["defensive_contribution"]
+    if counts.null_count():
+        checks.append(_fail(subject, "DefCon counts contain nulls."))
+    if not _is_int_or_null(counts.dtype):
+        return [_fail(subject, "DefCon counts must be integers.")]
+    threshold = (
+        pl.col("position")
+        .cast(pl.String)
+        .replace_strict(DEFCON_THRESHOLDS, default=None, return_dtype=pl.Int64)
+    )
+    hit = pl.col("defensive_contribution") >= threshold
+    if not _is_int_or_null(frame.schema["defcon_threshold"]):
+        return [_fail(subject, "Invalid defcon_threshold type.")]
+    if frame.schema["defcon_hit"] not in (pl.Boolean, pl.Null):
+        return [_fail(subject, "Invalid defcon_hit type.")]
+    for column, expected in (("defcon_threshold", threshold), ("defcon_hit", hit)):
+        mismatches = frame.filter(pl.col(column).ne_missing(expected)).height
+        if mismatches:
+            checks.append(
+                _fail(subject, f"{mismatches} rows have inconsistent {column}.")
+            )
+    return checks
+
+
 def _check_frame(frame: pl.DataFrame, season: str) -> list[HealthCheck]:
     """Validate one season's enriched frame."""
     checks: list[HealthCheck] = []
@@ -1188,6 +1224,37 @@ def _check_frame(frame: pl.DataFrame, season: str) -> list[HealthCheck]:
     missing = sorted(set(REQUIRED_COLUMNS) - set(frame.columns))
     if missing:
         return [_fail(subject, f"Missing required columns: {', '.join(missing)}.")]
+
+    rounds = frame["round"]
+    if not rounds.dtype.is_integer():
+        return [_fail(subject, "Gameweek round must have an integer type.")]
+    if rounds.null_count() or not rounds.is_between(1, 38).all():
+        checks.append(_fail(subject, "Gameweek round must be present and in GW1-38."))
+    if season in BASE_EXPECTED_SEASONS:
+        missing_rounds = set(range(1, 39)) - set(rounds)
+        # Exempt the fully postponed GW7 (premierleague.com/en/news/2786896).
+        if season == "2022-23":
+            missing_rounds.discard(7)
+        if missing_rounds:
+            checks.append(
+                _fail(
+                    subject,
+                    "Missing historical gameweeks: "
+                    f"{_format_sample(sorted(missing_rounds))}.",
+                )
+            )
+
+    points = frame["total_points"]
+    if not points.dtype.is_integer() or points.null_count():
+        checks.append(_fail(subject, "Expected non-null integer total_points."))
+    prices = frame["value"]
+    if (
+        not prices.dtype.is_numeric()
+        or prices.null_count()
+        or not prices.is_finite().all()
+        or not (prices > 0).all()
+    ):
+        checks.append(_fail(subject, "Prices must have a finite positive value."))
 
     wrong_season_rows = frame.filter(
         pl.col("season").is_null() | (pl.col("season") != season)
@@ -1212,6 +1279,13 @@ def _check_frame(frame: pl.DataFrame, season: str) -> list[HealthCheck]:
         )
     else:
         for column in data.EXPECTED_STAT_COLUMNS:
+            values = expected_rows[column]
+            if values.dtype != pl.Null and not values.dtype.is_numeric():
+                return [*checks, _fail(subject, f"Expected numeric {column}.")]
+            if not values.is_finite().all():
+                checks.append(
+                    _fail(subject, f"Expected rows have non-finite {column}.")
+                )
             null_expected_stats = expected_rows[column].null_count()
             if null_expected_stats:
                 checks.append(
@@ -1251,8 +1325,8 @@ def _check_frame(frame: pl.DataFrame, season: str) -> list[HealthCheck]:
                         f"{non_null_defcon} rows have non-null historical {column}.",
                     )
                 )
-    elif frame["defensive_contribution"].null_count():
-        checks.append(_fail(subject, f"{season} DefCon counts contain nulls."))
+    else:
+        checks.extend(_check_defcon(frame, subject))
 
     if checks:
         return checks
@@ -1282,11 +1356,11 @@ def validate_data_root(
         for name in RAW_SNAPSHOT_FILES
         for path in data_root.glob(f"*/{name}")
     }
-    if seasons is None and live_seasons:
-        live_season = current_season or max(live_seasons, key=data.season_sort_key)
+    live_season = current_season
+    if live_season is None and seasons is None and live_seasons:
+        live_season = max(live_seasons, key=data.season_sort_key)
+    if live_season is not None:
         checks.extend(_check_live_archive(data_root, live_season))
-    elif current_season is not None:
-        checks.extend(_check_live_archive(data_root, current_season))
 
     seasons_to_check.sort(key=data.season_sort_key)
     for season in seasons_to_check:
@@ -1301,6 +1375,15 @@ def validate_data_root(
             checks.append(_fail(subject, f"Snapshot could not be read: {exc}."))
             continue
         checks.extend(_check_frame(frame, season))
+        # Historical API archives retain raw history, unlike CSV backfills.
+        raw_path = path.parent / "player_gw_history.parquet"
+        if season != live_season and "fixture" in frame.columns and raw_path.exists():
+            try:
+                history = data.load_player_history(path.parent)
+            except Exception as exc:
+                checks.append(_fail(subject, f"Raw history could not be read: {exc}."))
+            else:
+                checks.extend(_check_enriched_parity(history, frame, subject))
     return checks
 
 

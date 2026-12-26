@@ -57,28 +57,20 @@ def _write_enriched(data_root: Path, season: str, rows: list[dict]) -> None:
 
 
 def _write_valid_data_root(data_root: Path) -> None:
-    _write_enriched(
-        data_root,
-        "2022-23",
-        [
-            _row("2022-23", round_=1, expected_goals=None),
-            _row("2022-23", round_=16),
-        ],
-    )
-    for season in ("2023-24", "2024-25"):
-        _write_enriched(data_root, season, [_row(season)])
-    _write_enriched(
-        data_root,
-        "2025-26",
-        [
-            _row(
-                "2025-26",
-                defcon_hit=True,
-                defcon_threshold=12,
-                defensive_contribution=13,
-            )
-        ],
-    )
+    for season in ("2022-23", "2023-24", "2024-25", "2025-26"):
+        rows = []
+        for gw in range(1, 39):
+            if season == "2022-23" and gw == 7:
+                continue
+            row = _row(season, round_=gw)
+            if season == "2022-23" and gw < 16:
+                row["expected_goals"] = None
+            if season == "2025-26":
+                row.update(
+                    defcon_hit=True, defcon_threshold=12, defensive_contribution=13
+                )
+            rows.append(row)
+        _write_enriched(data_root, season, rows)
 
 
 def _write_preseason_archive(
@@ -160,6 +152,76 @@ def test_validate_data_root_checks_expected_stats_where_expected(
     checks = data_health.validate_data_root(tmp_path, seasons=("2022-23",))
 
     assert any("null expected_goals" in check.message for check in checks)
+
+
+@pytest.mark.parametrize(
+    ("season", "gw"), [("2022-23", 1), ("2023-24", 7), ("2024-25", 21), ("2025-26", 38)]
+)
+def test_validate_data_root_requires_all_played_rounds(
+    tmp_path: Path, season: str, gw: int
+) -> None:
+    _write_valid_data_root(tmp_path)
+    path = tmp_path / season / "enriched.parquet"
+    pl.read_parquet(path).filter(pl.col("round") != gw).write_parquet(path)
+    checks = data_health.validate_data_root(tmp_path)
+    assert any(f"Missing historical gameweeks: {gw}." in c.message for c in checks)
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("value", None),
+        ("value", 0),
+        ("value", -1),
+        ("value", float("nan")),
+        ("expected_goals", float("nan")),
+        ("expected_assists", float("inf")),
+        ("expected_goals_conceded", float("-inf")),
+        ("expected_goal_involvements", float("nan")),
+        ("total_points", None),
+        ("defcon_threshold", None),
+        ("defcon_threshold", 10),
+        ("defcon_hit", None),
+        ("defcon_hit", False),
+    ],
+)
+def test_validate_data_root_rejects_invalid_served_values(
+    tmp_path: Path, column: str, value: object
+) -> None:
+    _write_valid_data_root(tmp_path)
+    path = tmp_path / "2025-26" / "enriched.parquet"
+    pl.read_parquet(path).with_columns(pl.lit(value).alias(column)).write_parquet(path)
+    checks = data_health.validate_data_root(tmp_path)
+    assert any(not c.ok and column in c.message for c in checks), checks
+
+
+def test_validate_data_root_requires_null_goalkeeper_defcon(tmp_path: Path) -> None:
+    row = {**_row("2026-27", defensive_contribution=10), "position": "GK"}
+    _write_enriched(tmp_path, "2026-27", [row])
+    assert all(
+        c.ok for c in data_health.validate_data_root(tmp_path, seasons=["2026-27"])
+    )
+    _write_enriched(
+        tmp_path, "2026-27", [{**row, "defcon_threshold": 10, "defcon_hit": True}]
+    )
+    checks = data_health.validate_data_root(tmp_path, seasons=["2026-27"])
+    for column in ("defcon_threshold", "defcon_hit"):
+        assert any(not c.ok and column in c.message for c in checks)
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_validate_data_root_rejects_zeroed_served_points(
+    tmp_path: Path, live: bool
+) -> None:
+    season_dir = _write_live_archive(tmp_path)
+    path = season_dir / "enriched.parquet"
+    pl.read_parquet(path).with_columns(pl.lit(0).alias("total_points")).write_parquet(
+        path
+    )
+    checks = data_health.validate_data_root(
+        tmp_path, seasons=None if live else ["2026-27"]
+    )
+    assert any("total_points differs from raw history" in c.message for c in checks)
 
 
 def test_validate_data_root_rejects_historical_defcon(tmp_path: Path) -> None:
@@ -738,11 +800,12 @@ def test_validate_data_root_accepts_xgi_two_decimal_rounding(
         [
             _row(
                 "2023-24",
-                round_=1,
+                round_=gw,
                 expected_goals=expected_goals,
                 expected_assists=expected_assists,
                 expected_goal_involvements=expected_goal_involvements,
             )
+            for gw in range(1, 39)
         ],
     )
 
@@ -833,12 +896,19 @@ def _write_complete_live_archive(
                         "was_home": was_home,
                         "starts": starts,
                         "minutes": minutes,
+                        "total_points": 2,
                         "red_cards": 0,
                     }
                 )
                 enriched_rows.append(
                     {
-                        **_row("2026-27", round_=event_id, defensive_contribution=4),
+                        **_row(
+                            "2026-27",
+                            round_=event_id,
+                            defensive_contribution=4,
+                            defcon_threshold=12,
+                            defcon_hit=False,
+                        ),
                         "element": element_id,
                         "code": element_id,
                         "fixture": fixture_id,

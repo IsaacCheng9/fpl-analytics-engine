@@ -46,6 +46,25 @@ def _row(
 
 
 def _write_enriched(data_root: Path, season: str, rows: list[dict]) -> None:
+    # Fill unused historical rounds without changing the player under test.
+    if season in data_health.BASE_EXPECTED_SEASONS:
+        missing = set(range(1, 39)) - {row["round"] for row in rows}
+        if season == "2022-23":
+            missing.discard(7)
+        rows = rows + [
+            _row(
+                season,
+                round_=gw,
+                element=99,
+                code=909,
+                web_name="Bench",
+                minutes=0,
+                defcon_hit=False if season == "2025-26" else None,
+                defcon_threshold=12 if season == "2025-26" else None,
+                defensive_contribution=0 if season == "2025-26" else None,
+            )
+            for gw in sorted(missing)
+        ]
     season_dir = data_root / season
     season_dir.mkdir(parents=True, exist_ok=True)
     pl.DataFrame(

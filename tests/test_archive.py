@@ -99,7 +99,10 @@ def test_refresh_without_backfill_builds_valid_current_season(
             {"id": 10, "name": "Arsenal"},
             {"id": 20, "name": "Chelsea"},
         ],
-        "events": _enrichable_bootstrap()["events"],
+        "events": [
+            {**event, "deadline_time": event["deadline_time"].replace("2025", "2026")}
+            for event in _enrichable_bootstrap()["events"]
+        ],
     }
     complete_fixtures = [
         {
@@ -135,7 +138,7 @@ def test_refresh_without_backfill_builds_valid_current_season(
     def validate_current(
         data_root: Path, current_season: str | None = None
     ) -> list[data_health.HealthCheck]:
-        return validate(data_root, seasons=("2025-26",), current_season=current_season)
+        return validate(data_root, seasons=("2026-27",), current_season=current_season)
 
     monkeypatch.setattr(refresh.backfill, "backfill", unexpected_backfill)
     monkeypatch.setattr(data_health, "validate_data_root", validate_current)
@@ -145,12 +148,12 @@ def test_refresh_without_backfill_builds_valid_current_season(
         )
     )
     assert all(result.ok for result in results), results
-    enriched = data.load_enriched(tmp_path / "2025-26")
-    assert enriched["season"].unique().to_list() == ["2025-26"]
-    assert not (tmp_path / "2024-25").exists()
+    enriched = data.load_enriched(tmp_path / "2026-27")
+    assert enriched["season"].unique().to_list() == ["2026-27"]
+    assert not (tmp_path / "2025-26").exists()
     saka = data.load_all_seasons(tmp_path).filter(pl.col("element") == 2)
     summaries = player.season_summaries(saka)
-    assert summaries["season"].to_list() == ["2025-26"]
+    assert summaries["season"].to_list() == ["2026-27"]
     assert summaries["xgi90"][0] == pytest.approx(0.3)
 
 
