@@ -434,7 +434,12 @@ export function PlayerPanel({
 								<thead className="bg-zinc-100 text-left text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
 									<tr>
 										<th className="px-3 py-2 font-medium">Season</th>
-										<th className="px-3 py-2 font-medium">Games</th>
+										<th
+											className="cursor-help px-3 py-2 font-medium"
+											title="Appearances: fixtures with at least one minute played, not every club fixture"
+										>
+											Apps
+										</th>
 										<th className="px-3 py-2 font-medium">xG/90</th>
 										<th className="px-3 py-2 font-medium">xA/90</th>
 										<th className="px-3 py-2 font-medium">xGI/90</th>
@@ -454,13 +459,13 @@ export function PlayerPanel({
 												{s.season === PARTIAL_SEASON ? (
 													<span
 														className="ml-1 cursor-help text-zinc-400 dark:text-zinc-500"
-														title="2022-23 expected-stat rates use GW16-38 only; games, minutes, and points remain full-season."
+														title="2022-23 expected-stat rates use GW16-38 only; apps, minutes, and points remain full-season."
 													>
 														*
 													</span>
 												) : null}
 											</td>
-											<td className="px-3 py-2">{s.games}</td>
+											<td className="px-3 py-2">{s.appearances}</td>
 											<td className="px-3 py-2">{fmtNum(s.xg90)}</td>
 											<td className="px-3 py-2">{fmtNum(s.xa90)}</td>
 											<td className="px-3 py-2">{fmtNum(s.xgi90)}</td>

@@ -9,6 +9,7 @@ import {
 	render,
 	screen,
 	waitFor,
+	within,
 } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -419,6 +420,7 @@ test("labels each chart's season average beside its title", async () => {
 					{
 						season: currentSeason,
 						games: 2,
+						appearances: 2,
 						minutes: 180,
 						points: 4,
 						xg90: 0.32,
@@ -439,6 +441,49 @@ test("labels each chart's season average beside its title", async () => {
 	expect(screen.getByText("Season 0.21")).toBeInTheDocument();
 	expect(screen.getByText("Season 0.53")).toBeInTheDocument();
 	expect(screen.getByText("Season 8.00")).toBeInTheDocument();
+});
+
+test("counts season history appearances rather than club fixtures", async () => {
+	vi.mocked(fetch).mockImplementation(async (input) => {
+		const response = await mockApiFetch(input);
+		if (new URL(String(input), "http://test").pathname === "/api/") {
+			return response;
+		}
+		const detail = (await response.json()) as PlayerDetail;
+		return new Response(
+			JSON.stringify({
+				...detail,
+				seasons: [
+					{
+						season: previousSeason,
+						games: 38,
+						appearances: 25,
+						minutes: 1724,
+						points: 127,
+						xg90: 0.32,
+						xa90: 0.21,
+						xgi90: 0.53,
+						points_per_million: 12.2,
+						defcon_hit_rate: null,
+					},
+				],
+			}),
+			{ status: 200, headers: { "Content-Type": "application/json" } },
+		);
+	});
+
+	renderPanel();
+
+	const header = await screen.findByRole("columnheader", { name: "Apps" });
+	expect(header).toHaveAttribute(
+		"title",
+		"Appearances: fixtures with at least one minute played, not every club fixture",
+	);
+	const table = header.closest("table") as HTMLTableElement;
+	expect(within(table).getByRole("cell", { name: "25" })).toBeInTheDocument();
+	expect(
+		within(table).queryByRole("cell", { name: "38" }),
+	).not.toBeInTheDocument();
 });
 
 test("exposes dialog semantics and closes on Escape", async () => {

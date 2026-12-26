@@ -189,6 +189,8 @@ def test_player_defcon_metrics_exclude_zero_minute_rows() -> None:
 
     summary = player.season_summaries(frame).to_dicts()[0]
     assert summary["defcon_hit_rate"] == pytest.approx(0.5)
+    assert summary["games"] == 4
+    assert summary["appearances"] == 2
 
 
 def test_expected_rates_use_only_each_stats_observed_minutes() -> None:

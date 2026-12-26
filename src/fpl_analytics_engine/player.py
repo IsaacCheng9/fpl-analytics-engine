@@ -183,9 +183,10 @@ def season_summaries(player_history: pl.DataFrame) -> pl.DataFrame:
         player_history: All of a single player's rows, across seasons.
 
     Returns:
-        One row per season with full-season games, minutes, points, points per
-        million at the closing price, expected attacking output per 90, and
-        DefCon hit-rate (null where DefCon data does not exist), sorted by season.
+        One row per season with full-season games (every club fixture row),
+        appearances (rows with minutes), minutes, points, points per million at
+        the closing price, expected attacking output per 90, and DefCon hit-rate
+        (null where DefCon data does not exist), sorted by season.
         Expected-stat rates use only the minutes where each stat was observed,
         so 2022-23 counts GW16 onward because the archive has no expected stats
         before then.
@@ -194,6 +195,7 @@ def season_summaries(player_history: pl.DataFrame) -> pl.DataFrame:
         player_history.group_by("season")
         .agg(
             pl.len().alias("games"),
+            (pl.col("minutes") > 0).sum().alias("appearances"),
             pl.col("minutes").sum().alias("minutes"),
             pl.col("total_points").sum().alias("points"),
             *(

@@ -595,6 +595,7 @@ const playerDetail = {
 		{
 			season: "2025-26",
 			games: 1,
+			appearances: 1,
 			minutes: 90,
 			points: 6,
 			xg90: 0.5,
@@ -606,6 +607,7 @@ const playerDetail = {
 		{
 			season: "2024-25",
 			games: 38,
+			appearances: 38,
 			minutes: 3000,
 			points: 200,
 			xg90: 0.4,
@@ -663,6 +665,7 @@ const playerDetails = {
 			{
 				season: "2025-26",
 				games: 1,
+				appearances: 1,
 				minutes: 80,
 				points: 5,
 				xg90: 0.3,
@@ -674,6 +677,7 @@ const playerDetails = {
 			{
 				season: "2024-25",
 				games: 35,
+				appearances: 35,
 				minutes: 2900,
 				points: 190,
 				xg90: 0.35,
@@ -713,6 +717,7 @@ const playerDetails = {
 			{
 				season: "2025-26",
 				games: 1,
+				appearances: 1,
 				minutes: 90,
 				points: 7,
 				xg90: 0.7,

@@ -245,6 +245,7 @@ export interface PlayerGameweek {
 export interface PlayerSeasonSummary {
 	season: string;
 	games: number;
+	appearances: number;
 	minutes: number;
 	points: number;
 	xg90: number | null;

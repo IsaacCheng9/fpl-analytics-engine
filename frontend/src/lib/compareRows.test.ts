@@ -91,6 +91,7 @@ function makeSide(overrides: Partial<CompareSide> = {}): CompareSide {
 			{
 				season: "2026-27",
 				games: 3,
+				appearances: 3,
 				minutes: 180,
 				points: 18,
 				xg90: 0.45,
@@ -399,7 +400,8 @@ describe("buildCompareRows", () => {
 				seasons: [
 					{
 						season: "2025-26",
-						games: 30,
+						games: 38,
+						appearances: 30,
 						minutes: 2500,
 						points: 110,
 						xg90: 0.05,
@@ -432,6 +434,7 @@ describe("buildCompareRows", () => {
 					{
 						season: "2026-27",
 						games: 1,
+						appearances: 1,
 						minutes: 90,
 						points: 8,
 						xg90: 0.4,
@@ -452,7 +455,7 @@ describe("buildCompareRows", () => {
 		expect(rowByLabel("Team").left).toBe("Aston Villa");
 		expect(rowByLabel("FDR (Next 5)").left).toBe("3.0");
 		expect(rowByLabel("Upcoming Fixtures").left).toBe("2");
-		expect(rowByLabel("2025-26 Games").left).toBe("30");
+		expect(rowByLabel("2025-26 Appearances").left).toBe("30");
 
 		for (const label of [
 			"Window Games",

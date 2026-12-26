@@ -315,6 +315,8 @@ class PlayerGameweek(BaseModel):
 class PlayerSeasonSummary(BaseModel):
     """A player's aggregate output for one season.
 
+    ``games`` counts every club fixture row, including unused ones, while
+    ``appearances`` counts only fixtures where the player got minutes.
     ``defcon_hit_rate`` is null where DefCon data does not exist (before
     2025-26); 2022-23 expected-stat rates are scoped to GW16-38 because the
     archive has no expected stats before then.
@@ -322,6 +324,7 @@ class PlayerSeasonSummary(BaseModel):
 
     season: str
     games: int
+    appearances: int
     minutes: int
     points: int
     xg90: float | None
