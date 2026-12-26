@@ -20,6 +20,9 @@ CDN_CACHE_CONTROL = "public, max-age=86400"
 # reports the live deadline, so use a shorter edge TTL matching the in-memory
 # bootstrap cache.
 LIVE_OVERLAY_CDN_CACHE_CONTROL = "public, max-age=900, stale-while-revalidate=3600"
+# Fallback responses served while FPL is unreachable expire with the API's own
+# 60-second error backoff, so the edge recovers soon after FPL does.
+DEGRADED_CDN_CACHE_CONTROL = "public, max-age=60, stale-while-revalidate=60"
 # Team imports fetch live FPL data, so they are never cached at the edge.
 UNCACHED_API_PREFIXES = ("/api/fpl-team/",)
 LIVE_OVERLAY_API_PREFIX = "/api/players/"
@@ -56,9 +59,13 @@ def create_app(dist: Path = DIST) -> FastAPI:
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
         """Mark successful API and static frontend reads as CDN-cacheable."""
+        # Create the state before dispatch so the mounted API app shares it.
+        request.state.live_data_degraded = False
         response = await call_next(request)
         if request.method == "GET" and response.status_code == 200:
             cache_control = _cdn_cache_control(request.url.path)
+            if cache_control is not None and request.state.live_data_degraded:
+                cache_control = DEGRADED_CDN_CACHE_CONTROL
             if cache_control is not None:
                 response.headers[CDN_CACHE_HEADER] = cache_control
         return response

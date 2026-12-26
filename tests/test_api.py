@@ -9,6 +9,7 @@ from pathlib import Path
 import polars as pl
 import pytest
 import requests
+from fastapi import Request
 from fastapi.testclient import TestClient
 
 from fpl_analytics_engine import api, data, defcon, form
@@ -3751,6 +3752,13 @@ def test_live_bootstrap_coalesces_cold_fetches_and_serves_stale_while_refreshing
 
     # Cold start: two concurrent callers coalesce into one upstream fetch.
     cold_results: list[pl.DataFrame] = []
+
+    def load_players() -> pl.DataFrame:
+        live = api._load_live_bootstrap(slow_bootstrap)
+        assert live.players is not None
+        assert live.failed is False
+        return live.players
+
     waiter_entered = threading.Event()
     orig_wait = api._LIVE_BOOTSTRAP_CONDITION.wait
 
@@ -3761,7 +3769,7 @@ def test_live_bootstrap_coalesces_cold_fetches_and_serves_stale_while_refreshing
     monkeypatch.setattr(api._LIVE_BOOTSTRAP_CONDITION, "wait", traced_wait)
 
     def run_cold() -> None:
-        cold_results.append(api._load_live_players_snapshot(slow_bootstrap))
+        cold_results.append(load_players())
 
     t1 = threading.Thread(target=run_cold)
     t2 = threading.Thread(target=run_cold)
@@ -3782,21 +3790,74 @@ def test_live_bootstrap_coalesces_cold_fetches_and_serves_stale_while_refreshing
     warm_result: list[pl.DataFrame] = []
 
     def run_warm_refresh() -> None:
-        warm_result.append(api._load_live_players_snapshot(slow_bootstrap))
+        warm_result.append(load_players())
 
     refresher = threading.Thread(target=run_warm_refresh)
     refresher.start()
     assert warm_started.wait(timeout=5)
 
-    non_blocking = api._load_live_players_snapshot(slow_bootstrap)
+    non_blocking = load_players()
     assert non_blocking["now_cost"].to_list() == [76]
     assert calls == 2
 
     warm_release.set()
     refresher.join(timeout=5)
     assert warm_result[0]["now_cost"].to_list() == [79]
-    assert api._load_live_players_snapshot(slow_bootstrap)["now_cost"].to_list() == [79]
+    assert load_players()["now_cost"].to_list() == [79]
     assert calls == 2
+
+
+def test_live_dependencies_flag_only_degraded_data(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    disk_players = pl.DataFrame({"id": [1], "now_cost": [70]})
+    disk_events = pl.DataFrame([_event(1, "2026-08-14T17:30:00Z", next_=True)])
+    monkeypatch.setattr(api, "_load_players_snapshot", lambda: disk_players)
+    monkeypatch.setattr(api, "_load_events", lambda: disk_events)
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(api.time, "monotonic", lambda: clock["now"])
+    live_events: list[dict] = [_event(2, "2026-08-21T17:30:00Z", next_=True)]
+    state: dict[str, dict | None] = {"payload": None}
+
+    def bootstrap() -> dict:
+        payload = state["payload"]
+        if payload is None:
+            raise requests.ConnectionError("offline")
+        return payload
+
+    def load() -> tuple[int, bool, int, bool]:
+        """Return each dependency's value with whether it flagged the request."""
+        players_request = Request({"type": "http"})
+        events_request = Request({"type": "http"})
+        players = api.get_players_snapshot(players_request, bootstrap)
+        events = api.get_events(events_request, bootstrap)
+        return (
+            players["now_cost"][0],
+            getattr(players_request.state, "live_data_degraded", False),
+            events["id"][0],
+            getattr(events_request.state, "live_data_degraded", False),
+        )
+
+    # A cold outage serves disk data, including during the error backoff.
+    assert load() == (70, True, 1, True)
+    assert load() == (70, True, 1, True)
+
+    # Recovery clears the flag, and it stays clear on cache hits.
+    clock["now"] += api.LIVE_BOOTSTRAP_ERROR_BACKOFF_SECONDS + 1
+    state["payload"] = _live_bootstrap(live_events)
+    assert load() == (100, False, 2, False)
+    assert load() == (100, False, 2, False)
+
+    # A failed refresh serves the last good live data but flags it as stale.
+    clock["now"] += api.LIVE_BOOTSTRAP_TTL_SECONDS + 1
+    state["payload"] = None
+    assert load() == (100, True, 2, True)
+    assert load() == (100, True, 2, True)
+
+    # Unusable events only degrade the views that read them.
+    clock["now"] += api.LIVE_BOOTSTRAP_ERROR_BACKOFF_SECONDS + 1
+    state["payload"] = _live_bootstrap([])
+    assert load() == (100, False, 1, True)
 
 
 def test_historical_endpoints_never_fill_snapshot_gaps_with_current_fixtures(

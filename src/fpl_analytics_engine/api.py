@@ -9,11 +9,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, cast
+from typing import Annotated, NamedTuple, cast
 
 import polars as pl
 import requests
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi import Path as ApiPath
 
 from fpl_analytics_engine import app as fpl_client
@@ -268,7 +268,16 @@ class _LiveBootstrapCacheState:
     events: pl.DataFrame | None = None
     expires_at: float | None = None
     refreshing: bool = False
+    failed: bool = False
     generation: int = 0
+
+
+class _LiveBootstrap(NamedTuple):
+    """Live bootstrap frames, with whether the last fetch attempt failed."""
+
+    players: pl.DataFrame | None
+    events: pl.DataFrame | None
+    failed: bool
 
 
 _LIVE_BOOTSTRAP_LOCK = threading.Lock()
@@ -394,6 +403,7 @@ def _clear_live_bootstrap_cache() -> None:
         _LIVE_BOOTSTRAP_CACHE.events = None
         _LIVE_BOOTSTRAP_CACHE.expires_at = None
         _LIVE_BOOTSTRAP_CACHE.refreshing = False
+        _LIVE_BOOTSTRAP_CACHE.failed = False
         _LIVE_BOOTSTRAP_CACHE.generation += 1
         _LIVE_BOOTSTRAP_CONDITION.notify_all()
 
@@ -538,10 +548,17 @@ def _parse_bootstrap_events(payload: dict) -> pl.DataFrame | None:
     return pl.DataFrame(rows, schema=LIVE_EVENTS_SCHEMA)
 
 
-def _load_live_bootstrap(
-    fetcher: BootstrapFetcher,
-) -> tuple[pl.DataFrame | None, pl.DataFrame | None]:
-    """Return TTL-cached live ``(players, events)`` frames, or ``None`` for each.
+def _cached_live_bootstrap() -> _LiveBootstrap:
+    """Return the cached live frames; the caller must hold the cache lock."""
+    return _LiveBootstrap(
+        _LIVE_BOOTSTRAP_CACHE.snapshot,
+        _LIVE_BOOTSTRAP_CACHE.events,
+        _LIVE_BOOTSTRAP_CACHE.failed,
+    )
+
+
+def _load_live_bootstrap(fetcher: BootstrapFetcher) -> _LiveBootstrap:
+    """Return TTL-cached live player and event frames, or ``None`` for each.
 
     Release the cache lock before performing network I/O. Warm refreshes serve
     the last good live snapshot immediately to concurrent callers while one
@@ -558,6 +575,7 @@ def _load_live_bootstrap(
                 _LIVE_BOOTSTRAP_CACHE.events = None
                 _LIVE_BOOTSTRAP_CACHE.expires_at = None
                 _LIVE_BOOTSTRAP_CACHE.refreshing = False
+                _LIVE_BOOTSTRAP_CACHE.failed = False
                 _LIVE_BOOTSTRAP_CACHE.generation += 1
                 _LIVE_BOOTSTRAP_CONDITION.notify_all()
 
@@ -565,19 +583,19 @@ def _load_live_bootstrap(
                 _LIVE_BOOTSTRAP_CACHE.expires_at is not None
                 and now < _LIVE_BOOTSTRAP_CACHE.expires_at
             ):
-                return _LIVE_BOOTSTRAP_CACHE.snapshot, _LIVE_BOOTSTRAP_CACHE.events
+                return _cached_live_bootstrap()
 
             if _LIVE_BOOTSTRAP_CACHE.refreshing:
                 # Serve the stale live snapshot immediately on warm refreshes;
                 # coalesce cold callers until the in-flight fetch completes.
                 if _LIVE_BOOTSTRAP_CACHE.snapshot is not None:
-                    return _LIVE_BOOTSTRAP_CACHE.snapshot, _LIVE_BOOTSTRAP_CACHE.events
+                    return _cached_live_bootstrap()
                 _LIVE_BOOTSTRAP_CONDITION.wait()
                 continue
 
             _LIVE_BOOTSTRAP_CACHE.refreshing = True
             generation = _LIVE_BOOTSTRAP_CACHE.generation
-            stale = _LIVE_BOOTSTRAP_CACHE.snapshot, _LIVE_BOOTSTRAP_CACHE.events
+            stale = _cached_live_bootstrap()
             break
 
     snapshot: pl.DataFrame | None = None
@@ -593,6 +611,7 @@ def _load_live_bootstrap(
         with _LIVE_BOOTSTRAP_CONDITION:
             if _LIVE_BOOTSTRAP_CACHE.generation == generation:
                 _LIVE_BOOTSTRAP_CACHE.refreshing = False
+                _LIVE_BOOTSTRAP_CACHE.failed = failed
                 if snapshot is not None:
                     _LIVE_BOOTSTRAP_CACHE.snapshot = snapshot
                     _LIVE_BOOTSTRAP_CACHE.events = events
@@ -605,19 +624,9 @@ def _load_live_bootstrap(
                     )
                 _LIVE_BOOTSTRAP_CONDITION.notify_all()
 
-    return (snapshot, events) if snapshot is not None else stale
-
-
-def _load_live_players_snapshot(fetcher: BootstrapFetcher) -> pl.DataFrame:
-    """Return live bootstrap players, falling back to ``players.parquet``."""
-    players, _ = _load_live_bootstrap(fetcher)
-    return players if players is not None else _load_players_snapshot()
-
-
-def _load_live_events(fetcher: BootstrapFetcher) -> pl.DataFrame:
-    """Return live bootstrap events, falling back to ``events.parquet``."""
-    _, events = _load_live_bootstrap(fetcher)
-    return events if events is not None else _load_events()
+    if snapshot is None:
+        return stale._replace(failed=True)
+    return _LiveBootstrap(snapshot, events, failed=False)
 
 
 def get_bootstrap_fetcher() -> BootstrapFetcher:
@@ -626,17 +635,35 @@ def get_bootstrap_fetcher() -> BootstrapFetcher:
 
 
 def get_players_snapshot(
+    request: Request,
     fetch_bootstrap: Annotated[BootstrapFetcher, Depends(get_bootstrap_fetcher)],
 ) -> pl.DataFrame:
-    """Return the current player metadata (dependency; overridden in tests)."""
-    return _load_live_players_snapshot(fetch_bootstrap)
+    """Return the current player metadata (dependency; overridden in tests).
+
+    Serve live bootstrap players, falling back to ``players.parquet``. Set
+    ``request.state.live_data_degraded`` when the live fetch failed, so the
+    deployment can shorten the response's edge cache lifetime.
+    """
+    live = _load_live_bootstrap(fetch_bootstrap)
+    if live.failed or live.players is None:
+        request.state.live_data_degraded = True
+    return live.players if live.players is not None else _load_players_snapshot()
 
 
 def get_events(
+    request: Request,
     fetch_bootstrap: Annotated[BootstrapFetcher, Depends(get_bootstrap_fetcher)],
 ) -> pl.DataFrame:
-    """Return the live gameweek metadata (dependency; overridden in tests)."""
-    return _load_live_events(fetch_bootstrap)
+    """Return the live gameweek metadata (dependency; overridden in tests).
+
+    Serve live bootstrap events, falling back to ``events.parquet``, and flag
+    degraded responses as in :func:`get_players_snapshot`. Unusable events
+    also count as degraded, even when the live players are healthy.
+    """
+    live = _load_live_bootstrap(fetch_bootstrap)
+    if live.failed or live.events is None:
+        request.state.live_data_degraded = True
+    return live.events if live.events is not None else _load_events()
 
 
 def get_all_seasons() -> pl.DataFrame:

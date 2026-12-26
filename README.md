@@ -323,7 +323,8 @@ non-commercial use.
   next gameweek as soon as a deadline passes. The deployed app also caches
   player and metadata responses at the edge for 15 minutes, then may serve them
   stale for up to another hour while it refreshes them, so the dashboard can
-  briefly show the previous gameweek.
+  briefly show the previous gameweek. Fallback responses are cached at the edge
+  for only a minute, so live data returns soon after FPL recovers.
 - **Archived data** – updates only after a data refresh and redeployment
 - **Squad picks** – transfers made since the deadline do not appear. Automatic
   substitutions are undone, so the starting XI matches the manager's selection
