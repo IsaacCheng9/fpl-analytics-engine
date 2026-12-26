@@ -1258,6 +1258,18 @@ def _check_frame(frame: pl.DataFrame, season: str) -> list[HealthCheck]:
     points = frame["total_points"]
     if not points.dtype.is_integer() or points.null_count():
         checks.append(_fail(subject, "Expected non-null integer total_points."))
+    elif season in backfill.SEASONS:
+        # CSV backfills have no raw history for per-player parity checks.
+        scored = rounds.filter(points != 0).unique()
+        zero_rounds = sorted(set(rounds.drop_nulls().unique()) - set(scored))
+        if zero_rounds:
+            checks.append(
+                _fail(
+                    subject,
+                    "All-zero total_points in gameweeks: "
+                    f"{_format_sample(zero_rounds)}.",
+                )
+            )
     prices = frame["value"]
     if (
         not prices.dtype.is_numeric()

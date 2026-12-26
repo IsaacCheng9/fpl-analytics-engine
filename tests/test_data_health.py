@@ -211,6 +211,26 @@ def test_validate_data_root_requires_null_goalkeeper_defcon(tmp_path: Path) -> N
         assert any(not c.ok and column in c.message for c in checks)
 
 
+@pytest.mark.parametrize("season", ["2022-23", "2023-24", "2024-25"])
+@pytest.mark.parametrize("whole_season", [False, True])
+def test_validate_data_root_rejects_zeroed_backfill_points(
+    tmp_path: Path, season: str, whole_season: bool
+) -> None:
+    _write_valid_data_root(tmp_path)
+    path = tmp_path / season / "enriched.parquet"
+    zeroed = pl.lit(True) if whole_season else pl.col("round") == 10
+    pl.read_parquet(path).with_columns(
+        total_points=pl.when(zeroed).then(0).otherwise(pl.col("total_points"))
+    ).write_parquet(path)
+
+    checks = data_health.validate_data_root(tmp_path, seasons=[season])
+    first = 1 if whole_season else 10
+    assert any(
+        not check.ok and f"All-zero total_points in gameweeks: {first}" in check.message
+        for check in checks
+    ), checks
+
+
 @pytest.mark.parametrize("live", [True, False])
 def test_validate_data_root_rejects_zeroed_served_points(
     tmp_path: Path, live: bool
