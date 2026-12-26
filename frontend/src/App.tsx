@@ -14,6 +14,7 @@ import {
 import { ActiveFilterChips } from "./components/ActiveFilterChips";
 import { DashboardFilterBar } from "./components/DashboardFilterBar";
 import { DataTable } from "./components/DataTable";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { FormScatter } from "./components/FormScatter";
 import { PlayerToolbar } from "./components/PlayerToolbar";
 import { ReplacementBanner } from "./components/ReplacementBanner";
@@ -445,6 +446,12 @@ export default function App() {
 		if (preset === "nailed") {
 			setMinMinutes(270);
 		}
+	}
+
+	function closePlayerDetail() {
+		setSelectedElement(null);
+		setPlayerWindow(DEFAULT_PLAYER_WINDOW);
+		setPlayerSeason(DEFAULT_PLAYER_SEASON);
 	}
 
 	function openPlayerDetail(element: number) {
@@ -1285,28 +1292,33 @@ export default function App() {
 							</button>
 						</div>
 					) : (
-						<Suspense
-							fallback={
-								<p className="text-sm text-zinc-500 dark:text-zinc-400">
-									Loading...
-								</p>
-							}
+						<ErrorBoundary
+							resetKey={`evidence-${evidenceSeason}`}
+							title="Unable to load Model Evidence"
 						>
-							<ModelEvidence
-								formValidation={formValidationQuery.data}
-								defconValidation={defconValidationQuery.data}
-								clubValidation={clubValidationQuery.data ?? []}
-								season={evidenceSeason}
-								seasons={evidenceSeasons(liveSeason)}
-								liveSeason={liveSeason}
-								isLoadingSeason={
-									defconValidationQuery.isPlaceholderData ||
-									clubValidationQuery.isPlaceholderData ||
-									formValidationQuery.isPlaceholderData
+							<Suspense
+								fallback={
+									<p className="text-sm text-zinc-500 dark:text-zinc-400">
+										Loading...
+									</p>
 								}
-								onSeasonChange={setEvidenceSeasonChoice}
-							/>
-						</Suspense>
+							>
+								<ModelEvidence
+									formValidation={formValidationQuery.data}
+									defconValidation={defconValidationQuery.data}
+									clubValidation={clubValidationQuery.data ?? []}
+									season={evidenceSeason}
+									seasons={evidenceSeasons(liveSeason)}
+									liveSeason={liveSeason}
+									isLoadingSeason={
+										defconValidationQuery.isPlaceholderData ||
+										clubValidationQuery.isPlaceholderData ||
+										formValidationQuery.isPlaceholderData
+									}
+									onSeasonChange={setEvidenceSeasonChoice}
+								/>
+							</Suspense>
+						</ErrorBoundary>
 					)
 				) : isSquadViewActive ? (
 					<div
@@ -1456,75 +1468,88 @@ export default function App() {
 			</div>
 
 			{selectedElement !== null ? (
-				<Suspense fallback={<PanelFallback />}>
-					<PlayerPanel
-						key={selectedElement}
-						element={selectedElement}
-						window={playerWindow}
-						season={playerSeason}
-						asOfGw={asOfGw}
-						onWindowChange={setPlayerWindow}
-						onSeasonChange={setPlayerSeason}
-						onClose={() => {
-							setSelectedElement(null);
-							setPlayerWindow(DEFAULT_PLAYER_WINDOW);
-							setPlayerSeason(DEFAULT_PLAYER_SEASON);
-						}}
-					/>
-				</Suspense>
+				<ErrorBoundary
+					variant="modal"
+					resetKey={`player-${selectedElement}-${playerSeason ?? "live"}-${asOfGw ?? "latest"}`}
+					title="Unable to load Player Detail"
+					onClose={closePlayerDetail}
+				>
+					<Suspense fallback={<PanelFallback />}>
+						<PlayerPanel
+							key={selectedElement}
+							element={selectedElement}
+							window={playerWindow}
+							season={playerSeason}
+							asOfGw={asOfGw}
+							onWindowChange={setPlayerWindow}
+							onSeasonChange={setPlayerSeason}
+							onClose={closePlayerDetail}
+						/>
+					</Suspense>
+				</ErrorBoundary>
 			) : null}
 
 			{compareOpen ? (
-				<Suspense fallback={<PanelFallback />}>
-					<PlayerComparePanel
-						playerOptions={effectiveComparePlayerOptions}
-						formPlayers={compareFormQuery.data ?? []}
-						defconPlayers={compareDefconQuery.data ?? []}
-						defconProbabilityPlayers={compareDefconProbabilityQuery.data ?? []}
-						clubForms={compareClubQuery.data ?? []}
-						contextLoading={
-							compareFormQuery.isPending ||
-							compareDefconQuery.isPending ||
-							compareDefconProbabilityQuery.isPending ||
-							compareClubQuery.isPending
-						}
-						contextError={
-							(compareFormQuery.isError &&
-								compareFormQuery.data === undefined) ||
-							(compareDefconQuery.isError &&
-								compareDefconQuery.data === undefined) ||
-							(compareDefconProbabilityQuery.isError &&
-								compareDefconProbabilityQuery.data === undefined) ||
-							(compareClubQuery.isError && compareClubQuery.data === undefined)
-						}
-						leftElement={compareLeftElement}
-						rightElement={compareRightElement}
-						window={effectiveCompareWindow}
-						asOfGw={compareAsOfGw}
-						latestGw={latestGw}
-						onWindowChange={setCompareWindow}
-						onAsOfGwChange={setCompareAsOfGw}
-						onLeftChange={updateCompareLeft}
-						onRightChange={updateCompareRight}
-						onSwap={swapComparePlayers}
-						onOpenPlayer={openPlayerFromCompare}
-						onRetryContext={() => {
-							if (compareFormQuery.isError) {
-								void compareFormQuery.refetch();
+				<ErrorBoundary
+					variant="modal"
+					resetKey={`compare-${compareLeftElement ?? "none"}-${compareRightElement ?? "none"}-${compareAsOfGw ?? "latest"}`}
+					title="Unable to load Compare Players"
+					onClose={() => setCompareOpen(false)}
+				>
+					<Suspense fallback={<PanelFallback />}>
+						<PlayerComparePanel
+							playerOptions={effectiveComparePlayerOptions}
+							formPlayers={compareFormQuery.data ?? []}
+							defconPlayers={compareDefconQuery.data ?? []}
+							defconProbabilityPlayers={
+								compareDefconProbabilityQuery.data ?? []
 							}
-							if (compareDefconQuery.isError) {
-								void compareDefconQuery.refetch();
+							clubForms={compareClubQuery.data ?? []}
+							contextLoading={
+								compareFormQuery.isPending ||
+								compareDefconQuery.isPending ||
+								compareDefconProbabilityQuery.isPending ||
+								compareClubQuery.isPending
 							}
-							if (compareDefconProbabilityQuery.isError) {
-								void compareDefconProbabilityQuery.refetch();
+							contextError={
+								(compareFormQuery.isError &&
+									compareFormQuery.data === undefined) ||
+								(compareDefconQuery.isError &&
+									compareDefconQuery.data === undefined) ||
+								(compareDefconProbabilityQuery.isError &&
+									compareDefconProbabilityQuery.data === undefined) ||
+								(compareClubQuery.isError &&
+									compareClubQuery.data === undefined)
 							}
-							if (compareClubQuery.isError) {
-								void compareClubQuery.refetch();
-							}
-						}}
-						onClose={() => setCompareOpen(false)}
-					/>
-				</Suspense>
+							leftElement={compareLeftElement}
+							rightElement={compareRightElement}
+							window={effectiveCompareWindow}
+							asOfGw={compareAsOfGw}
+							latestGw={latestGw}
+							onWindowChange={setCompareWindow}
+							onAsOfGwChange={setCompareAsOfGw}
+							onLeftChange={updateCompareLeft}
+							onRightChange={updateCompareRight}
+							onSwap={swapComparePlayers}
+							onOpenPlayer={openPlayerFromCompare}
+							onRetryContext={() => {
+								if (compareFormQuery.isError) {
+									void compareFormQuery.refetch();
+								}
+								if (compareDefconQuery.isError) {
+									void compareDefconQuery.refetch();
+								}
+								if (compareDefconProbabilityQuery.isError) {
+									void compareDefconProbabilityQuery.refetch();
+								}
+								if (compareClubQuery.isError) {
+									void compareClubQuery.refetch();
+								}
+							}}
+							onClose={() => setCompareOpen(false)}
+						/>
+					</Suspense>
+				</ErrorBoundary>
 			) : null}
 		</div>
 	);
