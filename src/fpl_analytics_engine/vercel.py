@@ -13,9 +13,14 @@ ROOT = Path(__file__).resolve().parents[2]
 DIST = ROOT / "frontend" / "dist"
 # Snapshots and built frontend files only change on redeploy and Vercel keys
 # its CDN cache by deployment, so both can be cached at the edge without going
-# stale. The targeted header leaves browser caching unchanged.
+# stale. Hashed Vite assets also receive browser Cache-Control headers here so
+# 200 responses stay immutable while 404 stale-chunk responses return no-store.
 CDN_CACHE_HEADER = "Vercel-CDN-Cache-Control"
 CDN_CACHE_CONTROL = "public, max-age=86400"
+BROWSER_CACHE_HEADER = "Cache-Control"
+ASSETS_PREFIX = "/assets/"
+ASSETS_CACHE_CONTROL = "public, max-age=31536000, immutable"
+ASSETS_ERROR_CACHE_CONTROL = "no-store"
 # Player views overlay live bootstrap prices and status, and the metadata root
 # reports the live deadline, so use a shorter edge TTL matching the in-memory
 # bootstrap cache.
@@ -58,16 +63,24 @@ def create_app(dist: Path = DIST) -> FastAPI:
     async def cache_edge_responses(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
-        """Mark successful API and static frontend reads as CDN-cacheable."""
+        """Apply CDN and hashed-asset browser cache policies to GET responses."""
         # Create the state before dispatch so the mounted API app shares it.
         request.state.live_data_degraded = False
         response = await call_next(request)
-        if request.method == "GET" and response.status_code == 200:
-            cache_control = _cdn_cache_control(request.url.path)
-            if cache_control is not None and request.state.live_data_degraded:
-                cache_control = DEGRADED_CDN_CACHE_CONTROL
-            if cache_control is not None:
-                response.headers[CDN_CACHE_HEADER] = cache_control
+        if request.method == "GET":
+            if response.status_code == 200:
+                cache_control = _cdn_cache_control(request.url.path)
+                if cache_control is not None and request.state.live_data_degraded:
+                    cache_control = DEGRADED_CDN_CACHE_CONTROL
+                if cache_control is not None:
+                    response.headers[CDN_CACHE_HEADER] = cache_control
+            if request.url.path.startswith(ASSETS_PREFIX):
+                if response.status_code == 200:
+                    response.headers[BROWSER_CACHE_HEADER] = ASSETS_CACHE_CONTROL
+                else:
+                    response.headers[BROWSER_CACHE_HEADER] = ASSETS_ERROR_CACHE_CONTROL
+                    if CDN_CACHE_HEADER in response.headers:
+                        del response.headers[CDN_CACHE_HEADER]
         return response
 
     vercel_app.mount("/api", api_app)

@@ -594,3 +594,41 @@ def test_vercel_frontend_and_static_files_are_cdn_cacheable(tmp_path: Path) -> N
     missing = client.get("/..%2Fprivate.txt")
     assert missing.status_code == 404
     assert vercel_entrypoint.CDN_CACHE_HEADER not in missing.headers
+
+
+def test_vercel_asset_cache_headers_only_mark_ok_responses_immutable(
+    tmp_path: Path,
+) -> None:
+    dist = tmp_path / "dist"
+    assets = dist / "assets"
+    assets.mkdir(parents=True)
+    (dist / "index.html").write_text("Frontend", encoding="utf-8")
+    (assets / "app-abc123.js").write_text("console.log('ok')", encoding="utf-8")
+    client = TestClient(vercel_entrypoint.create_app(dist))
+
+    found = client.get("/assets/app-abc123.js")
+    assert found.status_code == 200
+    assert (
+        found.headers[vercel_entrypoint.BROWSER_CACHE_HEADER]
+        == vercel_entrypoint.ASSETS_CACHE_CONTROL
+    )
+    assert (
+        found.headers[vercel_entrypoint.CDN_CACHE_HEADER]
+        == vercel_entrypoint.CDN_CACHE_CONTROL
+    )
+
+    missing = client.get("/assets/stale-chunk-oldhash.js")
+    assert missing.status_code == 404
+    assert (
+        missing.headers[vercel_entrypoint.BROWSER_CACHE_HEADER]
+        == vercel_entrypoint.ASSETS_ERROR_CACHE_CONTROL
+    )
+    assert vercel_entrypoint.CDN_CACHE_HEADER not in missing.headers
+
+    # Non-asset HTML routes keep default browser caching (not immutable).
+    index = client.get("/")
+    assert index.status_code == 200
+    assert (
+        index.headers.get(vercel_entrypoint.BROWSER_CACHE_HEADER)
+        != vercel_entrypoint.ASSETS_CACHE_CONTROL
+    )
