@@ -252,7 +252,6 @@ def test_vercel_frontend_rejects_invalid_paths(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "path",
     [
-        "/api/",
         "/api/clubs/form",
         "/api/clubs/form-validation",
         "/api/players/form-validation",
@@ -273,6 +272,8 @@ def test_vercel_snapshot_api_reads_use_long_cdn_cache(
 @pytest.mark.parametrize(
     "path",
     [
+        "/api",
+        "/api/",
         "/api/players/form",
         "/api/players/defcon",
         "/api/players/defcon-probability",
@@ -280,7 +281,7 @@ def test_vercel_snapshot_api_reads_use_long_cdn_cache(
         "/api/players/1",
     ],
 )
-def test_vercel_live_overlay_player_routes_use_short_cdn_cache(
+def test_vercel_live_overlay_routes_use_short_cdn_cache(
     client: TestClient, path: str
 ) -> None:
     response = client.get(path)

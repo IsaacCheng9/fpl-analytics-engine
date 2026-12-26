@@ -3,6 +3,7 @@
 import json
 import threading
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 
 import polars as pl
@@ -81,6 +82,24 @@ def _empty_events() -> pl.DataFrame:
     return pl.DataFrame(schema={"deadline_time": pl.String, "is_next": pl.Boolean})
 
 
+def _set_clock(now: datetime) -> None:
+    api.app.dependency_overrides[api.get_current_time] = lambda: now
+
+
+def _event(gw: int, deadline: str, *, current: bool = False, next_: bool = False):
+    return {
+        "id": gw,
+        "deadline_time": deadline,
+        "is_current": current,
+        "is_next": next_,
+    }
+
+
+def _live_bootstrap(events: object) -> dict:
+    element = {"id": 1, "web_name": "Saka", "element_type": 3, "team": 10}
+    return {"elements": [{**element, "now_cost": 100}], "events": events}
+
+
 @pytest.fixture
 def client() -> Iterator[TestClient]:
     # Default to empty fixture/overlay context so endpoints never touch disk;
@@ -92,6 +111,8 @@ def client() -> Iterator[TestClient]:
         lambda _season: _empty_teams()
     )
     api.app.dependency_overrides[api.get_events] = _empty_events
+    # Pin the clock before every synthetic deadline and kickoff.
+    _set_clock(datetime(2026, 8, 1, tzinfo=UTC))
     api.app.dependency_overrides[api.get_current_season] = lambda: "2025-26"
     api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame()
     api.app.dependency_overrides[api.get_all_seasons] = pl.DataFrame
@@ -603,13 +624,13 @@ def test_current_context_anchors_window_to_actionable_gw_during_live_round(
     assert by_name["Haaland"]["avg_fdr"] == pytest.approx(2.0)
     assert [f["gw"] for f in by_name["Haaland"]["next_fixtures"]] == [6, 7, 8, 9, 10]
 
-    # Earliest unstarted kickoff stays distinct: Saka at GW6, Haaland at GW5.
+    # Haaland's unstarted GW5 match is locked, so both players start at GW6.
     assert by_name["Saka"]["next_fixture_gw"] == 6
     assert by_name["Saka"]["next_fdr"] == 2
     assert by_name["Saka"]["scheduled_fixture_gws"] == [6, 7, 8, 9, 10]
-    assert by_name["Haaland"]["next_fixture_gw"] == 5
-    assert by_name["Haaland"]["next_opponent_name"] == "Everton"
-    assert by_name["Haaland"]["next_fdr"] == 5
+    assert by_name["Haaland"]["next_fixture_gw"] == 6
+    assert by_name["Haaland"]["next_opponent_name"] == "Arsenal"
+    assert by_name["Haaland"]["next_fdr"] == 2
     assert by_name["Haaland"]["scheduled_fixture_gws"] == [6, 7, 8, 9, 10]
 
 
@@ -696,7 +717,7 @@ def test_current_context_marks_scheduled_fixture_gws_even_with_null_fdr(
     assert response.status_code == 200
     by_name = {row["web_name"]: row for row in response.json()}
 
-    assert by_name["Haaland"]["next_fixture_gw"] == 5
+    assert by_name["Haaland"]["next_fixture_gw"] == 6
     assert [f["gw"] for f in by_name["Haaland"]["next_fixtures"]] == [8]
     assert by_name["Haaland"]["scheduled_fixture_gws"] == [6, 7, 8]
     assert by_name["Saka"]["next_fixture_gw"] == 8
@@ -759,11 +780,16 @@ def test_current_context_matches_frontend_double_gameweek_fixture(
 
 
 def test_current_context_does_not_leak_disk_events_when_fixtures_overridden(
-    current_context_client: TestClient,
+    current_context_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Remove the get_events override so FastAPI reads disk events.parquet
-    # (whose is_next GW differs from synthetic GW5).
+    # Remove the get_events override and fail the live fetch so FastAPI reads
+    # disk events.parquet (whose is_next GW differs from synthetic GW5).
     api.app.dependency_overrides.pop(api.get_events, None)
+
+    def offline_bootstrap() -> dict:
+        raise requests.ConnectionError("offline")
+
+    monkeypatch.setattr(api.fpl_client, "get_fpl_bootstrap_live", offline_bootstrap)
 
     response = current_context_client.get("/players/current-context")
 
@@ -832,6 +858,113 @@ def test_root_handles_null_is_next_and_selects_consistent_earliest_deadline(
     assert str_flag_resp.status_code == 200
     assert str_flag_resp.json()["next_gw"] is None
     assert str_flag_resp.json()["next_deadline"] is None
+
+
+def test_root_follows_live_events_and_keeps_latest_gw_archived(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api.app.dependency_overrides.pop(api.get_events)
+    api.app.dependency_overrides.pop(api.get_players_snapshot)
+    disk = pl.DataFrame([_event(5, "2026-09-19T10:00:00Z", next_=True)])
+    monkeypatch.setattr(api, "_load_events", lambda: disk)
+    calls = 0
+
+    def bootstrap() -> dict:
+        nonlocal calls
+        calls += 1
+        return _live_bootstrap(
+            [
+                _event(5, "2026-09-19T10:00:00Z", current=True),
+                _event(6, "2026-09-26T10:00:00Z", next_=True),
+                _event(7, "2026-10-03T10:00:00Z"),
+            ]
+        )
+
+    api.app.dependency_overrides[api.get_bootstrap_fetcher] = lambda: bootstrap
+    _set_clock(datetime(2026, 9, 19, 12, tzinfo=UTC))
+
+    body = client.get("/").json()
+    assert body["latest_gw"] == 4
+    assert body["next_gw"] == 6
+    assert body["next_deadline"] == "2026-09-26T10:00:00Z"
+
+    # A cached payload still advances once its own deadline passes.
+    _set_clock(datetime(2026, 9, 26, 10, tzinfo=UTC))
+    assert client.get("/").json()["next_gw"] == 7
+
+    # Players share the same cached bootstrap fetch as events.
+    assert client.get("/players/current-context").json()[0]["price"] == 10.0
+    assert calls == 1
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        None,
+        [],
+        "invalid",
+        ["invalid"],
+        [{"id": None, "is_next": True}],
+        [_event(9, "2026-10-17T10:00:00Z")],
+    ],
+)
+def test_root_falls_back_to_time_aware_disk_events(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, events: object
+) -> None:
+    api.app.dependency_overrides.pop(api.get_events)
+    api.app.dependency_overrides.pop(api.get_players_snapshot)
+    disk = pl.DataFrame(
+        [
+            _event(4, "2026-09-12T10:00:00Z", current=True),
+            _event(5, "2026-09-19T10:00:00Z", next_=True),
+            _event(6, "2026-09-26T10:00:00Z"),
+        ]
+    )
+    monkeypatch.setattr(api, "_load_events", lambda: disk)
+    api.app.dependency_overrides[api.get_bootstrap_fetcher] = lambda: (
+        lambda: _live_bootstrap(events)
+    )
+
+    _set_clock(datetime(2026, 9, 19, 9, 59, tzinfo=UTC))
+    assert client.get("/").json()["next_gw"] == 5
+
+    # The stale disk is_next flag must not recommend the locked GW5.
+    _set_clock(datetime(2026, 9, 19, 10, tzinfo=UTC))
+    body = client.get("/").json()
+    assert body["next_gw"] == 6
+    assert body["next_deadline"] == "2026-09-26T10:00:00Z"
+
+    # Malformed events must not discard the live players payload.
+    row = client.get("/players/current-context").json()[0]
+    assert row["price"] == 10.0
+
+
+def test_current_context_skips_locked_fixtures_from_stale_metadata(
+    current_context_client: TestClient,
+) -> None:
+    # Disk flags GW5 as next with an unstarted match, but its deadline passed.
+    api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
+        [
+            _event(5, "2026-09-12T10:00:00Z", next_=True),
+            _event(6, "2026-09-19T10:00:00Z"),
+        ]
+    )
+    feed = api.app.dependency_overrides[api.get_fixtures_data]()
+    gw6 = feed.tail(1).with_columns(
+        pl.lit(4, dtype=pl.Int64).alias("id"),
+        pl.lit(6, dtype=pl.Int64).alias("event"),
+        pl.lit("2026-09-19T14:00:00Z").alias("kickoff_time"),
+        pl.lit(2, dtype=pl.Int64).alias("team_a_difficulty"),
+    )
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: pl.concat([feed, gw6])
+    _set_clock(datetime(2026, 9, 13, tzinfo=UTC))
+
+    row = current_context_client.get("/players/current-context").json()[0]
+
+    assert row["next_fixture_gw"] == 6
+    assert row["next_fdr"] == 2
+    assert row["scheduled_fixture_gws"] == [6]
+    assert [f["gw"] for f in row["next_fixtures"]] == [6]
 
 
 def test_form_endpoint_ranks_every_player_by_projection(client: TestClient) -> None:
