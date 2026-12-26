@@ -1,5 +1,6 @@
 """Tests for the season-archival and live-ingestion pipeline."""
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 import polars as pl
@@ -463,6 +464,8 @@ def test_archive_season_records_immutable_per_gw_fixture_snapshots(
     assert "fixture_snapshots" in paths_gw1
     snap_after_gw1 = data.load_fixture_snapshots(tmp_path)
     assert snap_after_gw1["as_of_gw"].unique().to_list() == [1]
+    observed = snap_after_gw1["observed_at"].unique().item()
+    assert datetime.fromisoformat(observed).tzinfo == UTC
     gw1_f2 = snap_after_gw1.filter((pl.col("as_of_gw") == 1) & (pl.col("id") == 2)).row(
         0, named=True
     )
@@ -480,7 +483,8 @@ def test_archive_season_records_immutable_per_gw_fixture_snapshots(
     snap_after_midweek = data.load_fixture_snapshots(tmp_path)
     assert snap_after_midweek.equals(snap_after_gw1)
 
-    # Archiving GW2 preserves GW1 and appends the GW2 observation.
+    # Simulate GW1 captured before observation timestamps were recorded.
+    snap_after_gw1.drop("observed_at").write_parquet(paths_gw1["fixture_snapshots"])
     bootstrap_gw2 = {
         **bootstrap,
         "events": [
@@ -504,6 +508,8 @@ def test_archive_season_records_immutable_per_gw_fixture_snapshots(
     gw2_added = snap_after_gw2.filter(
         (pl.col("as_of_gw") == 2) & (pl.col("id") == 2)
     ).row(0, named=True)
+    assert gw1_preserved["observed_at"] is None
+    assert datetime.fromisoformat(gw2_added["observed_at"]).tzinfo == UTC
     assert gw1_preserved["team_h_difficulty"] == 2
     assert gw2_added["team_h_difficulty"] == 4
 
@@ -535,7 +541,7 @@ def test_preseason_archive_preserves_existing_fixture_snapshots(
     paths = archive.archive_season(tmp_path, bootstrap=bootstrap)
 
     assert paths["fixture_snapshots"] == tmp_path / "fixture_snapshots.parquet"
-    assert data.load_fixture_snapshots(tmp_path).equals(existing)
+    assert pl.read_parquet(paths["fixture_snapshots"]).equals(existing)
 
 
 def test_archive_rejects_incomplete_or_duplicate_fixture_snapshots(

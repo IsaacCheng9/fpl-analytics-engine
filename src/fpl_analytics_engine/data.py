@@ -144,6 +144,7 @@ FIXTURE_SNAPSHOT_SCHEMA: dict[str, type[pl.DataType]] = {
     "team_a_difficulty": pl.Int64,
     "finished": pl.Boolean,
     "started": pl.Boolean,
+    "observed_at": pl.String,
 }
 
 
@@ -184,7 +185,12 @@ def load_fixture_snapshots(data_dir: Path) -> pl.DataFrame:
     path = data_dir / "fixture_snapshots.parquet"
     if not path.exists():
         return pl.DataFrame(schema=FIXTURE_SNAPSHOT_SCHEMA)
-    return pl.read_parquet(path)
+    snapshots = pl.read_parquet(path)
+    if "observed_at" not in snapshots.columns:
+        snapshots = snapshots.with_columns(
+            pl.lit(None, dtype=pl.String).alias("observed_at")
+        )
+    return snapshots
 
 
 def enrich_history(

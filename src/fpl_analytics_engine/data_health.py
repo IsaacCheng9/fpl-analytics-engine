@@ -6,11 +6,12 @@ import argparse
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 import polars as pl
 
-from fpl_analytics_engine import backfill, data
+from fpl_analytics_engine import archive, backfill, data
 
 BASE_EXPECTED_SEASONS = ("2022-23", "2023-24", "2024-25", "2025-26")
 DEFCON_START_SEASON = "2025-26"
@@ -1031,6 +1032,75 @@ def _check_history_completeness(
     return checks
 
 
+def _check_fixture_snapshots(
+    data_dir: Path, fixtures: pl.DataFrame, enriched: pl.DataFrame
+) -> list[HealthCheck]:
+    """Require a complete fixture feed at each archived gameweek cutoff.
+
+    Allow unscheduled fixtures and observations predating timestamp capture.
+    Compare fixture IDs only, since schedules and ratings change over time.
+    """
+    path = data_dir / "fixture_snapshots.parquet"
+    if not path.exists():
+        return []
+    subject = f"{data_dir.name}/{path.name}"
+    try:
+        snapshots = data.load_fixture_snapshots(data_dir)
+    except Exception as exc:
+        return [_fail(subject, f"Snapshot could not be read: {exc}.")]
+
+    required = ("as_of_gw", *archive.REQUIRED_FIXTURE_SNAPSHOT_COLUMNS)
+    missing = sorted({*required, "event"} - set(snapshots.columns))
+    if missing:
+        return [_fail(subject, f"Missing required columns: {', '.join(missing)}.")]
+    invalid = [
+        col
+        for col in required
+        if not snapshots.schema[col].is_integer() or snapshots[col].null_count()
+    ]
+    if invalid:
+        return [_fail(subject, f"Expected non-null integers in {', '.join(invalid)}.")]
+    if "id" not in fixtures.columns or "round" not in enriched.columns:
+        return [_fail(subject, "Cannot reconcile fixture IDs or gameweeks.")]
+
+    checks = []
+    expected_ids = set(fixtures["id"])
+    missing_gws = sorted(
+        set(enriched["round"].drop_nulls()) - set(snapshots["as_of_gw"])
+    )
+    if missing_gws:
+        checks.append(
+            _fail(
+                subject,
+                f"Missing observations for gameweeks: {_format_sample(missing_gws)}.",
+            )
+        )
+
+    for (gw,), observed in snapshots.group_by("as_of_gw"):
+        if observed.height != len(expected_ids) or set(observed["id"]) != expected_ids:
+            checks.append(
+                _fail(
+                    subject,
+                    f"GW{gw} must contain each of the {len(expected_ids)} "
+                    "fixture IDs exactly once.",
+                )
+            )
+        if observed["event"].null_count() == observed.height:
+            checks.append(_fail(subject, f"GW{gw} has no scheduled fixtures."))
+        timestamps = observed["observed_at"].unique()
+        if timestamps.len() == 1 and timestamps[0] is None:
+            continue
+        try:
+            timestamp = datetime.fromisoformat(timestamps.item())
+        except TypeError, ValueError:
+            timestamp = None
+        if timestamp is None or timestamp.tzinfo != UTC:
+            checks.append(
+                _fail(subject, f"GW{gw} must have a single UTC observed_at timestamp.")
+            )
+    return checks
+
+
 def _check_live_archive(data_root: Path, season: str) -> list[HealthCheck]:
     """Validate the raw and served snapshots for the current live season."""
     data_dir = data_root / season
@@ -1086,6 +1156,7 @@ def _check_live_archive(data_root: Path, season: str) -> list[HealthCheck]:
         else:
             checks.extend(_check_history_completion(enriched, events, enriched_subject))
             checks.extend(_check_history_keys(history, enriched, season))
+            checks.extend(_check_fixture_snapshots(data_dir, fixtures, enriched))
     elif not history.is_empty():
         checks.append(_fail(enriched_subject, "Snapshot is missing."))
 

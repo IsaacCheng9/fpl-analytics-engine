@@ -10,6 +10,7 @@ resilient to the early-season cold start when no gameweeks have been played.
 
 import json
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import polars as pl
@@ -160,6 +161,8 @@ def archive_season(
         _flatten_nested(app.get_fixtures()), infer_schema_length=None
     )
 
+    # Timestamp the fixture feed before the per-player requests take minutes.
+    observed_at = datetime.now(UTC).isoformat()
     histories: list[dict] = []
     completed_gameweeks = completed_gameweek_ids(bootstrap["events"])
     if completed_gameweeks:
@@ -211,6 +214,7 @@ def archive_season(
             history,
             enrich,
             observation_gw=observation_gw,
+            observed_at=observed_at,
         )
         snapshots.publish_snapshot(staged, output_dir)
     return {name: output_dir / path.name for name, path in paths.items()}
@@ -230,7 +234,7 @@ REQUIRED_FIXTURE_SNAPSHOT_SCHEMA_COLUMNS = (
 
 
 def _build_fixture_snapshot(
-    fixtures: pl.DataFrame, observation_gw: int
+    fixtures: pl.DataFrame, observation_gw: int, observed_at: str | None = None
 ) -> pl.DataFrame:
     """Project and validate fixture rows onto the point-in-time schema."""
     if fixtures.is_empty():
@@ -250,7 +254,11 @@ def _build_fixture_snapshot(
     for column, dtype in data.FIXTURE_SNAPSHOT_SCHEMA.items():
         if column == "as_of_gw":
             continue
-        if column in fixtures.columns:
+        if column == "observed_at":
+            expressions.append(
+                pl.lit(observed_at or datetime.now(UTC).isoformat()).alias(column)
+            )
+        elif column in fixtures.columns:
             expressions.append(pl.col(column).cast(dtype).alias(column))
         else:
             expressions.append(pl.lit(None, dtype=dtype).alias(column))
@@ -279,6 +287,7 @@ def _write_fixture_snapshots(
     output_dir: Path,
     fixtures: pl.DataFrame,
     observation_gw: int | None,
+    observed_at: str,
 ) -> Path | None:
     """Preserve prior fixture snapshots and append ``observation_gw`` if new.
 
@@ -299,7 +308,7 @@ def _write_fixture_snapshots(
     ):
         return path
 
-    observed = _build_fixture_snapshot(fixtures, observation_gw)
+    observed = _build_fixture_snapshot(fixtures, observation_gw, observed_at)
     if observed.is_empty():
         return path if path.exists() else None
 
@@ -340,7 +349,8 @@ def _write_snapshot(
     history: pl.DataFrame,
     enrich: bool,
     *,
-    observation_gw: int | None = None,
+    observation_gw: int | None,
+    observed_at: str,
 ) -> dict[str, Path]:
     """Write raw and served data into the unpublished snapshot directory."""
     paths = {
@@ -357,7 +367,7 @@ def _write_snapshot(
     history.write_parquet(paths["player_gw_history"])
 
     fixture_snapshots_path = _write_fixture_snapshots(
-        output_dir, fixtures, observation_gw
+        output_dir, fixtures, observation_gw, observed_at
     )
     if fixture_snapshots_path is not None:
         paths["fixture_snapshots"] = fixture_snapshots_path

@@ -303,8 +303,8 @@ def fixtures_as_of(
 
     Select the archived point-in-time observation for ``as_of_gw`` when present
     so historical FDR and upcoming fixture strips reflect the schedule and
-    difficulty ratings known at that gameweek. Fall back to ``fixtures`` when
-    no snapshot exists for ``as_of_gw``.
+    difficulty ratings known at that gameweek. Use the latest fixtures only
+    for seasons without any archived observations.
 
     Args:
         fixtures: Current season fixture records used as fallback.
@@ -313,14 +313,15 @@ def fixtures_as_of(
         as_of_gw: Point-in-time cutoff gameweek.
 
     Returns:
-        Fixture records for ``as_of_gw``, without the ``as_of_gw`` column.
+        Fixture records without observation metadata, or a typed empty frame
+        for a gap in an archived season.
     """
-    if fixture_snapshots.is_empty() or "as_of_gw" not in fixture_snapshots.columns:
+    if fixture_snapshots.is_empty():
         return fixtures
+    if "as_of_gw" not in fixture_snapshots.columns:
+        return fixtures.clear()
     matched = fixture_snapshots.filter(pl.col("as_of_gw") == as_of_gw)
-    if matched.is_empty():
-        return fixtures
-    return matched.drop("as_of_gw")
+    return matched.drop("as_of_gw", "observed_at", strict=False)
 
 
 def team_upcoming_fixtures(

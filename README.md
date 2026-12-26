@@ -309,7 +309,7 @@ non-commercial use.
 | Data | Source | Follows `as_of_gw`? |
 | --- | --- | --- |
 | Form, DefCon, and club metrics | Archived, finalised gameweeks | Yes |
-| FDR and fixture strips in analytical views | Fixture snapshot archived for that gameweek, or the latest archived fixtures if none exists | Yes, where a snapshot exists |
+| FDR and fixture strips in analytical views | That gameweek's snapshot, or the latest fixtures for seasons without snapshots | Yes, gaps in a snapshot archive show no FDR or fixtures |
 | Prices and value ratios in player tables | Live FPL data by default, or the archived price when `as_of_gw` is set | Yes |
 | Ownership, availability, news, yellow cards, and set-piece duties | Live FPL data | No – always present-day |
 | Squad Inspection fixtures and club match counts | Latest archived fixtures | No |

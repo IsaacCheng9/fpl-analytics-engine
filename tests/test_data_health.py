@@ -860,6 +860,55 @@ def test_validate_data_root_accepts_complete_live_archive(tmp_path: Path) -> Non
     assert all(check.ok for check in checks), checks
 
 
+@pytest.mark.parametrize(
+    ("defect", "message"),
+    [
+        ("legacy", None),
+        ("missing", "Missing observations for gameweeks: 2"),
+        ("truncated", "GW1 must contain each"),
+        ("duplicate", "GW2 must contain each"),
+        ("null", "non-null integers in team_h_difficulty"),
+        ("column", "Missing required columns: team_a"),
+        ("timestamp", "single UTC observed_at"),
+    ],
+)
+def test_validate_fixture_snapshot_coverage(
+    tmp_path: Path, defect: str, message: str | None
+) -> None:
+    season = _write_live_archive(tmp_path)
+    fixtures = pl.read_parquet(season / "fixtures.parquet").with_columns(
+        pl.lit(2).alias("team_h_difficulty"), pl.lit(4).alias("team_a_difficulty")
+    )
+    snapshots = fixtures.join(pl.DataFrame({"as_of_gw": [1, 2]}), how="cross")
+    if defect == "missing":
+        snapshots = snapshots.filter(pl.col("as_of_gw") == 1)
+    elif defect == "truncated":
+        snapshots = snapshots.filter((pl.col("as_of_gw") != 1) | (pl.col("id") != 4))
+    elif defect == "duplicate":
+        snapshots = snapshots.with_columns(
+            pl.when(pl.col("as_of_gw") == 2).then(1).otherwise(pl.col("id")).alias("id")
+        )
+    elif defect == "null":
+        snapshots = snapshots.with_columns(pl.lit(None).alias("team_h_difficulty"))
+    elif defect == "column":
+        snapshots = snapshots.drop("team_a")
+    elif defect == "timestamp":
+        snapshots = snapshots.with_columns(pl.lit("2026-08-01").alias("observed_at"))
+    snapshots.write_parquet(season / "fixture_snapshots.parquet")
+
+    failures = [
+        check for check in data_health.validate_data_root(tmp_path) if not check.ok
+    ]
+    if message is None:
+        assert not failures
+    else:
+        assert any(
+            check.subject == "2026-27/fixture_snapshots.parquet"
+            and message in check.message
+            for check in failures
+        ), failures
+
+
 def test_validate_data_root_rejects_missing_completed_gameweek(
     tmp_path: Path,
 ) -> None:

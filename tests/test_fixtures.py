@@ -563,21 +563,26 @@ def test_fixtures_as_of_selects_matching_snapshot() -> None:
 @pytest.mark.parametrize(
     "snapshots",
     [
-        pl.DataFrame(),
         pl.DataFrame([_fixture(2, home=10, away=20, h_diff=2, a_diff=4)]),
         pl.DataFrame(
             [{"as_of_gw": 2, **_fixture(3, home=10, away=20, h_diff=2, a_diff=4)}]
         ),
     ],
 )
-def test_fixtures_as_of_falls_back_when_snapshot_absent(
+def test_fixtures_as_of_returns_empty_for_missing_observation(
     snapshots: pl.DataFrame,
 ) -> None:
     current = pl.DataFrame([_fixture(2, home=10, away=20, h_diff=5, a_diff=4)])
 
     resolved = fixtures.fixtures_as_of(current, snapshots, as_of_gw=1)
 
-    assert resolved.equals(current)
+    assert resolved.equals(current.clear())
+    assert resolved.schema == current.schema
+
+
+def test_fixtures_as_of_falls_back_for_legacy_season() -> None:
+    current = pl.DataFrame([_fixture(2, home=10, away=20, h_diff=5, a_diff=4)])
+    assert fixtures.fixtures_as_of(current, pl.DataFrame(), as_of_gw=1).equals(current)
 
 
 def test_next_actionable_gw_selects_is_next_and_handles_edge_cases() -> None:
