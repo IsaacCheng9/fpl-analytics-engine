@@ -1973,74 +1973,44 @@ def _resolve_team_id(latest: dict, teams: pl.DataFrame) -> int | None:
 def _snapshot_player_metadata(
     snapshot_row: pl.DataFrame,
     teams: pl.DataFrame,
-    fallback_rows: pl.DataFrame,
+    later_rows: pl.DataFrame,
+    *,
+    include_club: bool,
 ) -> _PlayerMetadata | None:
     """Resolve current-season metadata when a player has no rows by cutoff.
 
-    Resolve ``team_id`` and ``team_name`` together from the player's earliest
-    current-season history row when available so a later mid-season transfer
-    does not rewrite earlier cutoffs' club and fixture strips. Fall back to
-    the live players snapshot (mapping ``team`` through ``teams``) when no
-    club can be resolved from history, and prefer the live snapshot for
-    ``web_name`` and ``position``. Return ``None`` when no non-empty
-    ``web_name`` can be resolved from current-season sources.
+    Prefer the live players snapshot for ``web_name`` and ``position``, which
+    only label the player, and fall back to their earliest later row. Resolve
+    the club from the live snapshot only when ``include_club`` is set, because
+    no archived source records a player's club before their first row. Return
+    ``None`` when no non-empty ``web_name`` can be resolved.
     """
-    web_name: str | None = None
-    position: str | None = None
-    team_id: int | None = None
-    team_name: str | None = None
-    labels = fixtures.team_labels(teams)
+    snapshot = {} if snapshot_row.is_empty() else snapshot_row.row(0, named=True)
+    later = {} if later_rows.is_empty() else later_rows.sort("round").row(0, named=True)
 
-    earliest: dict[str, object] | None = None
-    if not fallback_rows.is_empty():
-        sort_cols = ["round"]
-        if "kickoff_time" in fallback_rows.columns:
-            sort_cols.append("kickoff_time")
-        earliest = fallback_rows.sort(sort_cols).row(0, named=True)
-        resolved_team_id = _resolve_team_id(earliest, teams)
-        raw_team_name = earliest.get("team_name")
-        resolved_team_name = (
-            raw_team_name if isinstance(raw_team_name, str) and raw_team_name else None
-        )
-        if resolved_team_id is not None and not labels.is_empty():
-            matched = labels.filter(pl.col("id") == resolved_team_id)
-            if not matched.is_empty():
-                resolved_team_name = cast(str, matched["name"][0])
-        if resolved_team_id is not None or resolved_team_name is not None:
-            team_id = resolved_team_id
-            team_name = resolved_team_name
-
-    if not snapshot_row.is_empty():
-        row = snapshot_row.row(0, named=True)
-        raw_name = row.get("web_name")
-        if isinstance(raw_name, str) and raw_name.strip():
-            web_name = raw_name.strip()
-        raw_type = row.get("element_type")
-        if isinstance(raw_type, int) and not isinstance(raw_type, bool):
-            position = ELEMENT_TYPE_TO_POSITION.get(raw_type)
-        if team_id is None and team_name is None:
-            raw_team = row.get("team")
-            if isinstance(raw_team, int) and not isinstance(raw_team, bool):
-                if not labels.is_empty():
-                    matched = labels.filter(pl.col("id") == raw_team)
-                    if not matched.is_empty():
-                        team_id = raw_team
-                        team_name = cast(str, matched["name"][0])
-                else:
-                    team_id = raw_team
-
-    if earliest is not None:
-        if web_name is None:
-            raw_name = earliest.get("web_name")
-            if isinstance(raw_name, str) and raw_name.strip():
-                web_name = raw_name.strip()
-        if position is None:
-            raw_pos = earliest.get("position")
-            if isinstance(raw_pos, str) and raw_pos:
-                position = raw_pos
-
+    web_name = next(
+        (
+            name.strip()
+            for name in (snapshot.get("web_name"), later.get("web_name"))
+            if isinstance(name, str) and name.strip()
+        ),
+        None,
+    )
     if web_name is None:
         return None
+    position = ELEMENT_TYPE_TO_POSITION.get(
+        cast(int, snapshot.get("element_type"))
+    ) or cast(str | None, later.get("position"))
+
+    team_id = cast(int | None, snapshot.get("team")) if include_club else None
+    team_name: str | None = None
+    labels = fixtures.team_labels(teams)
+    if team_id is not None and not labels.is_empty():
+        matched = labels.filter(pl.col("id") == team_id)
+        if matched.is_empty():
+            team_id = None
+        else:
+            team_name = cast(str, matched["name"][0])
     return _PlayerMetadata(
         web_name=web_name,
         position=position,
@@ -2069,9 +2039,14 @@ def player_detail(
     ``element`` is the current-season FPL id; the player is tracked across
     seasons by their stable ``code``. Rolling figures use a trailing ``window``.
     Resolve the cutoff within the selected season, keeping the live-history
-    limit for current-season requests. Known current-season players without
-    gameweek rows by the cutoff return metadata-only detail with empty
-    ``gameweeks``.
+    limit for current-season requests.
+
+    Known current-season players without gameweek rows by the cutoff return
+    metadata-only detail with empty ``gameweeks``. Omitting ``as_of_gw`` fills
+    their club and upcoming fixtures from the live snapshot. An explicit
+    ``as_of_gw`` leaves ``team_name`` null and ``next_fixtures`` empty, because
+    their club is then only knowable from later data. Name, position, and the
+    live snapshot fields stay present-day in both cases.
     """
     selected_season = season or current_season
     is_current_season = selected_season == current_season
@@ -2146,7 +2121,9 @@ def player_detail(
     if season_history.is_empty():
         if not is_current_season:
             raise HTTPException(status_code=404, detail="Season not found for player")
-        metadata = _snapshot_player_metadata(snapshot_row, teams, current)
+        metadata = _snapshot_player_metadata(
+            snapshot_row, teams, current, include_club=as_of_gw is None
+        )
         if metadata is None:
             raise HTTPException(status_code=404, detail="Season not found for player")
         if selected_season not in available_seasons:

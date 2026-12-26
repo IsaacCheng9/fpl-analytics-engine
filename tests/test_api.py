@@ -4068,13 +4068,13 @@ def test_player_detail_returns_metadata_only_for_snapshot_player_without_history
     )
 
     # Returning player with prior archived seasons (matched by code) and no
-    # current-season rows yet.
-    returning = historical_client.get("/players/70", params={"as_of_gw": 1})
+    # current-season rows yet. Omitting as_of_gw overlays the live club.
+    returning = historical_client.get("/players/70")
     assert returning.status_code == 200
     returning_body = returning.json()
     assert returning_body["element"] == 70
     assert returning_body["code"] == 500
-    assert returning_body["as_of_gw"] == 1
+    assert returning_body["as_of_gw"] == 2
     assert returning_body["web_name"] == "ReturningSaka"
     assert returning_body["position"] == "MID"
     assert returning_body["team_name"] == "Arsenal"
@@ -4082,7 +4082,7 @@ def test_player_detail_returns_metadata_only_for_snapshot_player_without_history
     assert returning_body["available_seasons"] == ["2024-25", "2025-26", "2026-27"]
     assert returning_body["gameweeks"] == []
     assert [s["season"] for s in returning_body["seasons"]] == ["2024-25", "2025-26"]
-    assert [f["gw"] for f in returning_body["next_fixtures"]] == [2, 3]
+    assert [f["gw"] for f in returning_body["next_fixtures"]] == [3]
     assert returning_body["next_fixtures"][0]["opponent_short_name"] == "CHE"
     assert returning_body["status"] == "d"
     assert returning_body["chance_of_playing_next_round"] == 75
@@ -4093,7 +4093,7 @@ def test_player_detail_returns_metadata_only_for_snapshot_player_without_history
     assert returning_body["direct_freekicks_order"] is None
 
     # Brand-new signing with zero rows across every season.
-    brand_new = historical_client.get("/players/99", params={"as_of_gw": 1})
+    brand_new = historical_client.get("/players/99")
     assert brand_new.status_code == 200
     brand_new_body = brand_new.json()
     assert brand_new_body["element"] == 99
@@ -4103,9 +4103,24 @@ def test_player_detail_returns_metadata_only_for_snapshot_player_without_history
     assert brand_new_body["available_seasons"] == ["2026-27"]
     assert brand_new_body["gameweeks"] == []
     assert brand_new_body["seasons"] == []
-    assert [f["gw"] for f in brand_new_body["next_fixtures"]] == [2, 3]
+    assert [f["gw"] for f in brand_new_body["next_fixtures"]] == [3]
     assert brand_new_body["next_fixtures"][0]["opponent_short_name"] == "ARS"
     assert brand_new_body["direct_freekicks_order"] == 1
+
+    # An explicit cutoff, even the latest gameweek, must not reveal the club
+    # or fixtures that only the present-day snapshot knows.
+    for element, live_body in ((70, returning_body), (99, brand_new_body)):
+        for as_of_gw in (1, 2):
+            response = historical_client.get(
+                f"/players/{element}", params={"as_of_gw": as_of_gw}
+            )
+            assert response.status_code == 200
+            assert response.json() == {
+                **live_body,
+                "as_of_gw": as_of_gw,
+                "team_name": None,
+                "next_fixtures": [],
+            }
 
     # Future cutoff validation and archived/unknown 404s remain enforced.
     assert (
@@ -4165,18 +4180,28 @@ def test_player_detail_returns_metadata_only_before_players_first_gw_row(
     assert body["as_of_gw"] == 1
     assert body["web_name"] == "Saka"
     assert body["position"] == "MID"
-    assert body["team_name"] == "Arsenal"
     assert body["gameweeks"] == []
     assert [s["season"] for s in body["seasons"]] == ["2024-25", "2025-26"]
-    assert [f["gw"] for f in body["next_fixtures"]] == [2]
+    # The club is only known from the later GW2 row and the live snapshot.
+    assert body["team_name"] is None
+    assert body["next_fixtures"] == []
 
-    # GW2 returns the actual gameweek row as normal.
+    # GW2 returns the actual gameweek row and its club as normal.
     gw2 = historical_client.get("/players/7", params={"as_of_gw": 2})
     assert gw2.status_code == 200
     assert [row["round"] for row in gw2.json()["gameweeks"]] == [2]
+    assert gw2.json()["team_name"] is not None
 
-    # A later mid-season transfer in the live snapshot must not rewrite the
-    # player's pre-debut club or upcoming fixtures at earlier cutoffs.
+    # Without a snapshot row, the later history only labels the player.
+    api.app.dependency_overrides[api.get_players_snapshot] = pl.DataFrame
+    unlisted = historical_client.get("/players/7", params={"as_of_gw": 1})
+    assert unlisted.status_code == 200
+    assert unlisted.json()["web_name"] == gw2.json()["web_name"]
+    assert unlisted.json()["position"] == gw2.json()["position"]
+    assert unlisted.json()["team_name"] is None
+    assert unlisted.json()["next_fixtures"] == []
+
+    # A later transfer in the live snapshot must not change earlier cutoffs.
     transferred_players = pl.DataFrame(
         {
             "id": [7],
@@ -4209,11 +4234,8 @@ def test_player_detail_returns_metadata_only_before_players_first_gw_row(
     gw1_transferred = historical_client.get("/players/7", params={"as_of_gw": 1})
     assert gw1_transferred.status_code == 200
     transferred_body = gw1_transferred.json()
-    assert transferred_body["team_name"] == "Arsenal"
-    assert [f["opponent_short_name"] for f in transferred_body["next_fixtures"]] == [
-        "LEE"
-    ]
-    assert transferred_body["next_fixtures"][0]["fdr"] == 2
+    assert transferred_body["team_name"] is None
+    assert transferred_body["next_fixtures"] == []
 
     # Archived season without rows at the requested cutoff still returns 404.
     archived_no_gw1 = archived.filter(
@@ -4261,10 +4283,9 @@ def test_default_snapshot_player_detail_before_first_appearance_returns_metadata
         assert body["as_of_gw"] == 1
         assert body["web_name"] == late_name
         assert body["position"] is not None
-        assert body["team_name"] is not None
+        assert body["team_name"] is None
         assert body["gameweeks"] == []
-        assert len(body["next_fixtures"]) > 0
-        assert body["next_fixtures"][0]["gw"] >= 2
+        assert body["next_fixtures"] == []
         assert body["selected_season"] not in {s["season"] for s in body["seasons"]}
         assert body["selected_season"] in body["available_seasons"]
 
