@@ -507,6 +507,58 @@ function makeDefconProbPlayer(
 	};
 }
 
+describe("DefCon form games column", () => {
+	test("shows and sorts on the eligible games behind the hit rate", () => {
+		const players = [
+			makeDefconPlayer({
+				element: 1,
+				web_name: "Gabriel",
+				window_games: 5,
+				window_defcon_games: 2,
+				window_defcon_hits: 2,
+				window_defcon_hit_rate: 1,
+			}),
+			makeDefconPlayer({
+				element: 2,
+				web_name: "Saliba",
+				window_games: 3,
+				window_defcon_games: 3,
+				window_defcon_hits: 1,
+				window_defcon_hit_rate: 1 / 3,
+			}),
+			makeDefconPlayer({
+				element: 3,
+				web_name: "Timber",
+				window_games: 4,
+				window_defcon_games: 1,
+				window_defcon_hits: 0,
+				window_defcon_hit_rate: 0,
+			}),
+		];
+		render(
+			<DataTable
+				data={players}
+				columns={buildDefconColumns(computeRanges(players, DEFCON_HEAT_KEYS))}
+			/>,
+		);
+		const gamesIndex = screen
+			.getAllByRole("columnheader")
+			.findIndex((header) => header.textContent?.startsWith("Games"));
+		const games = () =>
+			screen
+				.getAllByRole("row")
+				.slice(1)
+				.map((row) => within(row).getAllByRole("cell")[gamesIndex].textContent);
+
+		expect(games()).toEqual(["2", "3", "1"]);
+		const button = screen.getByRole("button", { name: /^Games/ });
+		fireEvent.click(button);
+		expect(games()).toEqual(["3", "2", "1"]);
+		fireEvent.click(button);
+		expect(games()).toEqual(["1", "2", "3"]);
+	});
+});
+
 describe("player Next 5 fixture strip column", () => {
 	test("places Next 5 right after FDR (Next 5) with sorting disabled across all player tables", () => {
 		const sampleFixtures = [
