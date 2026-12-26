@@ -1,5 +1,7 @@
 """Tests for the upcoming-fixture difficulty (FDR) transform."""
 
+from datetime import UTC, datetime
+
 import polars as pl
 import pytest
 
@@ -632,6 +634,182 @@ def test_next_actionable_gw_selects_is_next_and_handles_edge_cases() -> None:
     )
 
 
+def test_next_actionable_event_advances_past_stale_deadlines() -> None:
+    events = pl.DataFrame(
+        {
+            "id": [18, 17, 19],
+            "deadline_time": [
+                "2026-12-29T18:00:00Z",
+                "2026-12-26T11:00:00Z",
+                "2027-01-01T18:30:00Z",
+            ],
+            "is_next": [False, True, False],
+        }
+    )
+
+    def at(*args: int) -> tuple[int | None, str | None]:
+        return fixtures.next_actionable_event(events, datetime(*args, tzinfo=UTC))
+
+    assert at(2026, 12, 26, 10, 59) == (17, "2026-12-26T11:00:00Z")
+    assert at(2026, 12, 26, 11) == (18, "2026-12-29T18:00:00Z")
+    assert at(2026, 12, 30) == (19, "2027-01-01T18:30:00Z")
+    assert at(2027, 1, 2) == (None, None)
+    # Without a clock, trust the flag.
+    assert fixtures.next_actionable_event(events) == (17, "2026-12-26T11:00:00Z")
+
+
+def test_deadlines_compare_by_instant_and_reject_malformed_values() -> None:
+    # GW17 locks at 11:00 UTC and GW18 at 12:00 UTC, despite sorting later.
+    events = pl.DataFrame(
+        {
+            "id": [17, 18, 19],
+            "deadline_time": [
+                "2026-12-26T12:00:00+01:00",
+                "2026-12-26T14:00:00+02:00",
+                "not-a-timestamp",
+            ],
+            "is_next": [True, False, False],
+        }
+    )
+    before = datetime(2026, 12, 26, 10, 59, tzinfo=UTC)
+    after = datetime(2026, 12, 26, 11, tzinfo=UTC)
+    over = datetime(2026, 12, 26, 12, tzinfo=UTC)
+
+    assert fixtures.next_actionable_gw(events, before) == 17
+    assert fixtures.next_actionable_gw(events, after) == 18
+    assert fixtures.next_actionable_gw(events, over) is None
+    assert fixtures.current_gw(events, before) is None
+    assert fixtures.current_gw(events, after) == 17
+    assert fixtures.current_gw(events, over) == 18
+
+    malformed = pl.DataFrame(
+        {"id": [19], "deadline_time": ["not-a-timestamp"], "is_next": [True]}
+    )
+    assert fixtures.next_actionable_event(malformed, over) == (19, None)
+
+
+def test_current_fixtures_compare_kickoffs_by_instant() -> None:
+    feed = pl.DataFrame(
+        [
+            _scheduled_fixture(5, id=1, kickoff_time="2026-09-19T15:00:00+01:00"),
+            _scheduled_fixture(5, id=2, kickoff_time="not-a-timestamp"),
+        ]
+    )
+
+    def is_empty(hour: int, minute: int) -> bool:
+        now = datetime(2026, 9, 19, hour, minute, tzinfo=UTC)
+        return fixtures.current_team_fixture_difficulty(feed, now=now).is_empty()
+
+    assert not is_empty(13, 59)
+    assert is_empty(14, 0)
+
+
+def test_double_gameweek_orders_mixed_offset_kickoffs_by_instant() -> None:
+    # 15:00+01:00 is 14:00 UTC, so it precedes 14:30Z despite sorting later.
+    feed = pl.DataFrame(
+        [
+            _scheduled_fixture(5, id=1, team_a=30, kickoff_time="2026-09-19T14:30:00Z"),
+            _scheduled_fixture(5, id=2, kickoff_time="2026-09-19T15:00:00+01:00"),
+            _scheduled_fixture(4, id=3, team_a=30, kickoff_time="not-a-timestamp"),
+        ]
+    )
+    teams = pl.DataFrame({"id": [10, 20, 30], "name": ["Arsenal", "Spurs", "Villa"]})
+
+    def next_opponent(summary: pl.DataFrame) -> int:
+        return summary.filter(pl.col("team") == 10)["next_opponent"].item()
+
+    # Order a malformed kickoff last, so it cannot anchor the window either.
+    current = fixtures.current_team_fixture_difficulty(feed)
+    assert next_opponent(current) == 20
+    assert current.filter(pl.col("team") == 10)["next_fixture_gw"].item() == 5
+    assert next_opponent(fixtures.team_fixture_difficulty(feed.to_dicts(), 4)) == 20
+    upcoming = fixtures.team_upcoming_fixtures(feed, teams, 4)
+    assert [item["opponent_name"] for item in upcoming[10]] == ["Spurs", "Villa"]
+
+
+def test_naive_now_is_treated_as_utc() -> None:
+    events = pl.DataFrame(
+        {
+            "id": [17, 18],
+            "deadline_time": ["2026-12-26T11:00:00Z", "2026-12-29T18:00:00Z"],
+            "is_next": [True, False],
+        }
+    )
+    feed = pl.DataFrame([_scheduled_fixture(17, kickoff_time="2026-12-26T12:30:00Z")])
+
+    assert fixtures.next_actionable_gw(events, datetime(2026, 12, 26, 10, 59)) == 17
+    assert fixtures.next_actionable_gw(events, datetime(2026, 12, 26, 11)) == 18
+    assert fixtures.current_gw(events, datetime(2026, 12, 26, 10, 59)) is None
+    assert fixtures.current_gw(events, datetime(2026, 12, 26, 11)) == 17
+    for minute, is_empty in ((29, False), (30, True)):
+        now = datetime(2026, 12, 26, 12, minute)
+        summary = fixtures.current_team_fixture_difficulty(feed, now=now)
+        assert summary.is_empty() is is_empty
+
+
+def test_planning_start_gw_distinguishes_exhausted_from_unusable_events() -> None:
+    events = pl.DataFrame(
+        {
+            "id": [37, 38],
+            "deadline_time": ["2027-05-23T12:30:00Z", "2027-05-30T13:30:00Z"],
+            "is_next": [False, True],
+        }
+    )
+    before = datetime(2027, 5, 30, 13, 29, tzinfo=UTC)
+    after = datetime(2027, 5, 30, 13, 30, tzinfo=UTC)
+
+    assert fixtures.planning_start_gw(events, before) == 38
+    assert fixtures.planning_start_gw(events, after) == 39
+    assert fixtures.planning_start_gw(events.drop("is_next"), after) == 39
+    assert fixtures.planning_start_gw(pl.DataFrame(), after) is None
+    assert fixtures.planning_start_gw(events.select("id"), after) is None
+
+
+def test_current_gw_combines_flag_with_passed_deadlines() -> None:
+    events = pl.DataFrame(
+        {
+            "id": [16, 17, 18],
+            "deadline_time": [
+                "2026-12-19T11:00:00Z",
+                "2026-12-26T11:00:00Z",
+                None,
+            ],
+            "is_current": [True, False, False],
+        }
+    )
+    before = datetime(2026, 12, 26, 10, 59, tzinfo=UTC)
+    after = datetime(2026, 12, 26, 11, tzinfo=UTC)
+
+    assert fixtures.current_gw(events, before) == 16
+    assert fixtures.current_gw(events, after) == 17
+    assert fixtures.current_gw(events.drop("deadline_time"), after) == 16
+    assert fixtures.current_gw(events.drop("is_current"), after) == 17
+    preseason = datetime(2026, 8, 1, tzinfo=UTC)
+    assert fixtures.current_gw(events.drop("is_current"), preseason) is None
+    assert fixtures.current_gw(events.drop("id"), after) is None
+    assert fixtures.current_gw(pl.DataFrame(), after) is None
+
+
+def test_current_fixtures_exclude_past_kickoffs_without_actionable_gw() -> None:
+    feed = pl.DataFrame(
+        [
+            _scheduled_fixture(38, id=1, kickoff_time="2027-05-23T15:00:00Z"),
+            _scheduled_fixture(38, id=2, kickoff_time="2027-05-24T15:00:00Z"),
+        ]
+    )
+    teams = pl.DataFrame({"id": [10, 20], "name": ["Arsenal", "Spurs"]})
+
+    def fixture_counts(now: datetime) -> set[int]:
+        fdr = fixtures.current_team_fixture_difficulty(feed, now=now)
+        return set(fdr["n_fixtures"].to_list())
+
+    assert fixture_counts(datetime(2027, 5, 23, 14, tzinfo=UTC)) == {2}
+    assert fixture_counts(datetime(2027, 5, 23, 15, tzinfo=UTC)) == {1}
+    over = datetime(2027, 5, 25, tzinfo=UTC)
+    assert fixture_counts(over) == set()
+    assert fixtures.current_team_upcoming_fixtures(feed, teams, now=over) == {}
+
+
 def test_current_fixtures_anchor_window_to_actionable_gw_during_live_round() -> None:
     teams = pl.DataFrame(
         {
@@ -718,12 +896,12 @@ def test_current_fixtures_anchor_window_to_actionable_gw_during_live_round() -> 
     assert by_team[10]["avg_difficulty"] == pytest.approx(2.0)
     assert by_team[30]["avg_difficulty"] == pytest.approx(2.0)
 
-    # Earliest unstarted kickoff remains separate from the actionable deadline.
+    # Man City's unstarted but locked GW5 match cannot be its next fixture.
     assert by_team[10]["next_fixture_gw"] == 6
     assert by_team[10]["next_fdr"] == 2
-    assert by_team[30]["next_fixture_gw"] == 5
-    assert by_team[30]["next_opponent"] == 40
-    assert by_team[30]["next_fdr"] == 5
+    assert by_team[30]["next_fixture_gw"] == 6
+    assert by_team[30]["next_opponent"] == 10
+    assert by_team[30]["next_fdr"] == 2
 
 
 def test_club_completed_matches_distinguishes_postponements_and_dgws() -> None:

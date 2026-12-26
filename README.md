@@ -312,14 +312,21 @@ non-commercial use.
 | FDR and fixture strips in analytical views | That gameweek's snapshot, or the latest fixtures for seasons without snapshots | Yes, gaps in a snapshot archive show no FDR or fixtures |
 | Prices and value ratios in player tables | Live FPL data by default, or the archived price when `as_of_gw` is set | Yes |
 | Ownership, availability, news, yellow cards, and set-piece duties | Live FPL data | No – always present-day |
+| Next gameweek and deadline | Live FPL data | No – always present-day |
 | Squad Inspection fixtures and club match counts | Latest archived fixtures | No |
-| Squad picks, bank, and active chip | FPL deadline snapshot for the latest finalised gameweek in the data | No |
+| Squad picks, bank, and active chip | FPL deadline snapshot for the live current gameweek, or the latest gameweek in the data until FPL publishes it | No |
 
 - **Live data** – FPL's `bootstrap-static` response is cached for 15 minutes. If
   a request fails, the API serves the last good response, or the committed
-  `players.parquet`. The deployed app also caches player responses at the edge.
+  `players.parquet` and `events.parquet`. Either way, the API moves on to the
+  next gameweek as soon as a deadline passes. The deployed app also caches
+  player and metadata responses at the edge for 15 minutes, then may serve them
+  stale for up to another hour while it refreshes them, so the dashboard can
+  briefly show the previous gameweek.
 - **Archived data** – updates only after a data refresh and redeployment
-- **Squad picks** – transfers made since the deadline do not appear. A Free Hit
+- **Squad picks** – transfers made since the deadline do not appear. Automatic
+  substitutions are undone, so the starting XI matches the manager's selection
+  at the deadline, and `autosubs_reverted` reports how many. A Free Hit
   squad and bank are temporary, so the dashboard shows a warning when
   `active_chip` is `freehit`.
 - **Expected stats** – available from GW16 of 2022-23. Rates exclude minutes
@@ -346,7 +353,7 @@ flowchart TD
     clubmod --> api
     fixmod --> api
     live[FPL API<br/>live bootstrap] -->|15-min cache| api
-    snap -.->|players.parquet fallback| api
+    snap -.->|players + events fallback| api
     picks[FPL API<br/>public entry picks] -->|squad import| api
     api -->|JSON| ui[React dashboard<br/>tables, charts, squad, compare]
 ```
@@ -362,8 +369,8 @@ Vercel mounts these routes under `/api`, such as `/api/players/form`.
 
 | Endpoint | Description | Parameters |
 | --- | --- | --- |
-| `GET /` | Live season, data status, next deadline, and latest completed gameweek | – |
-| `GET /fpl-team/{entry_id}` | Deadline-snapshot squad picks, bank balance, and `active_chip` for a public FPL entry | Path: `entry_id`; query: `event` |
+| `GET /` | Live season, data status, live next deadline, and latest gameweek in the data | – |
+| `GET /fpl-team/{entry_id}` | Deadline-snapshot squad picks, bank balance, `active_chip`, and `autosubs_reverted` for a public FPL entry, defaulting to the live current gameweek | Path: `entry_id`; query: `event` |
 | `GET /players/current-context` | Present-day player metadata, price, availability, set-piece duties, and upcoming fixtures | – |
 | `GET /players/form` | Players ranked by projected xGI per match, with recent-versus-season form | `window`, `position`, `min_minutes`, `min_delta`, `top_k`, `as_of_gw`, `fdr_horizon` |
 | `GET /players/form-validation` | Backtest of the form ranking signals (2023-24 onward) | `window`, `horizon`, `season` |
@@ -380,7 +387,8 @@ Vercel mounts these routes under `/api`, such as `/api/players/form`.
   older `season` omit live status fields.
 - **Current context** – combines live player data with archived fixtures. The
   fixture strip and average FDR cover five gameweeks from the next deadline,
-  while the next fixture is the club's earliest unstarted match.
+  and the next fixture is the club's earliest match from that deadline onwards.
+  Both are empty once the final deadline has passed.
 - **Preseason** – current-season analytics and team imports return HTTP 409
   until GW1 is finalised, while `/players/current-context` keeps working
 

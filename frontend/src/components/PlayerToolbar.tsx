@@ -1,4 +1,5 @@
 import { normaliseActiveChip } from "../lib/fplChip";
+import { describePicksProvenance } from "../lib/picksProvenance";
 import type { OwnershipFilter } from "../state";
 import { InfoTooltip } from "./InfoTooltip";
 
@@ -10,6 +11,7 @@ export function PlayerToolbar({
 	hasImportedTeam,
 	picksGw = null,
 	activeChip = null,
+	autosubsReverted = 0,
 	ownershipFilter,
 	shortlistCount,
 	isAllPlayersViewActive,
@@ -31,6 +33,7 @@ export function PlayerToolbar({
 	hasImportedTeam: boolean;
 	picksGw?: number | null;
 	activeChip?: string | null;
+	autosubsReverted?: number;
 	ownershipFilter: OwnershipFilter;
 	shortlistCount: number;
 	isAllPlayersViewActive: boolean;
@@ -50,12 +53,15 @@ export function PlayerToolbar({
 		picksGw !== null
 			? `GW${picksGw} Picks (${ownedCount})`
 			: `Imported Picks (${ownedCount})`;
-	const picksBadgeTitle =
+	const picksBadgeTitle = describePicksProvenance(
 		picksGw !== null
 			? isFreeHit
-				? `Imported GW${picksGw} Free Hit picks and bank reflect a temporary squad rather than the permanent squad. Later transfers and picks appear only after a newer gameweek is finalised and the dashboard data is refreshed.`
-				: `Imported GW${picksGw} deadline snapshot. Later transfers and picks appear only after a newer gameweek is finalised and the dashboard data is refreshed.`
-			: "Imported deadline snapshot. Later transfers and picks appear only after a newer gameweek is finalised and the dashboard data is refreshed.";
+				? `Imported GW${picksGw} Free Hit picks and bank reflect a temporary squad rather than the permanent squad.`
+				: `Imported GW${picksGw} deadline snapshot.`
+			: "Imported deadline snapshot.",
+		autosubsReverted,
+		picksGw,
+	);
 
 	return (
 		<>

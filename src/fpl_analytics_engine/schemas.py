@@ -421,7 +421,7 @@ class PlayerDetail(BaseModel):
 
 
 class FplTeamPick(BaseModel):
-    """One player from a public FPL entry's latest visible squad."""
+    """One player from a public FPL entry's squad as selected at the deadline."""
 
     element: int
     web_name: str | None
@@ -446,6 +446,13 @@ class FplTeam(BaseModel):
             "Normalised lowercase FPL chip code active in as_of_gw (for "
             "example 'freehit', 'wildcard', 'bboost', '3xc', or 'manager'), "
             "or null when no chip was active."
+        ),
+    )
+    autosubs_reverted: int = Field(
+        default=0,
+        description=(
+            "Number of FPL automatic substitutions undone so that picks show "
+            "the starting XI selected at the deadline."
         ),
     )
     owned_elements: list[int]

@@ -1222,6 +1222,7 @@ export default function App() {
 						hasImportedTeam={hasImportedTeam}
 						picksGw={importedTeam?.as_of_gw ?? null}
 						activeChip={importedTeam?.active_chip ?? null}
+						autosubsReverted={importedTeam?.autosubs_reverted ?? 0}
 						ownershipFilter={ownershipFilter}
 						shortlistCount={shortlist.length}
 						isAllPlayersViewActive={isAllPlayersViewActive}
@@ -1326,7 +1327,8 @@ export default function App() {
 							latestGw={latestGw}
 							picksGw={importedTeam?.as_of_gw ?? null}
 							activeChip={importedTeam?.active_chip ?? null}
-							nextGw={meta.data.next_gw ?? null}
+							autosubsReverted={importedTeam?.autosubs_reverted ?? 0}
+							nextGw={meta.data.next_gw}
 							importedBank={importedTeamBank}
 							bankOverride={squadBank}
 							onBankOverrideChange={setSquadBank}

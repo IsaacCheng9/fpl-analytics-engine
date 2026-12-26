@@ -4,6 +4,7 @@ import type {
 	FplTeamPick,
 	UpcomingFixture,
 } from "../api";
+import { MAX_GAMEWEEK } from "../components/FixtureStrip";
 import { isUnavailableStatus, statusLabel } from "./playerStatus";
 
 export const MIN_PROJECTION_GAIN = 0.1;
@@ -161,6 +162,38 @@ export function findNextGwFromContexts(
 	return earliest;
 }
 
+// Reconcile the next gameweek from metadata with league-wide fixture contexts,
+// which are cached separately and can disagree around a deadline. Deadlines
+// only move forwards, so trust whichever source has advanced further. Pass
+// undefined when metadata does not report a next gameweek, and null when it
+// confirms that none remains. Return a gameweek beyond the final one once the
+// season is over, so every fixture counts as locked, or null when unknown.
+export function resolvePlanningGw(
+	metaNextGw: number | null | undefined,
+	contexts: readonly CurrentPlayerContext[],
+): number | null {
+	if (metaNextGw === null) {
+		return MAX_GAMEWEEK + 1;
+	}
+	const earliestGw = findNextGwFromContexts(contexts);
+	if (metaNextGw === undefined) {
+		return earliestGw;
+	}
+	if (earliestGw === null) {
+		// Contexts lose their last fixtures when the final deadline passes. Any
+		// earlier in the season, missing fixtures mean the schedule is unknown.
+		return contexts.length > 0 && metaNextGw >= MAX_GAMEWEEK
+			? MAX_GAMEWEEK + 1
+			: null;
+	}
+	return Math.max(metaNextGw, earliestGw);
+}
+
+// Return true when the planning gameweek lies beyond the final gameweek.
+export function isSeasonOver(planningGw: number | null): boolean {
+	return planningGw !== null && planningGw > MAX_GAMEWEEK;
+}
+
 // Find the earliest upcoming gameweek across the squad's fixture contexts.
 export function findSquadNextGw(
 	rows: readonly SquadInsightRow[],
@@ -169,11 +202,14 @@ export function findSquadNextGw(
 }
 
 // Return true when nextGw is known and this player has current fixture context
-// with no fixture scheduled in nextGw.
+// with no fixture scheduled in nextGw. Every player blanks after the season.
 export function hasBlankNextGw(
 	row: SquadInsightRow,
 	nextGw: number | null,
 ): boolean {
+	if (isSeasonOver(nextGw)) {
+		return true;
+	}
 	if (nextGw === null || !row.current) {
 		return false;
 	}
@@ -198,6 +234,9 @@ export function countNextGwFixtures(
 	row: SquadInsightRow,
 	nextGw: number | null,
 ): number {
+	if (isSeasonOver(nextGw)) {
+		return 0;
+	}
 	if (nextGw === null || !row.current) {
 		return 1;
 	}

@@ -2564,6 +2564,127 @@ describe("SquadInspection", () => {
 		expect(screen.getByText("2.0")).toBeInTheDocument();
 	});
 
+	describe("reconciles separately cached metadata and fixtures", () => {
+		// Saka and Haaland start, while Rogers projects higher from the bench.
+		const squad = [
+			{ element: 1, web_name: "Saka", projected_xgi: 0.5 },
+			{ element: 2, web_name: "Haaland", projected_xgi: 0.7 },
+			{ element: 12, web_name: "Rogers", projected_xgi: 0.9 },
+		];
+
+		function contextsFor(gws: number[], fdr: number) {
+			return squad.map(({ element, web_name }) =>
+				makeCurrent({
+					element,
+					web_name,
+					upcoming_fixtures: gws.length,
+					avg_fdr: gws.length > 0 ? fdr : null,
+					next_fixture_gw: gws[0] ?? null,
+					next_opponent_name: gws.length > 0 ? "Everton" : null,
+					next_was_home: gws.length > 0 ? true : null,
+					next_fdr: gws.length > 0 ? fdr : null,
+					scheduled_fixture_gws: gws,
+					next_fixtures: gws.map((gw) => ({
+						gw,
+						opponent_name: "Everton",
+						opponent_short_name: "EVE",
+						was_home: true,
+						fdr,
+					})),
+				}),
+			);
+		}
+
+		function renderSquad(
+			currentPlayers: CurrentPlayerContext[],
+			nextGw: number | null | undefined,
+		) {
+			render(
+				<SquadInspection
+					picks={squad.map(({ element, web_name }) =>
+						makePick({ element, web_name, is_starting: element < 12 }),
+					)}
+					formPlayers={squad.map((player) => makeForm(player))}
+					currentPlayers={currentPlayers}
+					defconPlayers={[]}
+					window={5}
+					asOfGw={null}
+					latestGw={16}
+					nextGw={nextGw}
+					loading={false}
+					error={false}
+					onPlayerClick={() => {}}
+					onFindReplacement={() => {}}
+				/>,
+			);
+			return {
+				captaincy: screen.getByRole("region", { name: "Captaincy Shortlist" }),
+				startSit: screen.getByRole("region", { name: "Start / Sit Watch" }),
+			};
+		}
+
+		test("advances past stale GW17 metadata when fixtures already start at GW18", () => {
+			const { captaincy } = renderSquad(
+				contextsFor([18, 19, 20, 21, 22], 2),
+				17,
+			);
+
+			const captains = within(captaincy).getAllByRole("listitem");
+			expect(captains).toHaveLength(2);
+			expect(captains[0]).toHaveTextContent("1. Haaland");
+			expect(captains[0]).toHaveTextContent("EVE (H) (FDR 2)");
+			expect(captains[1]).toHaveTextContent("2. Saka");
+			expect(screen.queryByText(/BGW/)).not.toBeInTheDocument();
+			expect(
+				screen.getAllByRole("list", {
+					name: "Upcoming fixtures GW18 to GW22",
+				}),
+			).toHaveLength(3);
+			expect(screen.getByText("1.20")).toBeInTheDocument();
+			expect(screen.getByText("2.0")).toBeInTheDocument();
+		});
+
+		test("keeps fresh GW18 metadata ahead of fixtures cached from GW17", () => {
+			const { captaincy } = renderSquad(
+				contextsFor([17, 18, 19, 20, 21], 2),
+				18,
+			);
+
+			expect(within(captaincy).getAllByRole("listitem")).toHaveLength(2);
+			expect(screen.queryByText(/BGW/)).not.toBeInTheDocument();
+			expect(
+				screen.getAllByRole("list", {
+					name: "Upcoming fixtures GW18 to GW21",
+				}),
+			).toHaveLength(3);
+		});
+
+		test.each([
+			["finished metadata is ahead of cached GW38 fixtures", [38], null],
+			["GW38 metadata is behind finished fixtures", [], 38],
+			["metadata and fixtures are both finished", [], null],
+		])("recommends nothing once the season is over when %s", (_, gws, nextGw) => {
+			const { captaincy, startSit } = renderSquad(contextsFor(gws, 5), nextGw);
+
+			expect(captaincy).toHaveTextContent("No gameweeks remain");
+			expect(startSit).toHaveTextContent("No gameweeks remain");
+			expect(screen.queryByRole("listitem")).not.toBeInTheDocument();
+			expect(screen.queryByText(/EVE|FDR 5|BGW/)).not.toBeInTheDocument();
+			expect(screen.queryByText("Fixture Risk")).not.toBeInTheDocument();
+			expect(screen.getByText("0.00")).toBeInTheDocument();
+			expect(screen.getByText("(0/2 with data)")).toBeInTheDocument();
+		});
+
+		test("infers the gameweek from fixtures when metadata does not report one", () => {
+			const { captaincy } = renderSquad(contextsFor([38], 2), undefined);
+
+			expect(within(captaincy).getAllByRole("listitem")).toHaveLength(2);
+			expect(
+				screen.getAllByRole("list", { name: "Upcoming fixtures GW38" }),
+			).toHaveLength(3);
+		});
+	});
+
 	test("shows picks GW provenance, freshness note, and distinguishes historical As Of GW", () => {
 		render(
 			<SquadInspection
@@ -2592,7 +2713,7 @@ describe("SquadInspection", () => {
 		).toBeInTheDocument();
 		expect(
 			screen.getByText(
-				"Picks and bank reflect the GW10 deadline snapshot. Later transfers and picks appear only after a newer gameweek is finalised and the dashboard data is refreshed.",
+				"Picks and bank reflect the GW10 deadline snapshot. Later transfers and picks appear once FPL publishes them after the next deadline.",
 			),
 		).toBeInTheDocument();
 		expect(
@@ -2738,7 +2859,7 @@ describe("SquadInspection", () => {
 		expect(screen.getByText("As Of GW 10")).toBeInTheDocument();
 		expect(
 			screen.getByText(
-				"Picks and bank reflect the imported deadline snapshot. Later transfers and picks appear only after a newer gameweek is finalised and the dashboard data is refreshed.",
+				"Picks and bank reflect the imported deadline snapshot. Later transfers and picks appear once FPL publishes them after the next deadline.",
 			),
 		).toBeInTheDocument();
 	});

@@ -16,12 +16,14 @@ DIST = ROOT / "frontend" / "dist"
 # stale. The targeted header leaves browser caching unchanged.
 CDN_CACHE_HEADER = "Vercel-CDN-Cache-Control"
 CDN_CACHE_CONTROL = "public, max-age=86400"
-# Player views overlay live bootstrap prices and status, so use a shorter edge
-# TTL matching the in-memory bootstrap cache.
+# Player views overlay live bootstrap prices and status, and the metadata root
+# reports the live deadline, so use a shorter edge TTL matching the in-memory
+# bootstrap cache.
 LIVE_OVERLAY_CDN_CACHE_CONTROL = "public, max-age=900, stale-while-revalidate=3600"
 # Team imports fetch live FPL data, so they are never cached at the edge.
 UNCACHED_API_PREFIXES = ("/api/fpl-team/",)
 LIVE_OVERLAY_API_PREFIX = "/api/players/"
+API_META_PATH = "/api"
 # Historical validation routes read only archived snapshots, not live overlay.
 SNAPSHOT_PLAYER_API_PATHS = frozenset(
     {
@@ -36,7 +38,7 @@ def _cdn_cache_control(path: str) -> str | None:
     if path.startswith(UNCACHED_API_PREFIXES):
         return None
     normalized = path.rstrip("/")
-    if (
+    if normalized == API_META_PATH or (
         path.startswith(LIVE_OVERLAY_API_PREFIX)
         and normalized not in SNAPSHOT_PLAYER_API_PATHS
     ):

@@ -3,6 +3,7 @@
 import json
 import threading
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 
 import polars as pl
@@ -81,6 +82,24 @@ def _empty_events() -> pl.DataFrame:
     return pl.DataFrame(schema={"deadline_time": pl.String, "is_next": pl.Boolean})
 
 
+def _set_clock(now: datetime) -> None:
+    api.app.dependency_overrides[api.get_current_time] = lambda: now
+
+
+def _event(gw: int, deadline: str, *, current: bool = False, next_: bool = False):
+    return {
+        "id": gw,
+        "deadline_time": deadline,
+        "is_current": current,
+        "is_next": next_,
+    }
+
+
+def _live_bootstrap(events: object) -> dict:
+    element = {"id": 1, "web_name": "Saka", "element_type": 3, "team": 10}
+    return {"elements": [{**element, "now_cost": 100}], "events": events}
+
+
 @pytest.fixture
 def client() -> Iterator[TestClient]:
     # Default to empty fixture/overlay context so endpoints never touch disk;
@@ -92,6 +111,8 @@ def client() -> Iterator[TestClient]:
         lambda _season: _empty_teams()
     )
     api.app.dependency_overrides[api.get_events] = _empty_events
+    # Pin the clock before every synthetic deadline and kickoff.
+    _set_clock(datetime(2026, 8, 1, tzinfo=UTC))
     api.app.dependency_overrides[api.get_current_season] = lambda: "2025-26"
     api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame()
     api.app.dependency_overrides[api.get_all_seasons] = pl.DataFrame
@@ -242,6 +263,206 @@ def test_fpl_team_endpoint_uses_requested_event(client: TestClient) -> None:
     assert body["active_chip"] is None
     assert body["owned_elements"] == []
     assert seen == {"entry_id": 123, "event": 2}
+
+
+def _http_error(status: int) -> requests.HTTPError:
+    response = requests.Response()
+    response.status_code = status
+    return requests.HTTPError(response=response)
+
+
+@pytest.mark.parametrize(
+    ("failures", "params", "expected_status", "expected_gws"),
+    [
+        # Prefer the live gameweek over the archived GW4.
+        ({}, {}, 200, [5]),
+        # Fall back while FPL has not published the live picks.
+        ({5: 404}, {}, 200, [5, 4]),
+        ({5: 404, 4: 404}, {}, 404, [5, 4]),
+        # Invalid payloads are upstream failures rather than unpublished picks.
+        ({5: None}, {}, 502, [5]),
+        ({5: []}, {}, 502, [5]),
+        # Outages and explicit gameweeks must not silently change gameweek.
+        ({5: 503}, {}, 502, [5]),
+        ({5: 404}, {"event": 5}, 404, [5]),
+        ({}, {"event": 2}, 200, [2]),
+    ],
+)
+def test_fpl_team_defaults_to_live_gameweek_with_archived_fallback(
+    client: TestClient,
+    failures: dict[int, object],
+    params: dict[str, int],
+    expected_status: int,
+    expected_gws: list[int],
+) -> None:
+    requested: list[int] = []
+
+    def fake_fetch(_entry_id: int, event: int) -> object:
+        requested.append(event)
+        failure = failures.get(event, {"picks": []})
+        if isinstance(failure, int):
+            raise _http_error(failure)
+        return failure
+
+    api.app.dependency_overrides[api.get_entry_picks_fetcher] = lambda: fake_fetch
+    api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
+        [
+            _event(5, "2026-07-31T10:00:00Z", current=True),
+            _event(6, "2026-08-07T10:00:00Z", next_=True),
+        ]
+    )
+
+    response = client.get("/fpl-team/123", params=params)
+
+    assert response.status_code == expected_status
+    assert requested == expected_gws
+    if expected_status == 200:
+        assert response.json()["as_of_gw"] == expected_gws[-1]
+
+
+def test_fpl_team_never_defaults_behind_archived_history(client: TestClient) -> None:
+    api.app.dependency_overrides[api.get_entry_picks_fetcher] = lambda: (
+        lambda _entry_id, _event: {"picks": []}
+    )
+    api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
+        [_event(3, "2026-07-31T10:00:00Z", current=True)]
+    )
+
+    assert client.get("/fpl-team/123").json()["as_of_gw"] == 4
+
+
+def _finalised_picks(captain: int = 1, vice: int = 2) -> list[dict]:
+    """Build 15 picks whose element ids equal their final squad positions."""
+    return [
+        {
+            "element": position,
+            "position": position,
+            "multiplier": 1 if position <= 11 else 0,
+            "is_captain": position == captain,
+            "is_vice_captain": position == vice,
+        }
+        for position in range(1, 16)
+    ]
+
+
+@pytest.mark.parametrize(("chip", "captain_multiplier"), [(None, 2), ("3xc", 3)])
+def test_fpl_team_reverts_automatic_subs_to_deadline_selection(
+    client: TestClient, chip: str | None, captain_multiplier: int
+) -> None:
+    # The captain (12) and a defender (14) blanked and were auto-subbed for
+    # 10 and 4, so the vice-captain (2) inherited the armband.
+    picks = _finalised_picks(captain=12)
+    picks[1]["multiplier"] = captain_multiplier
+    payload = {
+        "active_chip": chip,
+        "picks": picks,
+        "automatic_subs": [
+            {"entry": 123, "element_in": 10, "element_out": 12, "event": 4},
+            {"entry": 123, "element_in": 4, "element_out": 14, "event": 4},
+        ],
+    }
+    api.app.dependency_overrides[api.get_entry_picks_fetcher] = lambda: (
+        lambda _entry_id, _event: payload
+    )
+
+    body = client.get("/fpl-team/123").json()
+
+    assert body["autosubs_reverted"] == 2
+    by_element = {pick["element"]: pick for pick in body["picks"]}
+    assert {
+        element: by_element[element]["squad_position"] for element in (4, 10, 12, 14)
+    } == {4: 14, 10: 12, 12: 10, 14: 4}
+    starters = {pick["element"] for pick in body["picks"] if pick["is_starting"]}
+    assert starters == {1, 2, 3, 5, 6, 7, 8, 9, 11, 12, 14}
+    assert by_element[12]["is_captain"] is True
+    assert by_element[12]["multiplier"] == captain_multiplier
+    assert by_element[2]["multiplier"] == 1
+    assert by_element[10]["multiplier"] == by_element[4]["multiplier"] == 0
+    # Picks stay ordered by the restored squad position.
+    assert [pick["squad_position"] for pick in body["picks"]] == list(range(1, 16))
+
+
+@pytest.mark.parametrize(
+    ("chip", "captain_multiplier", "bench_multiplier"),
+    [(None, 2, 0), ("3xc", 3, 0), ("bboost", 2, 1)],
+)
+@pytest.mark.parametrize("blanked_multiplier", [0, 1])
+def test_fpl_team_restores_inherited_captaincy_without_automatic_subs(
+    client: TestClient,
+    chip: str | None,
+    captain_multiplier: int,
+    bench_multiplier: int,
+    blanked_multiplier: int,
+) -> None:
+    # The captain (1) blanked without an eligible bench replacement.
+    picks = _finalised_picks()
+    picks[0]["multiplier"] = blanked_multiplier
+    picks[1]["multiplier"] = captain_multiplier
+    for pick in picks[11:]:
+        pick["multiplier"] = bench_multiplier
+    payload = {"active_chip": chip, "picks": picks, "automatic_subs": []}
+    api.app.dependency_overrides[api.get_entry_picks_fetcher] = lambda: (
+        lambda _entry_id, _event: payload
+    )
+
+    body = client.get("/fpl-team/123").json()
+
+    assert body["autosubs_reverted"] == 0
+    assert [pick["multiplier"] for pick in body["picks"]] == (
+        [captain_multiplier] + [1] * 10 + [bench_multiplier] * 4
+    )
+
+
+def test_fpl_team_restores_captaincy_when_vice_also_blanked(
+    client: TestClient,
+) -> None:
+    # Both the captain (12) and vice-captain (13) were auto-subbed.
+    payload = {
+        "picks": _finalised_picks(captain=12, vice=13),
+        "automatic_subs": [
+            {"element_in": 10, "element_out": 12},
+            {"element_in": 11, "element_out": 13},
+        ],
+    }
+    api.app.dependency_overrides[api.get_entry_picks_fetcher] = lambda: (
+        lambda _entry_id, _event: payload
+    )
+
+    picks = client.get("/fpl-team/123").json()["picks"]
+
+    multipliers = {pick["element"]: pick["multiplier"] for pick in picks}
+    assert multipliers[12] == 2
+    assert multipliers[13] == 1
+    assert multipliers[10] == multipliers[11] == 0
+
+
+@pytest.mark.parametrize(
+    "automatic_subs",
+    [
+        None,
+        "invalid",
+        [],
+        ["invalid"],
+        [{"element_in": 4}],
+        [{"element_in": 4, "element_out": 99}],
+        # The positions show these swaps were never applied.
+        [{"element_in": 12, "element_out": 4}],
+        [{"element_in": 4, "element_out": 5}],
+    ],
+)
+def test_fpl_team_ignores_invalid_automatic_subs(
+    client: TestClient, automatic_subs: object
+) -> None:
+    payload = {"picks": _finalised_picks(), "automatic_subs": automatic_subs}
+    api.app.dependency_overrides[api.get_entry_picks_fetcher] = lambda: (
+        lambda _entry_id, _event: payload
+    )
+
+    body = client.get("/fpl-team/123").json()
+
+    assert body["autosubs_reverted"] == 0
+    assert all(pick["element"] == pick["squad_position"] for pick in body["picks"])
+    assert body["picks"][0]["multiplier"] == 1
 
 
 @pytest.mark.parametrize(
@@ -603,13 +824,13 @@ def test_current_context_anchors_window_to_actionable_gw_during_live_round(
     assert by_name["Haaland"]["avg_fdr"] == pytest.approx(2.0)
     assert [f["gw"] for f in by_name["Haaland"]["next_fixtures"]] == [6, 7, 8, 9, 10]
 
-    # Earliest unstarted kickoff stays distinct: Saka at GW6, Haaland at GW5.
+    # Haaland's unstarted GW5 match is locked, so both players start at GW6.
     assert by_name["Saka"]["next_fixture_gw"] == 6
     assert by_name["Saka"]["next_fdr"] == 2
     assert by_name["Saka"]["scheduled_fixture_gws"] == [6, 7, 8, 9, 10]
-    assert by_name["Haaland"]["next_fixture_gw"] == 5
-    assert by_name["Haaland"]["next_opponent_name"] == "Everton"
-    assert by_name["Haaland"]["next_fdr"] == 5
+    assert by_name["Haaland"]["next_fixture_gw"] == 6
+    assert by_name["Haaland"]["next_opponent_name"] == "Arsenal"
+    assert by_name["Haaland"]["next_fdr"] == 2
     assert by_name["Haaland"]["scheduled_fixture_gws"] == [6, 7, 8, 9, 10]
 
 
@@ -696,7 +917,7 @@ def test_current_context_marks_scheduled_fixture_gws_even_with_null_fdr(
     assert response.status_code == 200
     by_name = {row["web_name"]: row for row in response.json()}
 
-    assert by_name["Haaland"]["next_fixture_gw"] == 5
+    assert by_name["Haaland"]["next_fixture_gw"] == 6
     assert [f["gw"] for f in by_name["Haaland"]["next_fixtures"]] == [8]
     assert by_name["Haaland"]["scheduled_fixture_gws"] == [6, 7, 8]
     assert by_name["Saka"]["next_fixture_gw"] == 8
@@ -759,11 +980,16 @@ def test_current_context_matches_frontend_double_gameweek_fixture(
 
 
 def test_current_context_does_not_leak_disk_events_when_fixtures_overridden(
-    current_context_client: TestClient,
+    current_context_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Remove the get_events override so FastAPI reads disk events.parquet
-    # (whose is_next GW differs from synthetic GW5).
+    # Remove the get_events override and fail the live fetch so FastAPI reads
+    # disk events.parquet (whose is_next GW differs from synthetic GW5).
     api.app.dependency_overrides.pop(api.get_events, None)
+
+    def offline_bootstrap() -> dict:
+        raise requests.ConnectionError("offline")
+
+    monkeypatch.setattr(api.fpl_client, "get_fpl_bootstrap_live", offline_bootstrap)
 
     response = current_context_client.get("/players/current-context")
 
@@ -832,6 +1058,158 @@ def test_root_handles_null_is_next_and_selects_consistent_earliest_deadline(
     assert str_flag_resp.status_code == 200
     assert str_flag_resp.json()["next_gw"] is None
     assert str_flag_resp.json()["next_deadline"] is None
+
+
+def test_root_follows_live_events_and_keeps_latest_gw_archived(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api.app.dependency_overrides.pop(api.get_events)
+    api.app.dependency_overrides.pop(api.get_players_snapshot)
+    disk = pl.DataFrame([_event(5, "2026-09-19T10:00:00Z", next_=True)])
+    monkeypatch.setattr(api, "_load_events", lambda: disk)
+    calls = 0
+
+    def bootstrap() -> dict:
+        nonlocal calls
+        calls += 1
+        return _live_bootstrap(
+            [
+                _event(5, "2026-09-19T10:00:00Z", current=True),
+                _event(6, "2026-09-26T10:00:00Z", next_=True),
+                _event(7, "2026-10-03T10:00:00Z"),
+            ]
+        )
+
+    api.app.dependency_overrides[api.get_bootstrap_fetcher] = lambda: bootstrap
+    _set_clock(datetime(2026, 9, 19, 12, tzinfo=UTC))
+
+    body = client.get("/").json()
+    assert body["latest_gw"] == 4
+    assert body["next_gw"] == 6
+    assert body["next_deadline"] == "2026-09-26T10:00:00Z"
+
+    # A cached payload still advances once its own deadline passes.
+    _set_clock(datetime(2026, 9, 26, 10, tzinfo=UTC))
+    assert client.get("/").json()["next_gw"] == 7
+
+    # Players share the same cached bootstrap fetch as events.
+    assert client.get("/players/current-context").json()[0]["price"] == 10.0
+    assert calls == 1
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        None,
+        [],
+        "invalid",
+        ["invalid"],
+        [{"id": None, "is_next": True}],
+        [_event(9, "2026-10-17T10:00:00Z")],
+    ],
+)
+def test_root_falls_back_to_time_aware_disk_events(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, events: object
+) -> None:
+    api.app.dependency_overrides.pop(api.get_events)
+    api.app.dependency_overrides.pop(api.get_players_snapshot)
+    disk = pl.DataFrame(
+        [
+            _event(4, "2026-09-12T10:00:00Z", current=True),
+            _event(5, "2026-09-19T10:00:00Z", next_=True),
+            _event(6, "2026-09-26T10:00:00Z"),
+        ]
+    )
+    monkeypatch.setattr(api, "_load_events", lambda: disk)
+    api.app.dependency_overrides[api.get_bootstrap_fetcher] = lambda: (
+        lambda: _live_bootstrap(events)
+    )
+
+    _set_clock(datetime(2026, 9, 19, 9, 59, tzinfo=UTC))
+    assert client.get("/").json()["next_gw"] == 5
+
+    # The stale disk is_next flag must not recommend the locked GW5.
+    _set_clock(datetime(2026, 9, 19, 10, tzinfo=UTC))
+    body = client.get("/").json()
+    assert body["next_gw"] == 6
+    assert body["next_deadline"] == "2026-09-26T10:00:00Z"
+
+    # Malformed events must not discard the live players payload.
+    row = client.get("/players/current-context").json()[0]
+    assert row["price"] == 10.0
+
+
+def test_current_context_skips_locked_fixtures_from_stale_metadata(
+    current_context_client: TestClient,
+) -> None:
+    # Disk flags GW5 as next with an unstarted match, but its deadline passed.
+    api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
+        [
+            _event(5, "2026-09-12T10:00:00Z", next_=True),
+            _event(6, "2026-09-19T10:00:00Z"),
+        ]
+    )
+    feed = api.app.dependency_overrides[api.get_fixtures_data]()
+    gw6 = feed.tail(1).with_columns(
+        pl.lit(4, dtype=pl.Int64).alias("id"),
+        pl.lit(6, dtype=pl.Int64).alias("event"),
+        pl.lit("2026-09-19T14:00:00Z").alias("kickoff_time"),
+        pl.lit(2, dtype=pl.Int64).alias("team_a_difficulty"),
+    )
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: pl.concat([feed, gw6])
+    _set_clock(datetime(2026, 9, 13, tzinfo=UTC))
+
+    row = current_context_client.get("/players/current-context").json()[0]
+
+    assert row["next_fixture_gw"] == 6
+    assert row["next_fdr"] == 2
+    assert row["scheduled_fixture_gws"] == [6]
+    assert [f["gw"] for f in row["next_fixtures"]] == [6]
+
+
+@pytest.mark.parametrize("flag", ["is_next", "is_current"])
+def test_current_context_has_no_fixtures_after_final_deadline(
+    current_context_client: TestClient, flag: str
+) -> None:
+    # FPL keeps GW38 flagged as next until it processes the deadline.
+    events = pl.DataFrame(
+        [
+            _event(37, "2027-05-23T12:30:00Z", current=flag == "is_next"),
+            _event(
+                38,
+                "2027-05-30T13:30:00Z",
+                current=flag == "is_current",
+                next_=flag == "is_next",
+            ),
+        ]
+    )
+    api.app.dependency_overrides[api.get_events] = lambda: events
+    feed = api.app.dependency_overrides[api.get_fixtures_data]().with_columns(
+        pl.lit(38, dtype=pl.Int64).alias("event"),
+        pl.lit("2027-05-30T15:00:00Z").alias("kickoff_time"),
+        pl.lit(False).alias("finished"),
+        pl.lit(False).alias("started"),
+    )
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: feed
+
+    if flag == "is_next":
+        _set_clock(datetime(2027, 5, 30, 13, 29, tzinfo=UTC))
+        row = current_context_client.get("/players/current-context").json()[0]
+        assert row["next_fixture_gw"] == 38
+
+    # The final deadline has passed, but GW38 has not kicked off.
+    _set_clock(datetime(2027, 5, 30, 13, 30, tzinfo=UTC))
+    meta = current_context_client.get("/").json()
+    assert meta["next_gw"] is None
+    assert meta["next_deadline"] is None
+    rows = current_context_client.get("/players/current-context").json()
+    assert rows
+    for row in rows:
+        assert row["next_fixtures"] == []
+        assert row["next_fixture_gw"] is None
+        assert row["next_opponent_name"] is None
+        assert row["next_fdr"] is None
+        assert row["avg_fdr"] is None
 
 
 def test_form_endpoint_ranks_every_player_by_projection(client: TestClient) -> None:
