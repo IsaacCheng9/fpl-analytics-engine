@@ -1112,11 +1112,9 @@ def _attach_club_fdr(
     point_in_time_fixtures = _resolve_fixtures_as_of(
         fixtures_data, fixture_snapshots, gw
     )
-    fdr = fixtures.team_fixture_difficulty(
-        point_in_time_fixtures.to_dicts(), gw, horizon
-    )
-    upcoming = fixtures.upcoming_fixtures_frame(
-        fixtures.team_upcoming_fixtures(point_in_time_fixtures, teams, gw, horizon)
+    fdr = fixtures.team_fixture_difficulty(point_in_time_fixtures, gw, horizon)
+    upcoming = fixtures.team_upcoming_fixtures(
+        point_in_time_fixtures, teams, gw, horizon
     )
     context = fdr.select(
         "team",
@@ -1510,10 +1508,8 @@ def players_current_context(
     fdr = fixtures.current_team_fixture_difficulty(
         fixtures_data, window_start_gw=start_gw, now=now
     )
-    upcoming = fixtures.upcoming_fixtures_frame(
-        fixtures.current_team_upcoming_fixtures(
-            fixtures_data, teams, window_start_gw=start_gw, now=now
-        )
+    upcoming = fixtures.current_team_upcoming_fixtures(
+        fixtures_data, teams, window_start_gw=start_gw, now=now
     )
     club_matches = fixtures.club_completed_matches(fixtures_data)
     opponents = teams.select(
@@ -2206,12 +2202,13 @@ def player_detail(
         point_in_time_fixtures = _resolve_fixtures_as_of(
             fixtures_data, fixture_snapshots, gw
         )
-        upcoming_by_team = fixtures.team_upcoming_fixtures(
+        upcoming = fixtures.team_upcoming_fixtures(
             point_in_time_fixtures, teams, gw, DEFAULT_FDR_HORIZON
-        )
+        ).filter(pl.col("team") == metadata.team_id)
         next_fixtures = [
             UpcomingFixture(**item)
-            for item in upcoming_by_team.get(metadata.team_id, [])
+            for items in upcoming["next_fixtures"].to_list()
+            for item in items
         ]
 
     live_status = (

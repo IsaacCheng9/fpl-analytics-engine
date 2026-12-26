@@ -15,17 +15,19 @@ import polars as pl
 DEFAULT_HORIZON = 5
 _UTC_DTYPE = pl.Datetime("us", "UTC")
 
-# Per-team-per-fixture schema, used to build an empty frame when no fixtures
-# fall in the window (e.g. asking past the final gameweek).
-_FIXTURE_SCHEMA = {
-    "team": pl.Int64,
-    "opponent": pl.Int64,
-    "event": pl.Int64,
-    "kickoff_time": _UTC_DTYPE,
-    "fixture_order": pl.Int64,
-    "was_home": pl.Boolean,
-    "difficulty": pl.Int64,
-}
+# Per-team-per-fixture schema, cast explicitly so empty or all-null source
+# columns never yield Null-typed output.
+_FIXTURE_SCHEMA = pl.Schema(
+    {
+        "team": pl.Int64,
+        "opponent": pl.Int64,
+        "event": pl.Int64,
+        "kickoff_time": _UTC_DTYPE,
+        "fixture_order": pl.Int64,
+        "was_home": pl.Boolean,
+        "difficulty": pl.Int64,
+    }
+)
 _SUMMARY_SCHEMA = {
     "team": pl.Int64,
     "n_fixtures": pl.UInt32,
@@ -153,27 +155,21 @@ def team_labels(teams: pl.DataFrame) -> pl.DataFrame:
     )
 
 
-def _upcoming_fixtures_map(
+def _upcoming_fixtures_frame(
     upcoming: pl.DataFrame, teams: pl.DataFrame
-) -> dict[int, list[dict]]:
+) -> pl.DataFrame:
     """Group exploded upcoming rows into ordered per-team fixture lists."""
     labels = team_labels(teams)
     if upcoming.is_empty() or labels.is_empty():
-        return {}
+        return pl.DataFrame(schema=_UPCOMING_FRAME_SCHEMA)
 
     opponents = labels.select(
         pl.col("id").alias("opponent"),
         pl.col("name").alias("opponent_name"),
         pl.col("short_name").alias("opponent_short_name"),
     )
-    resolved = (
-        upcoming.with_columns(
-            pl.col("team").cast(pl.Int64),
-            pl.col("opponent").cast(pl.Int64),
-            pl.col("event").cast(pl.Int64),
-            pl.col("difficulty").cast(pl.Int64),
-        )
-        .join(opponents, on="opponent", how="inner")
+    return (
+        upcoming.join(opponents, on="opponent", how="inner")
         .filter(
             pl.col("team").is_not_null(),
             pl.col("event").is_not_null(),
@@ -188,37 +184,17 @@ def _upcoming_fixtures_map(
             "opponent",
             nulls_last=True,
         )
-    )
-    by_team: dict[int, list[dict]] = {}
-    for row in resolved.select(
-        "team",
-        "event",
-        "opponent_name",
-        "opponent_short_name",
-        "was_home",
-        "difficulty",
-    ).to_dicts():
-        by_team.setdefault(row["team"], []).append(
-            {
-                "gw": row["event"],
-                "opponent_name": row["opponent_name"],
-                "opponent_short_name": row["opponent_short_name"],
-                "was_home": row["was_home"],
-                "fdr": row["difficulty"],
-            }
+        .group_by("team", maintain_order=True)
+        .agg(
+            pl.struct(
+                pl.col("event").alias("gw"),
+                "opponent_name",
+                "opponent_short_name",
+                "was_home",
+                pl.col("difficulty").alias("fdr"),
+            ).alias("next_fixtures")
         )
-    return by_team
-
-
-def upcoming_fixtures_frame(fixtures_by_team: dict[int, list[dict]]) -> pl.DataFrame:
-    """Convert a per-team upcoming-fixtures mapping into a Polars frame."""
-    if not fixtures_by_team:
-        return pl.DataFrame(schema=_UPCOMING_FRAME_SCHEMA)
-    rows = [
-        {"team": team_id, "next_fixtures": items}
-        for team_id, items in fixtures_by_team.items()
-    ]
-    return pl.DataFrame(rows, schema=_UPCOMING_FRAME_SCHEMA)
+    )
 
 
 def _as_utc(moment: datetime) -> datetime:
@@ -453,7 +429,7 @@ def team_upcoming_fixtures(
     teams: pl.DataFrame,
     as_of_gw: int,
     horizon: int = DEFAULT_HORIZON,
-) -> dict[int, list[dict]]:
+) -> pl.DataFrame:
     """Build point-in-time upcoming fixtures for the next ``horizon`` GWs.
 
     Only fixtures in ``(as_of_gw, as_of_gw + horizon]`` are included.
@@ -466,11 +442,12 @@ def team_upcoming_fixtures(
         horizon: Number of upcoming gameweeks to include.
 
     Returns:
-        Mapping from team id to ordered upcoming fixture dictionaries.
+        One row per team with its ordered ``next_fixtures`` list. Empty when
+        no fixtures fall in the window.
     """
     required = {"event", "team_h", "team_a", "team_h_difficulty", "team_a_difficulty"}
     if fixtures.is_empty() or not required.issubset(fixtures.columns):
-        return {}
+        return pl.DataFrame(schema=_UPCOMING_FRAME_SCHEMA)
 
     scheduled = fixtures.filter(
         pl.col("event").is_not_null(),
@@ -478,8 +455,8 @@ def team_upcoming_fixtures(
         pl.col("event") <= as_of_gw + horizon,
     )
     if scheduled.is_empty():
-        return {}
-    return _upcoming_fixtures_map(_explode_to_team_rows(scheduled), teams)
+        return pl.DataFrame(schema=_UPCOMING_FRAME_SCHEMA)
+    return _upcoming_fixtures_frame(_explode_to_team_rows(scheduled), teams)
 
 
 def current_team_upcoming_fixtures(
@@ -489,7 +466,7 @@ def current_team_upcoming_fixtures(
     *,
     window_start_gw: int | None = None,
     now: datetime | None = None,
-) -> dict[int, list[dict]]:
+) -> pl.DataFrame:
     """Build current unstarted fixtures for the next ``horizon`` GWs.
 
     Anchor the ``[start_gw, start_gw + horizon)`` window at ``window_start_gw``
@@ -506,11 +483,12 @@ def current_team_upcoming_fixtures(
         now: Optional current time; earlier kickoffs are excluded.
 
     Returns:
-        Mapping from team id to ordered upcoming fixture dictionaries.
+        One row per team with its ordered ``next_fixtures`` list. Empty when
+        no fixtures fall in the window.
     """
     scheduled = _filter_current_unstarted(fixtures, window_start_gw, now)
     if scheduled.is_empty():
-        return {}
+        return pl.DataFrame(schema=_UPCOMING_FRAME_SCHEMA)
     upcoming = _explode_to_team_rows(scheduled)
     start_gw = (
         window_start_gw
@@ -522,7 +500,7 @@ def current_team_upcoming_fixtures(
     in_window = upcoming.filter(
         pl.col("event").is_between(start_gw, start_gw + horizon, closed="left")
     )
-    return _upcoming_fixtures_map(in_window, teams)
+    return _upcoming_fixtures_frame(in_window, teams)
 
 
 def _explode_to_team_rows(fixtures: pl.DataFrame) -> pl.DataFrame:
@@ -535,7 +513,7 @@ def _explode_to_team_rows(fixtures: pl.DataFrame) -> pl.DataFrame:
         A long frame keyed by team, carrying the opponent, gameweek, home
         flag, and that team's difficulty rating for the fixture. Kickoffs are
         parsed to UTC so mixed offsets sort by instant, with malformed or
-        missing values null.
+        missing values null, and every column is cast to its expected type.
     """
     fixture_order = (
         pl.col("id").cast(pl.Int64)
@@ -555,7 +533,7 @@ def _explode_to_team_rows(fixtures: pl.DataFrame) -> pl.DataFrame:
         fixture_order.alias("fixture_order"),
         pl.lit(True).alias("was_home"),
         pl.col("team_h_difficulty").alias("difficulty"),
-    )
+    ).cast(_FIXTURE_SCHEMA)
     away = ordered.select(
         pl.col("team_a").alias("team"),
         pl.col("team_h").alias("opponent"),
@@ -564,12 +542,12 @@ def _explode_to_team_rows(fixtures: pl.DataFrame) -> pl.DataFrame:
         fixture_order.alias("fixture_order"),
         pl.lit(False).alias("was_home"),
         pl.col("team_a_difficulty").alias("difficulty"),
-    )
+    ).cast(_FIXTURE_SCHEMA)
     return pl.concat([home, away])
 
 
 def team_fixture_difficulty(
-    fixtures: list[dict], as_of_gw: int, horizon: int = DEFAULT_HORIZON
+    fixtures: pl.DataFrame, as_of_gw: int, horizon: int = DEFAULT_HORIZON
 ) -> pl.DataFrame:
     """Summarise each team's fixture difficulty over the next ``horizon`` GWs.
 
@@ -578,7 +556,7 @@ def team_fixture_difficulty(
     view as it would have looked at that point in the season.
 
     Args:
-        fixtures: Raw fixture records from the FPL fixtures endpoint.
+        fixtures: Archived fixture records.
         as_of_gw: The gameweek the view is anchored at; fixtures up to and
             including it are excluded as already played.
         horizon: Number of upcoming gameweeks to include.
@@ -588,10 +566,10 @@ def team_fixture_difficulty(
         total difficulty, and the first upcoming fixture in the window. Empty
         when no fixtures fall in the window.
     """
-    if not fixtures:
+    if fixtures.is_empty():
         return pl.DataFrame(schema=_SUMMARY_SCHEMA)
 
-    scheduled = pl.DataFrame(fixtures).filter(
+    scheduled = fixtures.filter(
         pl.col("event").is_not_null(),
         pl.col("event") > as_of_gw,
         pl.col("event") <= as_of_gw + horizon,
@@ -735,10 +713,8 @@ def attach_team_fdr(
     Returns:
         The form table with ``upcoming_fixtures`` and ``avg_fdr`` columns.
     """
-    fdr = team_fixture_difficulty(fixtures.to_dicts(), as_of_gw, horizon)
-    upcoming = upcoming_fixtures_frame(
-        team_upcoming_fixtures(fixtures, teams, as_of_gw, horizon)
-    )
+    fdr = team_fixture_difficulty(fixtures, as_of_gw, horizon)
+    upcoming = team_upcoming_fixtures(fixtures, teams, as_of_gw, horizon)
     team_names = teams.select(
         pl.col("id").alias("team"), pl.col("name").alias("team_name")
     )

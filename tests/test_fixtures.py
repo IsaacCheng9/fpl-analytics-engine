@@ -8,6 +8,15 @@ import pytest
 from fpl_analytics_engine import fixtures
 
 
+def _strips(upcoming: pl.DataFrame) -> dict[int, list[dict]]:
+    """Map each team id to its upcoming fixture dictionaries."""
+    assert upcoming.schema == {
+        "team": pl.Int64,
+        "next_fixtures": fixtures.UPCOMING_FIXTURE_DTYPE,
+    }
+    return {row["team"]: row["next_fixtures"] for row in upcoming.to_dicts()}
+
+
 def _fixture(event: int | None, home: int, away: int, h_diff: int, a_diff: int) -> dict:
     """Build one fixture record mirroring the FPL fixtures feed."""
     return {
@@ -30,7 +39,7 @@ def test_team_fixture_difficulty_is_forward_looking() -> None:
         _fixture(9, home=10, away=20, h_diff=1, a_diff=1),
     ]
 
-    table = fixtures.team_fixture_difficulty(feed, as_of_gw=2, horizon=5)
+    table = fixtures.team_fixture_difficulty(pl.DataFrame(feed), as_of_gw=2, horizon=5)
     by_team = {row["team"]: row for row in table.to_dicts()}
 
     # Team 10 has two upcoming fixtures: home difficulty 3, away difficulty 4.
@@ -54,7 +63,7 @@ def test_team_fixture_difficulty_ranks_easiest_first() -> None:
         _fixture(2, home=30, away=40, h_diff=4, a_diff=3),
     ]
 
-    table = fixtures.team_fixture_difficulty(feed, as_of_gw=1, horizon=3)
+    table = fixtures.team_fixture_difficulty(pl.DataFrame(feed), as_of_gw=1, horizon=3)
 
     # Lowest average difficulty first: team 20 (2) before team 40 (3) etc.
     assert table["team"].to_list()[0] == 20
@@ -75,7 +84,7 @@ def test_next_fixture_uses_earliest_kickoff_without_losing_dgw_aggregate() -> No
     }
 
     table = fixtures.team_fixture_difficulty(
-        [later_easy, earlier_hard], as_of_gw=1, horizon=1
+        pl.DataFrame([later_easy, earlier_hard]), as_of_gw=1, horizon=1
     )
     team = table.filter(pl.col("team") == 10).row(0, named=True)
 
@@ -88,7 +97,7 @@ def test_next_fixture_uses_earliest_kickoff_without_losing_dgw_aggregate() -> No
 
 
 def test_team_fixture_difficulty_handles_empty_feed() -> None:
-    table = fixtures.team_fixture_difficulty([], as_of_gw=1, horizon=5)
+    table = fixtures.team_fixture_difficulty(pl.DataFrame(), as_of_gw=1, horizon=5)
 
     assert table.height == 0
     assert {
@@ -110,7 +119,7 @@ def test_team_fixture_difficulty_skips_unscheduled_fixtures() -> None:
         _fixture(2, home=10, away=30, h_diff=2, a_diff=4),
     ]
 
-    table = fixtures.team_fixture_difficulty(feed, as_of_gw=1, horizon=5)
+    table = fixtures.team_fixture_difficulty(pl.DataFrame(feed), as_of_gw=1, horizon=5)
     by_team = {row["team"]: row for row in table.to_dicts()}
 
     assert by_team[10]["n_fixtures"] == 1
@@ -360,7 +369,7 @@ def test_current_fixtures_include_preseason_schedule_without_history() -> None:
 
 
 def test_historical_fdr_keeps_finished_matches_after_analytical_cutoff() -> None:
-    feed = [_scheduled_fixture(3, finished=True, started=True)]
+    feed = pl.DataFrame([_scheduled_fixture(3, finished=True, started=True)])
 
     table = fixtures.team_fixture_difficulty(feed, as_of_gw=2)
 
@@ -417,7 +426,9 @@ def test_team_upcoming_fixtures_handles_blanks_doubles_and_short_name_fallback()
         ]
     )
 
-    by_team = fixtures.team_upcoming_fixtures(feed, teams, as_of_gw=10, horizon=5)
+    by_team = _strips(
+        fixtures.team_upcoming_fixtures(feed, teams, as_of_gw=10, horizon=5)
+    )
 
     assert by_team[10] == [
         {
@@ -482,7 +493,7 @@ def test_current_team_upcoming_fixtures_uses_unstarted_window() -> None:
         ]
     )
 
-    by_team = fixtures.current_team_upcoming_fixtures(feed, teams, horizon=5)
+    by_team = _strips(fixtures.current_team_upcoming_fixtures(feed, teams, horizon=5))
 
     assert by_team[10] == [
         {
@@ -540,7 +551,7 @@ def test_current_fixtures_ignore_frames_missing_team_or_fdr_columns() -> None:
     teams = pl.DataFrame({"id": [10], "name": ["Arsenal"], "short_name": ["ARS"]})
 
     assert fixtures.current_team_fixture_difficulty(partial).is_empty()
-    assert fixtures.current_team_upcoming_fixtures(partial, teams) == {}
+    assert _strips(fixtures.current_team_upcoming_fixtures(partial, teams)) == {}
 
 
 def test_fixtures_as_of_selects_matching_snapshot() -> None:
@@ -722,8 +733,8 @@ def test_double_gameweek_orders_mixed_offset_kickoffs_by_instant() -> None:
     current = fixtures.current_team_fixture_difficulty(feed)
     assert next_opponent(current) == 20
     assert current.filter(pl.col("team") == 10)["next_fixture_gw"].item() == 5
-    assert next_opponent(fixtures.team_fixture_difficulty(feed.to_dicts(), 4)) == 20
-    upcoming = fixtures.team_upcoming_fixtures(feed, teams, 4)
+    assert next_opponent(fixtures.team_fixture_difficulty(feed, 4)) == 20
+    upcoming = _strips(fixtures.team_upcoming_fixtures(feed, teams, 4))
     assert [item["opponent_name"] for item in upcoming[10]] == ["Spurs", "Villa"]
 
 
@@ -807,7 +818,7 @@ def test_current_fixtures_exclude_past_kickoffs_without_actionable_gw() -> None:
     assert fixture_counts(datetime(2027, 5, 23, 15, tzinfo=UTC)) == {1}
     over = datetime(2027, 5, 25, tzinfo=UTC)
     assert fixture_counts(over) == set()
-    assert fixtures.current_team_upcoming_fixtures(feed, teams, now=over) == {}
+    assert _strips(fixtures.current_team_upcoming_fixtures(feed, teams, now=over)) == {}
 
 
 def test_current_fixtures_anchor_window_to_actionable_gw_during_live_round() -> None:
@@ -883,8 +894,10 @@ def test_current_fixtures_anchor_window_to_actionable_gw_during_live_round() -> 
 
     fdr = fixtures.current_team_fixture_difficulty(feed, horizon=5, window_start_gw=6)
     by_team = {row["team"]: row for row in fdr.to_dicts()}
-    strips = fixtures.current_team_upcoming_fixtures(
-        feed, teams, horizon=5, window_start_gw=6
+    strips = _strips(
+        fixtures.current_team_upcoming_fixtures(
+            feed, teams, horizon=5, window_start_gw=6
+        )
     )
 
     # Every club gets the same 5-GW actionable planning window [GW6..GW10].
@@ -1000,3 +1013,38 @@ def test_club_completed_matches_degrades_safely_on_missing_or_invalid_schema(
 
     assert counts.is_empty()
     assert counts.schema == {"team": pl.Int64, "club_matches_played": pl.Int64}
+
+
+@pytest.mark.parametrize("dtype", [pl.Null, pl.Int64])
+@pytest.mark.parametrize("all_null", [False, True], ids=["empty", "all-null"])
+def test_fixture_difficulty_dtypes_survive_empty_and_all_null_frames(
+    dtype: type[pl.DataType], all_null: bool
+) -> None:
+    feed = pl.DataFrame([_scheduled_fixture(3)]).with_columns(
+        pl.lit(None, dtype=dtype).alias("team_h_difficulty"),
+        pl.lit(None, dtype=dtype).alias("team_a_difficulty"),
+    )
+    if not all_null:
+        feed = feed.clear()
+    teams = pl.DataFrame({"id": [10, 20], "name": ["Arsenal", "Spurs"]})
+
+    exploded = fixtures._explode_to_team_rows(feed)
+    summary = fixtures.team_fixture_difficulty(feed, as_of_gw=2)
+    current = fixtures.current_team_fixture_difficulty(feed)
+
+    assert exploded.schema == fixtures._FIXTURE_SCHEMA
+    assert exploded.height == (2 if all_null else 0)
+    assert summary.schema == fixtures._SUMMARY_SCHEMA
+    for name, expected in fixtures._CURRENT_SUMMARY_SCHEMA.items():
+        assert current.schema[name] == expected
+    assert summary["avg_difficulty"].to_list() == [None] * exploded.height
+    assert _strips(fixtures.team_upcoming_fixtures(feed, teams, 2)) == {}
+
+
+def test_fixture_difficulty_past_the_final_gameweek_keeps_its_schema() -> None:
+    feed = pl.DataFrame([_scheduled_fixture(38)])
+
+    summary = fixtures.team_fixture_difficulty(feed, as_of_gw=38)
+
+    assert summary.is_empty()
+    assert summary.schema == fixtures._SUMMARY_SCHEMA
