@@ -406,6 +406,11 @@ updates a pull request. Use its `force` input to refresh without a new gameweek.
 
 ### Validating Data
 
+Refresh and smoke run the same live DefCon checks. Both automatically select
+an active player with history in every archived season. To check a specific
+player, pass their current FPL name with `--player` for smoke or
+`--smoke-player` for refresh.
+
 ```bash
 # Run the refresh checks against existing snapshots.
 uv run python -m fpl_analytics_engine.refresh --skip-archive --skip-backfill
