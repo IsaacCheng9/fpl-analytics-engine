@@ -295,6 +295,9 @@ The view flags risks for each player and suggests:
 
 - **Current season** – `archive.py` snapshots the official FPL API, keeping only
   gameweeks marked both finished and data-checked
+- **Per-gameweek context** – each refresh also records the schedule and FDR in
+  `fixture_snapshots.parquet`, and prices, ownership, availability, expected
+  points, and set-piece duties in `player_snapshots.parquet`
 - **2022-23 to 2024-25** – `backfill.py` maps the community
   [vaastav archive](https://github.com/vaastav/Fantasy-Premier-League) into the
   same schema
