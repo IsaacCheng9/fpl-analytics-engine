@@ -250,7 +250,7 @@ def test_entry_event_picks_fail_faster_than_bulk_fetches(
         app.get_entry_event_picks(123, 4)
     assert timeouts == [app.ENTRY_PICKS_TIMEOUT_SECONDS] * 2
     assert sleeps == [app.ENTRY_PICKS_RETRY_BACKOFF_SECONDS]
-    # Bound the whole interactive import below a typical serverless timeout.
+    # Keep each gameweek picks fetch below a typical serverless timeout.
     assert sum(timeouts) + sum(sleeps) < 10
 
     # Bulk fetches keep the patient retry policy.

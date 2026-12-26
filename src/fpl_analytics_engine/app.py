@@ -15,9 +15,9 @@ REQUEST_TIMEOUT_SECONDS = 10
 LIVE_BOOTSTRAP_TIMEOUT_SECONDS = 3.0
 MAX_RETRIES = 3
 RETRY_BACKOFF_SECONDS = 2.0
-# Team imports block an interactive request, so bound a stalled upstream to
-# about 8.5 seconds (two attempts and one backoff) instead of a bulk fetch's
-# 36 seconds or more.
+# Team imports block an interactive request, so bound each stalled gameweek
+# picks fetch to about 8.5 seconds (two attempts and one backoff) instead of a
+# bulk fetch's 36 seconds or more.
 ENTRY_PICKS_TIMEOUT_SECONDS = 4.0
 ENTRY_PICKS_MAX_RETRIES = 2
 ENTRY_PICKS_RETRY_BACKOFF_SECONDS = 0.5
