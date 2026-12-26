@@ -381,6 +381,33 @@ def backtest_defcon_probabilities(
     )
 
 
+def expanding_hit_rate(history: pl.DataFrame, min_minutes: int) -> pl.DataFrame:
+    """Compute the league hit rate through each gameweek with eligible games.
+
+    Args:
+        history: Enriched history for the season being scored.
+        min_minutes: Minimum minutes for a positive-minute appearance.
+
+    Returns:
+        One constant probability per as-of gameweek, including appearances
+        without a previous prediction and counting each fixture separately.
+    """
+    return (
+        history.filter(
+            _eligible_minutes(min_minutes) & pl.col("defcon_hit").is_not_null()
+        )
+        .group_by(pl.col("round").cast(pl.Int64).alias("as_of_gw"))
+        .agg(pl.col("defcon_hit").sum().alias("hits"), pl.len().alias("games"))
+        .sort("as_of_gw")
+        .select(
+            "as_of_gw",
+            (pl.col("hits").cum_sum() / pl.col("games").cum_sum()).alias(
+                "constant_prob"
+            ),
+        )
+    )
+
+
 def brier_score(scored: pl.DataFrame, prob_col: str = "prob") -> float:
     """Return the Brier score (mean squared error) of a prediction column.
 

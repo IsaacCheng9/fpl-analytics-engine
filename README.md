@@ -208,7 +208,7 @@ error (ECE) measures whether a predicted 40% happens around 40% of the time.
 | Raw count model | 0.1380 | 0.0320 | Sharpest Brier score, but overconfident |
 | Binary empirical-Bayes model | 0.1400 | 0.0120 | Well calibrated, but ignores the size of each count |
 | Raw player hit rate | 0.1505 | 0.0630 | Too noisy and overconfident on small samples |
-| Constant base rate | 0.1621 | 0.0000 | Hindsight reference that cannot rank players |
+| Constant base rate | 0.1625 | 0.0211 | All players share the hit rate from all eligible appearances before the target gameweek |
 
 Cross-season priors helped early in 2026-27. Over GW1–10 (1,529 scored
 appearances), they lowered the calibrated Brier score from 0.1304 to 0.1275

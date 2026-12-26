@@ -1568,8 +1568,12 @@ def _compute_defcon_probability_validation(
             calibration=[],
         )
 
-    constant_rate = cast(float, scored["hit"].mean())
-    scored = scored.with_columns(pl.lit(constant_rate).alias("constant_prob"))
+    # Carry the last available rate across gameweeks with no eligible games.
+    scored = scored.sort("as_of_gw").join_asof(
+        defcon.expanding_hit_rate(selected, min_minutes),
+        on="as_of_gw",
+        strategy="backward",
+    )
     model_brier = _brier_or_none(scored, "prob")
     binary_model_brier = _brier_or_none(scored, "binary_prob")
     count_model_brier = _brier_or_none(scored, "count_prob")
