@@ -1535,7 +1535,7 @@ def _compute_defcon_probability_validation(
     min_minutes: int,
     season: str | None,
 ) -> DefconProbabilityValidation:
-    """Run the DefCon probability model backtest for one season."""
+    """Backtest the live model defaults and use bins only for reported calibration."""
     selected = _validation_history(season, history, all_seasons, current_season)
     prior = _resolve_prior_defcon(
         all_seasons,
@@ -1546,7 +1546,6 @@ def _compute_defcon_probability_validation(
     scored = defcon.backtest_defcon_count_probabilities(
         selected,
         min_minutes=min_minutes,
-        calibration_bins=bins,
         prior=prior,
     )
     if scored.is_empty():
@@ -1639,7 +1638,9 @@ def players_defcon_probability_validation(
 
     The replay is point-in-time: each as-of gameweek predicts the following
     gameweek, then Brier score and calibration are computed from the realised
-    DefCon threshold hit.
+    DefCon threshold hit. The constant benchmark uses the league hit rate
+    through the as-of gameweek. The bins parameter controls the reliability
+    diagram and ECE only. Model calibration uses the live model's defaults.
     """
     if _using_default_validation_snapshots(history, all_seasons, current_season):
         return _cached_defcon_probability_validation(bins, min_minutes, season)
