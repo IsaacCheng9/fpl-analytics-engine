@@ -3839,10 +3839,10 @@ def test_live_bootstrap_coalesces_cold_fetches_and_serves_stale_while_refreshing
     # Cold start: two concurrent callers coalesce into one upstream fetch.
     cold_results: list[pl.DataFrame] = []
 
-    def load_players() -> pl.DataFrame:
+    def load_players(*, expected_failed: bool = False) -> pl.DataFrame:
         live = api._load_live_bootstrap(slow_bootstrap)
         assert live.players is not None
-        assert live.failed is False
+        assert live.failed is expected_failed
         return live.players
 
     waiter_entered = threading.Event()
@@ -3882,7 +3882,7 @@ def test_live_bootstrap_coalesces_cold_fetches_and_serves_stale_while_refreshing
     refresher.start()
     assert warm_started.wait(timeout=5)
 
-    non_blocking = load_players()
+    non_blocking = load_players(expected_failed=True)
     assert non_blocking["now_cost"].to_list() == [76]
     assert calls == 2
 
@@ -3891,6 +3891,74 @@ def test_live_bootstrap_coalesces_cold_fetches_and_serves_stale_while_refreshing
     assert warm_result[0]["now_cost"].to_list() == [79]
     assert load_players()["now_cost"].to_list() == [79]
     assert calls == 2
+
+
+def test_live_dependencies_flag_stale_data_during_inflight_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(api.time, "monotonic", lambda: clock["now"])
+    calls = 0
+    refresh_started = threading.Event()
+    refresh_release = threading.Event()
+
+    def bootstrap() -> dict:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return {
+                "elements": [{"id": 1, "now_cost": 76}],
+                "events": [_event(2, "2026-08-21T17:30:00Z", next_=True)],
+            }
+        refresh_started.set()
+        assert refresh_release.wait(timeout=5)
+        return {
+            "elements": [{"id": 1, "now_cost": 79}],
+            "events": [_event(3, "2026-08-28T17:30:00Z", next_=True)],
+        }
+
+    initial_req = Request({"type": "http"})
+    initial_players = api.get_players_snapshot(initial_req, bootstrap)
+    assert initial_players["now_cost"].to_list() == [76]
+    assert getattr(initial_req.state, "live_data_degraded", False) is False
+
+    clock["now"] += api.LIVE_BOOTSTRAP_TTL_SECONDS + 1
+    refresher_outcome: list[tuple[int, bool]] = []
+
+    def run_refresh() -> None:
+        req = Request({"type": "http"})
+        players = api.get_players_snapshot(req, bootstrap)
+        refresher_outcome.append(
+            (
+                int(players["now_cost"][0]),
+                getattr(req.state, "live_data_degraded", False),
+            )
+        )
+
+    refresher = threading.Thread(target=run_refresh)
+    refresher.start()
+    try:
+        assert refresh_started.wait(timeout=5)
+
+        players_req = Request({"type": "http"})
+        events_req = Request({"type": "http"})
+        stale_players = api.get_players_snapshot(players_req, bootstrap)
+        stale_events = api.get_events(events_req, bootstrap)
+
+        assert stale_players["now_cost"].to_list() == [76]
+        assert getattr(players_req.state, "live_data_degraded", False) is True
+        assert stale_events["id"].to_list() == [2]
+        assert getattr(events_req.state, "live_data_degraded", False) is True
+    finally:
+        refresh_release.set()
+        refresher.join(timeout=5)
+
+    assert refresher_outcome == [(79, False)]
+
+    recovered_req = Request({"type": "http"})
+    recovered_players = api.get_players_snapshot(recovered_req, bootstrap)
+    assert recovered_players["now_cost"].to_list() == [79]
+    assert getattr(recovered_req.state, "live_data_degraded", False) is False
 
 
 def test_live_dependencies_flag_only_degraded_data(

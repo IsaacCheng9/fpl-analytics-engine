@@ -586,10 +586,11 @@ def _load_live_bootstrap(fetcher: BootstrapFetcher) -> _LiveBootstrap:
                 return _cached_live_bootstrap()
 
             if _LIVE_BOOTSTRAP_CACHE.refreshing:
-                # Serve the stale live snapshot immediately on warm refreshes;
+                # Serve the stale live snapshot immediately on warm refreshes,
+                # marked degraded so edge caches do not pin expired data;
                 # coalesce cold callers until the in-flight fetch completes.
                 if _LIVE_BOOTSTRAP_CACHE.snapshot is not None:
-                    return _cached_live_bootstrap()
+                    return _cached_live_bootstrap()._replace(failed=True)
                 _LIVE_BOOTSTRAP_CONDITION.wait()
                 continue
 

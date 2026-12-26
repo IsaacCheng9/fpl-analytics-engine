@@ -3,6 +3,7 @@
 import importlib
 import subprocess
 import sys
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import quote
@@ -446,6 +447,66 @@ def test_vercel_outage_caching_works_with_and_without_built_frontend(
     state["offline"] = False
     backend_api._clear_live_bootstrap_cache()
     assert app_client.get(path).headers == healthy.headers
+
+
+def test_vercel_shortens_cdn_cache_during_inflight_expired_bootstrap_refresh(
+    bootstrap_client: tuple[TestClient, dict],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _ = bootstrap_client
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(backend_api.time, "monotonic", lambda: clock["now"])
+
+    calls = 0
+    refresh_started = threading.Event()
+    refresh_release = threading.Event()
+
+    def slow_bootstrap() -> dict:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return _live_bootstrap()
+        refresh_started.set()
+        assert refresh_release.wait(timeout=5)
+        return _live_bootstrap()
+
+    backend_api.app.dependency_overrides[backend_api.get_bootstrap_fetcher] = lambda: (
+        slow_bootstrap
+    )
+    header = vercel_entrypoint.CDN_CACHE_HEADER
+
+    warm = client.get("/api/players/form")
+    assert warm.status_code == 200
+    assert warm.headers[header] == vercel_entrypoint.LIVE_OVERLAY_CDN_CACHE_CONTROL
+
+    clock["now"] += backend_api.LIVE_BOOTSTRAP_TTL_SECONDS + 1
+    refresh_responses: list[tuple[int, str]] = []
+
+    def run_refresh() -> None:
+        resp = client.get("/api/players/form")
+        refresh_responses.append((resp.status_code, resp.headers[header]))
+
+    refresher = threading.Thread(target=run_refresh)
+    refresher.start()
+    try:
+        assert refresh_started.wait(timeout=5)
+
+        for path in ("/api", "/api/", "/api/players/form"):
+            concurrent = client.get(path)
+            assert concurrent.status_code == 200
+            assert concurrent.headers[header] == (
+                vercel_entrypoint.DEGRADED_CDN_CACHE_CONTROL
+            )
+    finally:
+        refresh_release.set()
+        refresher.join(timeout=5)
+
+    assert refresh_responses == [
+        (200, vercel_entrypoint.LIVE_OVERLAY_CDN_CACHE_CONTROL)
+    ]
+    recovered = client.get("/api/players/form")
+    assert recovered.status_code == 200
+    assert recovered.headers[header] == vercel_entrypoint.LIVE_OVERLAY_CDN_CACHE_CONTROL
 
 
 def test_vercel_outage_keeps_snapshot_and_uncached_policies(
