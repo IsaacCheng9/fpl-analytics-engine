@@ -226,7 +226,7 @@ class FormSignalValidation(BaseModel):
 
 
 class MinutesForecastValidation(BaseModel):
-    """How far one minutes-per-gameweek forecast missed the next gameweeks."""
+    """How far one minutes-per-match forecast missed the next gameweeks."""
 
     forecast: str
     mean_absolute_error: float | None

@@ -172,8 +172,8 @@ function FormSignalSection({
 					persisted, 0% means players reverted. The xGI swing counts only
 					players with 270+ window minutes and 180+ later minutes, so both sides
 					are real rates. The minutes forecasts compare three ways to expect a
-					player's minutes per gameweek: the season average, the recent window,
-					and the even blend of both that Projected Mins uses.
+					player's minutes per match: the season average, the recent window, and
+					the even blend of both that Projected Mins uses.
 				</p>
 			</div>
 			<div className="grid gap-3 sm:grid-cols-3">
@@ -259,9 +259,9 @@ function FormSignalSection({
 							<th className="px-3 py-2 font-medium">Minutes Forecast</th>
 							<th className="px-3 py-2 font-medium">
 								<span className="flex items-center gap-1">
-									Mean Absolute Error (Mins Per GW)
+									Mean Absolute Error (Mins Per Match)
 									<InfoTooltip
-										text={`Average gap between each forecast and a player's actual minutes per gameweek over the next ${horizon} gameweeks, across every scored player, including those who dropped out of the side. Lower is better.`}
+										text={`Average gap between each forecast and a player's actual minutes per club match over the next ${horizon} gameweeks, across every scored player whose club plays in them, including those who dropped out of the side. Lower is better.`}
 									/>
 								</span>
 							</th>

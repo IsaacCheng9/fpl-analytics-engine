@@ -152,8 +152,8 @@ blocks, because neighbouring outcomes overlap.
 
 | Season | xGI90 Swing Persists (95% Interval) | Minutes Swing Persists | Rank Correlation – Projected / Season / Delta | Top 20 Next-4 Points – Projected / Season / Delta |
 | --- | --- | --- | --- | --- |
-| 2023-24 | 0.0% (-7.5% to +5.6%) | 50.0% | 0.568 / 0.505 / 0.026 | 17.2 / 15.2 / 9.8 |
-| 2024-25 | -1.1% (-9.3% to +8.9%) | 52.2% | 0.621 / 0.556 / 0.030 | 17.4 / 15.5 / 11.5 |
+| 2023-24 | 0.0% (-7.5% to +5.6%) | 50.1% | 0.568 / 0.505 / 0.026 | 17.2 / 15.2 / 9.8 |
+| 2024-25 | -1.1% (-9.3% to +8.9%) | 52.1% | 0.621 / 0.556 / 0.030 | 17.4 / 15.5 / 11.5 |
 | 2025-26 | +2.8% (-5.1% to +9.5%) | 42.0% | 0.567 / 0.489 / 0.032 | 14.8 / 13.0 / 10.6 |
 
 - **Recent xGI swings do not persist** – ranking by them picks players who score
@@ -170,13 +170,13 @@ blocks, because neighbouring outcomes overlap.
   score slightly more points
 
 The even blend is also the most accurate minutes forecast, measured by mean
-absolute error (MAE) in minutes per gameweek over the next four gameweeks:
+absolute error (MAE) in minutes per club match over the next four gameweeks:
 
 | Season | Season Average Only | Even Blend (Projected Mins) | Recent Window Only |
 | --- | ---: | ---: | ---: |
-| 2023-24 | 24.9 | 22.8 | 23.2 |
-| 2024-25 | 22.1 | 20.2 | 20.5 |
-| 2025-26 | 22.7 | 21.3 | 22.1 |
+| 2023-24 | 24.0 | 21.7 | 21.9 |
+| 2024-25 | 21.6 | 19.7 | 20.0 |
+| 2025-26 | 22.5 | 21.1 | 21.9 |
 
 ### Defensive Contribution (DefCon)
 

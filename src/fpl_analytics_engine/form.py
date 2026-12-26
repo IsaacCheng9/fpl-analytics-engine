@@ -46,8 +46,8 @@ VALIDATION_SIGNALS = (
     "window_xgi90",
     "delta_xgi90",
 )
-# Minutes-per-gameweek forecasts compared against the next gameweeks, as the
-# weight each puts on the recent window: season only, the blend projected
+# Minutes-per-match forecasts compared against the next gameweeks' matches, as
+# the weight each puts on the recent window: season only, the blend projected
 # minutes uses, and window only.
 MINUTES_FORECASTS = {
     "season_mpg": 0.0,
@@ -542,8 +542,9 @@ def backtest_form_signals(
     of later results is scored. Until then the window covers the whole season,
     so the window rate repeats the season rate and every delta is zero.
     Outfield players with ``VALIDATION_MIN_SEASON_MINUTES`` season minutes are
-    kept; future outcomes are the only use of later data. Players without a
-    row in a later completed gameweek count as playing zero minutes.
+    kept; future outcomes are the only use of later data. Players without any
+    later rows count as playing zero minutes, unless their club has no matches
+    in the horizon either.
 
     Args:
         history: Complete, finalised single-season history.
@@ -553,8 +554,9 @@ def backtest_form_signals(
 
     Returns:
         One row per player per scored as-of gameweek with the ranking signals,
-        past minutes per club match, future minutes per gameweek, and
-        next-``horizon`` xGI and points.
+        past and future minutes per club match, and next-``horizon`` xGI and
+        points. ``future_mpg`` is null when the player's club blanks for the
+        whole horizon, because there is no match to score.
     """
     if history.is_empty():
         return pl.DataFrame()
@@ -562,19 +564,23 @@ def backtest_form_signals(
     covered = _covered(history) & pl.col("expected_goal_involvements").is_not_null()
     frames = []
     for as_of_gw in range(window + 1, max_round - horizon + 1):
-        future = (
-            history.filter(pl.col("round").is_between(as_of_gw + 1, as_of_gw + horizon))
-            .group_by("element")
-            .agg(
-                pl.col("expected_goal_involvements")
-                .filter(covered)
-                .sum()
-                .alias("future_xgi"),
-                pl.col("minutes").filter(covered).sum().alias("future_xgi_minutes"),
-                pl.col("minutes").sum().alias("future_minutes"),
-                pl.col("total_points").sum().alias("future_points"),
-            )
+        later = history.filter(
+            pl.col("round").is_between(as_of_gw + 1, as_of_gw + horizon)
         )
+        future = later.group_by("element").agg(
+            pl.col("expected_goal_involvements")
+            .filter(covered)
+            .sum()
+            .alias("future_xgi"),
+            pl.col("minutes").filter(covered).sum().alias("future_xgi_minutes"),
+            # Average over rows, one per club match including unused
+            # appearances, to match the per-match forecasts.
+            pl.col("minutes").mean().alias("future_mpg"),
+            pl.col("total_points").sum().alias("future_points"),
+        )
+        # A player without rows dropped out if their club played, but has no
+        # outcome to score if it blanked.
+        club_played = pl.col("team_name").is_in(later["team_name"].unique().implode())
         table = compute_form_table(history, as_of_gw, window, prior).filter(
             pl.col("position") != "GK",
             pl.col("season_minutes") >= VALIDATION_MIN_SEASON_MINUTES,
@@ -583,9 +589,13 @@ def backtest_form_signals(
         frames.append(
             table.join(future, on="element", how="left")
             .with_columns(
-                pl.col("future_xgi", "future_xgi_minutes", "future_minutes")
+                pl.col("future_xgi", "future_xgi_minutes")
                 .fill_null(0)
                 .cast(pl.Float64),
+                pl.when(pl.col("future_mpg").is_null() & club_played)
+                .then(0.0)
+                .otherwise(pl.col("future_mpg"))
+                .alias("future_mpg"),
                 pl.col("future_points").fill_null(0),
                 # The projection without recent minutes, so the backtest shows
                 # what blending in the window's minutes adds.
@@ -602,7 +612,7 @@ def backtest_form_signals(
                 "season_mpg",
                 "future_xgi",
                 "future_xgi_minutes",
-                (pl.col("future_minutes") / horizon).alias("future_mpg"),
+                "future_mpg",
                 "future_points",
             )
         )
@@ -710,13 +720,13 @@ def summarise_form_validation(
         A summary with the number of predictions and gameweeks, the share of
         the recent xGI90 swing and of the recent minutes swing that persists,
         the mean absolute error of each ``MINUTES_FORECASTS`` entry against
-        next-horizon minutes per gameweek, and, per signal, the mean
+        next-horizon minutes per club match, and, per signal, the mean
         per-gameweek Spearman correlation with next-horizon xGI plus the
         next-horizon xGI and points of its top ``top_k`` picks. Every signal is
         scored on the same players: those with a value for all of them, which
         the prediction and gameweek counts describe. Minutes persistence and
-        forecasts keep every scored player, because dropping out of the side
-        is itself a minutes change.
+        forecasts keep every scored player whose club plays in the horizon,
+        because dropping out of the side is itself a minutes change.
 
     Raises:
         ValueError: If ``block_size`` is less than 1.
@@ -750,8 +760,9 @@ def summarise_form_validation(
         weight=pl.col("future_xgi_minutes"),
         block_size=block_size,
     )
+    # Drop null outcomes so they do not count in the slope's denominator only.
     minutes, _, _ = _slate_slope(
-        scored,
+        scored.drop_nulls("future_mpg"),
         change=pl.col("future_mpg") - pl.col("season_mpg"),
         swing=pl.col("window_mpg") - pl.col("season_mpg"),
         weight=pl.lit(1.0),

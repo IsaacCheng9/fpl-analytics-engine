@@ -433,6 +433,66 @@ def test_backtest_form_signals_scores_complete_horizons_only() -> None:
     )
 
 
+def test_backtest_scores_future_minutes_per_club_match() -> None:
+    # The club blanks in GW7 and doubles in GW9, so a two-gameweek horizon
+    # holds one match after GW6 and three after GW8. P1 starts every match and
+    # P2 is unused in the second GW9 fixture.
+    second_leg = {"kickoff_time": "2025-08-09T20:00:00Z"}
+    rounds = (1, 2, 3, 4, 5, 6, 8, 9, 10)
+    rows = [_game(element, r, xgi=0.5) for element in (1, 2) for r in rounds]
+    rows += [
+        {**_game(1, 9, xgi=0.5), **second_leg},
+        {**_game(2, 9, minutes=0), **second_leg},
+    ]
+    # Another club plays in GW7, so the gameweek is completed.
+    rows += [{**_game(3, r), "team_name": "U"} for r in range(1, 11)]
+
+    scored = form.backtest_form_signals(_frame(rows), window=5, horizon=2)
+    future_mpg = {
+        (row["as_of_gw"], row["element"]): row["future_mpg"]
+        for row in scored.to_dicts()
+    }
+
+    assert future_mpg[6, 1] == pytest.approx(90.0)
+    assert future_mpg[8, 1] == pytest.approx(90.0)
+    assert future_mpg[8, 2] == pytest.approx(60.0)
+    # Every forecast is exact for an ever-present player.
+    ever_present = form.summarise_form_validation(scored.filter(pl.col("element") == 1))
+    assert [row["mean_absolute_error"] for row in ever_present["minutes_forecast"]] == [
+        pytest.approx(0.0)
+    ] * 3
+
+
+def test_backtest_separates_blanking_clubs_from_dropped_players() -> None:
+    # In GW7, P1's club blanks, P2 has left the game, and P3 plays on.
+    rows = [_game(1, r, xgi=0.5) for r in (1, 2, 3, 4, 5, 6, 8)]
+    rows += [{**_game(2, r), "team_name": "U"} for r in range(1, 7)]
+    rows += [{**_game(3, r), "team_name": "U"} for r in range(1, 9)]
+
+    scored = form.backtest_form_signals(_frame(rows), window=5, horizon=1)
+    after_gw6 = scored.filter(pl.col("as_of_gw") == 6).sort("element")
+
+    assert after_gw6["future_mpg"].to_list() == [None, 0.0, 90.0]
+    # Only P2 misses, by 90 minutes, and the blanking P1 is not scored.
+    forecasts = form.summarise_form_validation(after_gw6)["minutes_forecast"]
+    assert [row["mean_absolute_error"] for row in forecasts] == [
+        pytest.approx(45.0)
+    ] * 3
+
+
+def test_minutes_persistence_ignores_players_without_an_outcome() -> None:
+    scored = _scored_slate([(1, 0.5, 0.5, 1.0, 4), (2, 0.4, 0.4, 0.0, 0)]).with_columns(
+        pl.Series("window_mpg", [90.0, 90.0]),
+        pl.Series("season_mpg", [60.0, 0.0]),
+        pl.Series("future_mpg", [75.0, None]),
+    )
+
+    summary = form.summarise_form_validation(scored)
+
+    # P1 keeps 15 of a 30-minute swing; P2's club blanked.
+    assert summary["minutes_persistence"] == pytest.approx(0.5)
+
+
 def test_summarise_form_validation_scores_each_signal() -> None:
     scored = form.backtest_form_signals(_validation_season(), window=5, horizon=2)
 
