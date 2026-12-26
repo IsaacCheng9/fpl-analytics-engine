@@ -354,18 +354,18 @@ def test_projection_blends_window_and_season_minutes() -> None:
     table = form.compute_form_table(_frame(rows), as_of_gw=4, window=2)
     row = table.to_dicts()[0]
 
-    # Window 180 / 2 GWs and season 180 / 4 GWs, blended evenly.
+    # Window 180 / 2 matches and season 180 / 4 matches, blended evenly.
     assert row["projected_minutes"] == pytest.approx(0.5 * 90 + 0.5 * 45)
     assert row["projected_xgi"] == pytest.approx(0.6 * 67.5 / 90)
 
 
-def test_projection_window_never_exceeds_gameweeks_played() -> None:
+def test_projection_window_never_exceeds_matches_played() -> None:
     table = form.compute_form_table(_frame([_game(1, 1, minutes=60)]), 1, 5)
 
     assert table["projected_minutes"].to_list() == [pytest.approx(60.0)]
 
 
-def test_projection_averages_a_mid_season_signing_over_their_own_gameweeks() -> None:
+def test_projection_averages_a_mid_season_signing_over_their_own_matches() -> None:
     # P1 joins in GW3 and starts both games; P2 was benched in GW1-2.
     rows = [_game(1, r) for r in (3, 4)]
     rows += [_game(2, r, minutes=0) for r in (1, 2)] + [_game(2, r) for r in (3, 4)]
@@ -373,8 +373,37 @@ def test_projection_averages_a_mid_season_signing_over_their_own_gameweeks() -> 
     rows_by_element = {row["element"]: row for row in table.to_dicts()}
 
     assert rows_by_element[1]["projected_minutes"] == pytest.approx(90.0)
-    # Window 180 / 3 GWs and season 180 / 4 GWs.
+    # Window 180 / 3 matches and season 180 / 4 matches.
     assert rows_by_element[2]["projected_minutes"] == pytest.approx(0.5 * 60 + 0.5 * 45)
+
+
+def test_projection_averages_double_gameweek_minutes_per_match() -> None:
+    # P1 starts every match; P2 is unused in the second GW3 fixture.
+    second_leg = {"kickoff_time": "2025-08-04T15:00:00Z"}
+    rows = [_game(element, r, xgi=0.6) for element in (1, 2) for r in (1, 2, 3)]
+    rows += [
+        {**_game(1, 3, xgi=0.6), **second_leg},
+        {**_game(2, 3, minutes=0), **second_leg},
+    ]
+    table = form.compute_form_table(_frame(rows), as_of_gw=3, window=2)
+    rows_by_element = {row["element"]: row for row in table.to_dicts()}
+
+    assert rows_by_element[1]["projected_minutes"] == pytest.approx(90.0)
+    assert rows_by_element[1]["projected_xgi"] == pytest.approx(0.6)
+    # Window 180 / 3 matches and season 270 / 4 matches.
+    assert rows_by_element[2]["projected_minutes"] == pytest.approx(
+        0.5 * 60 + 0.5 * 67.5
+    )
+
+
+@pytest.mark.parametrize("window", [1, 2])
+def test_projection_ignores_blank_gameweeks(window: int) -> None:
+    # P1's club blanks in GW3, so a one-gameweek window holds no matches.
+    rows = [_game(1, r) for r in (1, 2)] + [_game(2, r) for r in (1, 2, 3)]
+    row = _player_row(_frame(rows), as_of_gw=3, window=window, element=1)
+
+    assert row["window_games"] == window - 1
+    assert row["projected_minutes"] == pytest.approx(90.0)
 
 
 def _validation_season() -> pl.DataFrame:
