@@ -39,6 +39,7 @@ VAASTAV_POSITION_MAP = {
     "DEF": "DEF",
     "MID": "MID",
     "FWD": "FWD",
+    "AM": "MNG",
     "MNG": "MNG",
 }
 POSITION_DTYPE = pl.Enum(["GK", "DEF", "MID", "FWD", "MNG"])

@@ -144,6 +144,12 @@ def test_validate_data_root_requires_stable_code(tmp_path: Path) -> None:
     assert any("missing stable code" in check.message for check in checks)
 
 
+def test_validate_data_root_rejects_null_position(tmp_path: Path) -> None:
+    _write_enriched(tmp_path, "2024-25", [{**_row("2024-25"), "position": None}])
+    checks = data_health.validate_data_root(tmp_path, seasons=("2024-25",))
+    assert any("null position" in check.message for check in checks)
+
+
 def test_validate_data_root_checks_expected_stats_where_expected(
     tmp_path: Path,
 ) -> None:

@@ -1201,6 +1201,10 @@ def _check_frame(frame: pl.DataFrame, season: str) -> list[HealthCheck]:
     if null_codes:
         checks.append(_fail(subject, f"{null_codes} rows have missing stable code."))
 
+    null_positions = frame["position"].null_count()
+    if null_positions:
+        checks.append(_fail(subject, f"{null_positions} rows have null position."))
+
     expected_rows = _expected_stat_rows(frame, season)
     if expected_rows.is_empty():
         checks.append(
