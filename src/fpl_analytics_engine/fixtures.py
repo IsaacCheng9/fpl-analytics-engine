@@ -8,6 +8,7 @@ gameweeks so the form views can be read alongside an upcoming-difficulty signal.
 """
 
 from datetime import UTC, datetime
+from typing import cast
 
 import polars as pl
 
@@ -298,6 +299,32 @@ def next_actionable_gw(events: pl.DataFrame, now: datetime | None = None) -> int
         The next actionable gameweek number, or ``None`` if unavailable.
     """
     return next_actionable_event(events, now)[0]
+
+
+def current_gw(events: pl.DataFrame, now: datetime) -> int | None:
+    """Return the latest gameweek whose deadline has passed.
+
+    Combine the ``is_current`` flag with deadlines at or before ``now``, since
+    the flag lags until FPL finishes processing a deadline.
+
+    Args:
+        events: Gameweek metadata from the live bootstrap or
+            ``events.parquet``.
+        now: Aware current time compared against each deadline.
+
+    Returns:
+        The current gameweek number, or ``None`` before the first deadline or
+        when the metadata is unusable.
+    """
+    if "id" not in events.columns or not events.schema["id"].is_integer():
+        return None
+    is_current = pl.lit(False)
+    if events.schema.get("is_current") == pl.Boolean:
+        is_current = is_current | pl.col("is_current").fill_null(False)
+    if "deadline_time" in events.columns:
+        deadline = pl.col("deadline_time").cast(pl.String)
+        is_current = is_current | (deadline <= _utc_timestamp(now)).fill_null(False)
+    return cast(int | None, events.filter(is_current)["id"].max())
 
 
 def _filter_current_unstarted(

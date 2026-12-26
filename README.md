@@ -314,7 +314,7 @@ non-commercial use.
 | Ownership, availability, news, yellow cards, and set-piece duties | Live FPL data | No – always present-day |
 | Next gameweek and deadline | Live FPL data | No – always present-day |
 | Squad Inspection fixtures and club match counts | Latest archived fixtures | No |
-| Squad picks, bank, and active chip | FPL deadline snapshot for the latest finalised gameweek in the data | No |
+| Squad picks, bank, and active chip | FPL deadline snapshot for the live current gameweek, or the latest gameweek in the data until FPL publishes it | No |
 
 - **Live data** – FPL's `bootstrap-static` response is cached for 15 minutes. If
   a request fails, the API serves the last good response, or the committed
@@ -322,7 +322,9 @@ non-commercial use.
   as soon as a deadline passes. The deployed app also caches player and metadata
   responses at the edge.
 - **Archived data** – updates only after a data refresh and redeployment
-- **Squad picks** – transfers made since the deadline do not appear. A Free Hit
+- **Squad picks** – transfers made since the deadline do not appear. Automatic
+  substitutions are undone, so the starting XI matches the manager's selection
+  at the deadline, and `autosubs_reverted` reports how many. A Free Hit
   squad and bank are temporary, so the dashboard shows a warning when
   `active_chip` is `freehit`.
 - **Expected stats** – available from GW16 of 2022-23. Rates exclude minutes
@@ -366,7 +368,7 @@ Vercel mounts these routes under `/api`, such as `/api/players/form`.
 | Endpoint | Description | Parameters |
 | --- | --- | --- |
 | `GET /` | Live season, data status, live next deadline, and latest gameweek in the data | – |
-| `GET /fpl-team/{entry_id}` | Deadline-snapshot squad picks, bank balance, and `active_chip` for a public FPL entry | Path: `entry_id`; query: `event` |
+| `GET /fpl-team/{entry_id}` | Deadline-snapshot squad picks, bank balance, `active_chip`, and `autosubs_reverted` for a public FPL entry, defaulting to the live current gameweek | Path: `entry_id`; query: `event` |
 | `GET /players/current-context` | Present-day player metadata, price, availability, set-piece duties, and upcoming fixtures | – |
 | `GET /players/form` | Players ranked by projected xGI per match, with recent-versus-season form | `window`, `position`, `min_minutes`, `min_delta`, `top_k`, `as_of_gw`, `fdr_horizon` |
 | `GET /players/form-validation` | Backtest of the form ranking signals (2023-24 onward) | `window`, `horizon`, `season` |

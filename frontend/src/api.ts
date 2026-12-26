@@ -297,6 +297,7 @@ export interface FplTeam {
 	as_of_gw: number;
 	bank: number | null;
 	active_chip?: string | null;
+	autosubs_reverted?: number;
 	owned_elements: number[];
 	picks: FplTeamPick[];
 }

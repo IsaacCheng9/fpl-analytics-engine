@@ -41,6 +41,7 @@ from fpl_analytics_engine.schemas import (
 
 DATA_ROOT = Path("data")
 DEFAULT_FDR_HORIZON = 5
+STARTING_XI_SIZE = 11
 AS_OF_GW_DESCRIPTION = (
     "Evaluate the point-in-time view as of this gameweek (defaults to the "
     "latest). Omitting as_of_gw overlays live bootstrap prices and value "
@@ -1172,8 +1173,62 @@ def _player_snapshot_metadata(
     )
 
 
-def _team_pick_frame(payload: dict) -> pl.DataFrame:
-    """Normalise an FPL entry-picks payload into owned player rows."""
+def _revert_automatic_subs(records: list[dict], payload: dict) -> int:
+    """Undo FPL's automatic substitutions in place and return how many.
+
+    FPL swaps the squad positions of both players once a gameweek is finalised,
+    so swap them back in reverse order. Skip entries that do not describe a
+    bench player who now occupies a starting slot, as those were never applied.
+    Restore every multiplier afterwards, because the vice-captain may also have
+    inherited the armband.
+    """
+    subs = payload.get("automatic_subs")
+    if not isinstance(subs, list):
+        return 0
+    by_element = {record["element"]: record for record in records}
+    reverted = 0
+    for sub in reversed(subs):
+        if not isinstance(sub, dict):
+            continue
+        came_in = by_element.get(_coerce_optional_int(sub.get("element_in")))
+        went_out = by_element.get(_coerce_optional_int(sub.get("element_out")))
+        if came_in is None or went_out is None:
+            continue
+        if not (
+            1 <= came_in["squad_position"] <= STARTING_XI_SIZE
+            and went_out["squad_position"] > STARTING_XI_SIZE
+        ):
+            continue
+        came_in["squad_position"], went_out["squad_position"] = (
+            went_out["squad_position"],
+            came_in["squad_position"],
+        )
+        reverted += 1
+
+    if reverted:
+        captain_multiplier = 3 if _extract_active_chip(payload) == "3xc" else 2
+        for record in records:
+            if record["squad_position"] > STARTING_XI_SIZE:
+                record["multiplier"] = 0
+            elif record["is_captain"]:
+                record["multiplier"] = captain_multiplier
+            else:
+                record["multiplier"] = 1
+    return reverted
+
+
+def _team_pick_frame(payload: dict) -> tuple[pl.DataFrame, int]:
+    """Normalise an FPL entry-picks payload into deadline-selected squad rows.
+
+    Args:
+        payload: Decoded JSON payload returned by the entry-picks endpoint.
+
+    Returns:
+        The owned player rows and the number of automatic substitutions undone.
+
+    Raises:
+        HTTPException: If the payload has no picks list.
+    """
     picks = payload.get("picks")
     if not isinstance(picks, list):
         raise HTTPException(status_code=502, detail="FPL picks payload is invalid")
@@ -1182,18 +1237,17 @@ def _team_pick_frame(payload: dict) -> pl.DataFrame:
     for pick in picks:
         if not isinstance(pick, dict) or "element" not in pick:
             continue
-        squad_position = int(pick.get("position") or 0)
         records.append(
             {
                 "element": int(pick["element"]),
-                "squad_position": squad_position,
+                "squad_position": int(pick.get("position") or 0),
                 "multiplier": int(pick.get("multiplier") or 0),
                 "is_captain": bool(pick.get("is_captain", False)),
                 "is_vice_captain": bool(pick.get("is_vice_captain", False)),
-                "is_starting": 1 <= squad_position <= 11,
             }
         )
-    return pl.DataFrame(
+    autosubs_reverted = _revert_automatic_subs(records, payload)
+    frame = pl.DataFrame(
         records,
         schema={
             "element": pl.Int64,
@@ -1201,9 +1255,11 @@ def _team_pick_frame(payload: dict) -> pl.DataFrame:
             "multiplier": pl.Int64,
             "is_captain": pl.Boolean,
             "is_vice_captain": pl.Boolean,
-            "is_starting": pl.Boolean,
         },
+    ).with_columns(
+        pl.col("squad_position").is_between(1, STARTING_XI_SIZE).alias("is_starting")
     )
+    return frame, autosubs_reverted
 
 
 def _extract_entry_bank(payload: dict) -> float | None:
@@ -1258,6 +1314,19 @@ def root(
     )
 
 
+def _fetch_team_picks(
+    fetch_entry_picks: EntryPicksFetcher, entry_id: int, gw: int
+) -> dict | None:
+    """Fetch an entry's picks, or return ``None`` when FPL has none for ``gw``."""
+    try:
+        return fetch_entry_picks(entry_id, gw)
+    except requests.RequestException as exc:
+        response = exc.response if isinstance(exc, requests.HTTPError) else None
+        if response is not None and response.status_code == 404:
+            return None
+        raise HTTPException(status_code=502, detail="FPL API request failed") from exc
+
+
 @app.get("/fpl-team/{entry_id}")
 def fpl_team(
     entry_id: Annotated[int, ApiPath(ge=1)],
@@ -1265,24 +1334,31 @@ def fpl_team(
     players: Annotated[pl.DataFrame, Depends(get_players_snapshot)],
     teams: Annotated[pl.DataFrame, Depends(get_teams)],
     fetch_entry_picks: Annotated[EntryPicksFetcher, Depends(get_entry_picks_fetcher)],
+    events: Annotated[pl.DataFrame, Depends(get_events)],
+    now: Annotated[datetime, Depends(get_current_time)],
     event: int | None = Query(None, ge=1),
 ) -> FplTeam:
-    """Import the public picks for an FPL entry and visible gameweek."""
+    """Import the squad an FPL entry selected for a visible gameweek.
+
+    Default to the live current gameweek, which can be ahead of the archived
+    history, and fall back to the latest archived gameweek while FPL has not
+    yet published the live picks. Undo automatic substitutions so the starting
+    XI matches the manager's selection at the deadline.
+    """
     _require_current_history(history)
     latest = _latest_gw(history)
-    gw = event if event is not None else latest
-    try:
-        payload = fetch_entry_picks(entry_id, gw)
-    except requests.HTTPError as exc:
-        response = exc.response
-        status_code = response.status_code if response is not None else None
-        if status_code == 404:
-            raise HTTPException(status_code=404, detail="FPL team not found") from exc
-        raise HTTPException(status_code=502, detail="FPL API request failed") from exc
-    except requests.RequestException as exc:
-        raise HTTPException(status_code=502, detail="FPL API request failed") from exc
+    if event is not None:
+        gw = event
+    else:
+        gw = max(latest, fixtures.current_gw(events, now) or 0)
+    payload = _fetch_team_picks(fetch_entry_picks, entry_id, gw)
+    if payload is None and event is None and gw != latest:
+        gw = latest
+        payload = _fetch_team_picks(fetch_entry_picks, entry_id, gw)
+    if payload is None:
+        raise HTTPException(status_code=404, detail="FPL team not found")
 
-    picks = _team_pick_frame(payload)
+    picks, autosubs_reverted = _team_pick_frame(payload)
     metadata = _player_snapshot_metadata(players, teams)
     picks = picks.join(metadata, on="element", how="left").sort("squad_position")
     pick_cols = list(FplTeamPick.model_fields)
@@ -1291,6 +1367,7 @@ def fpl_team(
         as_of_gw=gw,
         bank=_extract_entry_bank(payload),
         active_chip=_extract_active_chip(payload),
+        autosubs_reverted=autosubs_reverted,
         owned_elements=picks["element"].to_list(),
         picks=[FplTeamPick(**row) for row in picks.select(pick_cols).to_dicts()],
     )

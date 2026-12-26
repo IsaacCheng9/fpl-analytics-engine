@@ -658,6 +658,31 @@ def test_next_actionable_event_advances_past_stale_deadlines() -> None:
     assert fixtures.next_actionable_event(events) == (17, "2026-12-26T11:00:00Z")
 
 
+def test_current_gw_combines_flag_with_passed_deadlines() -> None:
+    events = pl.DataFrame(
+        {
+            "id": [16, 17, 18],
+            "deadline_time": [
+                "2026-12-19T11:00:00Z",
+                "2026-12-26T11:00:00Z",
+                None,
+            ],
+            "is_current": [True, False, False],
+        }
+    )
+    before = datetime(2026, 12, 26, 10, 59, tzinfo=UTC)
+    after = datetime(2026, 12, 26, 11, tzinfo=UTC)
+
+    assert fixtures.current_gw(events, before) == 16
+    assert fixtures.current_gw(events, after) == 17
+    assert fixtures.current_gw(events.drop("deadline_time"), after) == 16
+    assert fixtures.current_gw(events.drop("is_current"), after) == 17
+    preseason = datetime(2026, 8, 1, tzinfo=UTC)
+    assert fixtures.current_gw(events.drop("is_current"), preseason) is None
+    assert fixtures.current_gw(events.drop("id"), after) is None
+    assert fixtures.current_gw(pl.DataFrame(), after) is None
+
+
 def test_current_fixtures_exclude_past_kickoffs_without_actionable_gw() -> None:
     feed = pl.DataFrame(
         [
