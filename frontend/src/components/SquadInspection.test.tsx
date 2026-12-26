@@ -526,6 +526,57 @@ describe("SquadInspection", () => {
 		expect(screen.getByText("4.0")).toBeInTheDocument();
 	});
 
+	test("scales Starting XI projected xGI for doubles, blanks, and absences", () => {
+		const fixture = (gw: number) => ({
+			gw,
+			opponent_name: "Everton",
+			opponent_short_name: "EVE",
+			was_home: true,
+			fdr: 2,
+		});
+		const squad = [
+			{ web_name: "Double", fixtures: [fixture(11), fixture(11)], status: "a" },
+			{ web_name: "Single", fixtures: [fixture(11)], status: "a" },
+			{ web_name: "Blank", fixtures: [fixture(12)], status: "a" },
+			{ web_name: "Injured", fixtures: [fixture(11)], status: "i" },
+		].map((player, index) => ({ ...player, element: index + 1 }));
+
+		render(
+			<SquadInspection
+				picks={squad.map(({ element, web_name }) =>
+					makePick({ element, web_name, is_starting: true }),
+				)}
+				formPlayers={squad.map(({ element, web_name }) =>
+					makeForm({ element, web_name, projected_xgi: 0.4 }),
+				)}
+				currentPlayers={squad.map(({ element, web_name, fixtures, status }) =>
+					makeCurrent({
+						element,
+						web_name,
+						status,
+						next_fixtures: fixtures,
+						next_fixture_gw: fixtures[0].gw,
+					}),
+				)}
+				defconPlayers={[]}
+				window={5}
+				asOfGw={10}
+				latestGw={10}
+				nextGw={11}
+				loading={false}
+				error={false}
+				onPlayerClick={() => {}}
+				onFindReplacement={() => {}}
+			/>,
+		);
+
+		// 2 * 0.4 for the double, 0.4 for the single, and nothing else.
+		const total = screen.getByText("Starting XI Projected xGI")
+			.parentElement as HTMLElement;
+		expect(within(total).getByText("1.20")).toBeInTheDocument();
+		expect(within(total).queryByText(/with data/)).not.toBeInTheDocument();
+	});
+
 	test("handles all-null summary metrics cleanly without NaN", () => {
 		render(
 			<SquadInspection
@@ -1458,19 +1509,21 @@ describe("SquadInspection", () => {
 		});
 		const captainItems = within(captaincyPanel).getAllByRole("listitem");
 		expect(captainItems).toHaveLength(3);
-		expect(captainItems[0]).toHaveTextContent("1. Haaland");
-		expect(captainItems[0]).toHaveTextContent("SOU (H) (FDR 2)");
-		expect(captainItems[0]).toHaveTextContent("0.91 xGI");
-		expect(captainItems[1]).toHaveTextContent("2. Salah");
-		expect(captainItems[1]).toHaveTextContent("Doubtful");
-		expect(captainItems[1]).toHaveTextContent("ARS (A) / WOL (H) (FDR 3)");
+		// Salah's double turns 0.85 xGI per match into 1.70 for the gameweek.
+		expect(captainItems[0]).toHaveTextContent("1. Salah");
+		expect(captainItems[0]).toHaveTextContent("Doubtful");
+		expect(captainItems[0]).toHaveTextContent("ARS (A) / WOL (H) (FDR 3)");
+		expect(captainItems[0]).toHaveTextContent("1.70 xGI");
+		expect(captainItems[1]).toHaveTextContent("2. Haaland");
+		expect(captainItems[1]).toHaveTextContent("SOU (H) (FDR 2)");
+		expect(captainItems[1]).toHaveTextContent("0.91 xGI");
 		expect(captainItems[2]).toHaveTextContent("3. Saka");
 		expect(
 			within(captainItems[2]).getByText("Current captain"),
 		).toBeInTheDocument();
 
 		fireEvent.click(
-			within(captaincyPanel).getByRole("button", { name: "1. Haaland" }),
+			within(captaincyPanel).getByRole("button", { name: "2. Haaland" }),
 		);
 		expect(onPlayerClick).toHaveBeenCalledWith(8);
 

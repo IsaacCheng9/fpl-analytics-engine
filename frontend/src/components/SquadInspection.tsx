@@ -15,6 +15,7 @@ import {
 } from "../lib/playerStatus";
 import {
 	type CaptainCandidate,
+	effectiveProjectedXgi,
 	findNextGwFromContexts,
 	findStartSitCues,
 	hasBlankNextGw,
@@ -183,14 +184,15 @@ function summarizeSquad(
 	startingRows: SquadInspectionRow[],
 	benchRows: SquadInspectionRow[],
 	nextGw: number | null,
+	projectionGw: number | null,
 ): SquadSummary {
 	let projectedXgiSum = 0;
 	let projectedXgiCount = 0;
 	let fdrSum = 0;
 	let fdrCount = 0;
 	for (const row of startingRows) {
-		const projectedXgi = row.form?.projected_xgi;
-		if (typeof projectedXgi === "number" && Number.isFinite(projectedXgi)) {
+		const projectedXgi = effectiveProjectedXgi(row, projectionGw);
+		if (projectedXgi !== null) {
 			projectedXgiSum += projectedXgi;
 			projectedXgiCount += 1;
 		}
@@ -377,7 +379,10 @@ function SquadSummaryBar({
 		<div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-zinc-200 bg-zinc-50 px-3 py-2.5 dark:border-zinc-800 dark:bg-zinc-950/60">
 			<div className="flex flex-wrap items-center gap-x-6 gap-y-2">
 				<div>
-					<div className="font-medium text-xs text-zinc-500 dark:text-zinc-400">
+					<div
+						title="Totals every next-gameweek fixture, so doubles count twice and unavailable or blanking starters count as zero"
+						className="font-medium text-xs text-zinc-500 dark:text-zinc-400"
+					>
 						Starting XI Projected xGI
 					</div>
 					<div className="mt-0.5 flex items-baseline gap-1.5">
@@ -918,7 +923,12 @@ function SquadTable({
 						<th className="px-3 py-2 font-medium">Price</th>
 						<th className="px-3 py-2 font-medium">Fixtures</th>
 						<th className="px-3 py-2 text-right font-medium">FDR</th>
-						<th className="px-3 py-2 font-medium">Projected xGI</th>
+						<th
+							title="Expected xGI per match, before scaling for doubles or blanks"
+							className="px-3 py-2 font-medium"
+						>
+							Projected xGI
+						</th>
 						<th className="px-3 py-2 font-medium">Est. xGI/90</th>
 						<th className="px-3 py-2 font-medium">Window xGI/90</th>
 						<th className="px-3 py-2 font-medium">Season xGI/90</th>
@@ -1070,7 +1080,12 @@ export function SquadInspection({
 	const benchRows = allRows
 		.filter((row) => !row.pick.is_starting)
 		.sort(compareBenchRows);
-	const summary = summarizeSquad(startingRows, benchRows, nextGw);
+	const summary = summarizeSquad(
+		startingRows,
+		benchRows,
+		nextGw,
+		effectiveNextGw,
+	);
 	const captainCandidates = rankCaptainCandidates(startingRows, 3, {
 		nextGw: effectiveNextGw,
 	});

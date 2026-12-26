@@ -192,6 +192,40 @@ export function hasBlankNextGw(
 	return true;
 }
 
+// Count the player's fixtures in nextGw: 0 for a blank, 2 for a double. Assume
+// a single fixture when nextGw or the player's fixture context is unknown.
+export function countNextGwFixtures(
+	row: SquadInsightRow,
+	nextGw: number | null,
+): number {
+	if (nextGw === null || !row.current) {
+		return 1;
+	}
+	if (hasBlankNextGw(row, nextGw)) {
+		return 0;
+	}
+	// A scheduled match with incomplete metadata can be missing from
+	// next_fixtures, so a player who is not blanking has at least one.
+	const listed = (row.current.next_fixtures ?? []).filter(
+		(fixture) => fixture.gw === nextGw,
+	).length;
+	return Math.max(1, listed);
+}
+
+// Scale the per-match projection to the player's nextGw fixtures. Unavailable
+// and blanking players project 0; return null without a usable projection.
+export function effectiveProjectedXgi(
+	row: SquadInsightRow,
+	nextGw: number | null,
+): number | null {
+	const fixtureCount = countNextGwFixtures(row, nextGw);
+	if (isUnavailableStatus(liveStatus(row)) || fixtureCount === 0) {
+		return 0;
+	}
+	const projectedXgi = row.form?.projected_xgi;
+	return isFiniteNumber(projectedXgi) ? projectedXgi * fixtureCount : null;
+}
+
 function getNextFixtureSummary(
 	row: SquadInsightRow,
 	nextGw: number | null,
@@ -249,15 +283,12 @@ function toPlayerRef(
 	row: SquadInsightRow,
 	nextGw: number | null,
 ): StartSitPlayerRef {
-	const projectedXgi = isFiniteNumber(row.form?.projected_xgi)
-		? row.form.projected_xgi
-		: null;
 	const { nextFixtureLabel, nextFdr } = getNextFixtureSummary(row, nextGw);
 	return {
 		element: row.pick.element,
 		webName: playerName(row),
 		position: playerPosition(row),
-		projectedXgi,
+		projectedXgi: effectiveProjectedXgi(row, nextGw),
 		nextFixtureLabel,
 		nextFdr,
 		isDoubtful: liveStatus(row) === "d",
@@ -300,8 +331,8 @@ function starterUnavailableIssue(
 	return null;
 }
 
-// Rank eligible outfield Starting XI players for captaincy by projected xGI,
-// breaking ties with next FDR, estimated xGI/90, and player name.
+// Rank eligible outfield Starting XI players for captaincy by projected xGI
+// across their nextGw fixtures, breaking ties with next FDR, estimated xGI/90, and player name.
 export function rankCaptainCandidates(
 	startingRows: readonly SquadInsightRow[],
 	limit = DEFAULT_CAPTAIN_LIMIT,
@@ -326,8 +357,8 @@ export function rankCaptainCandidates(
 		if (isUnavailableStatus(status) || hasBlankNextGw(row, nextGw)) {
 			continue;
 		}
-		const projectedXgi = row.form?.projected_xgi;
-		if (!isFiniteNumber(projectedXgi) || projectedXgi <= 0) {
+		const projectedXgi = effectiveProjectedXgi(row, nextGw);
+		if (projectedXgi === null || projectedXgi <= 0) {
 			continue;
 		}
 
@@ -382,13 +413,10 @@ function compareBenchCoverCandidates(
 	}
 
 	if (!isGoalkeeper) {
-		const leftXgi = isFiniteNumber(left.form?.projected_xgi)
-			? left.form.projected_xgi
-			: null;
-		const rightXgi = isFiniteNumber(right.form?.projected_xgi)
-			? right.form.projected_xgi
-			: null;
-		const xgiDiff = compareNullableDesc(leftXgi, rightXgi);
+		const xgiDiff = compareNullableDesc(
+			effectiveProjectedXgi(left, nextGw),
+			effectiveProjectedXgi(right, nextGw),
+		);
 		if (xgiDiff !== 0) {
 			return xgiDiff;
 		}
@@ -527,7 +555,7 @@ export function findStartSitCues(
 		if (starterUnavailableIssue(row, nextGw) !== null) {
 			return false;
 		}
-		return isFiniteNumber(row.form?.projected_xgi);
+		return effectiveProjectedXgi(row, nextGw) !== null;
 	});
 
 	const projectionBench = eligibleBench.filter((row) => {
@@ -541,7 +569,7 @@ export function findStartSitCues(
 		if (liveStatus(row) === "d") {
 			return false;
 		}
-		return isFiniteNumber(row.form?.projected_xgi);
+		return effectiveProjectedXgi(row, nextGw) !== null;
 	});
 
 	while (cues.length < limit) {
@@ -559,8 +587,8 @@ export function findStartSitCues(
 				continue;
 			}
 			const benchPos = playerPosition(benchRow);
-			const benchXgi = benchRow.form?.projected_xgi;
-			if (!isOutfieldPosition(benchPos) || !isFiniteNumber(benchXgi)) {
+			const benchXgi = effectiveProjectedXgi(benchRow, nextGw);
+			if (!isOutfieldPosition(benchPos) || benchXgi === null) {
 				continue;
 			}
 
@@ -569,8 +597,8 @@ export function findStartSitCues(
 					continue;
 				}
 				const starterPos = playerPosition(starterRow);
-				const starterXgi = starterRow.form?.projected_xgi;
-				if (!isOutfieldPosition(starterPos) || !isFiniteNumber(starterXgi)) {
+				const starterXgi = effectiveProjectedXgi(starterRow, nextGw);
+				if (!isOutfieldPosition(starterPos) || starterXgi === null) {
 					continue;
 				}
 				if (!isFormationLegalSwap(formationCounts, benchPos, starterPos)) {

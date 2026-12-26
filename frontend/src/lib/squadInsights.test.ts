@@ -1,6 +1,8 @@
 import { describe, expect, test } from "vitest";
 import type { CurrentPlayerContext, FormPlayer, FplTeamPick } from "../api";
 import {
+	countNextGwFixtures,
+	effectiveProjectedXgi,
 	findSquadNextGw,
 	findStartSitCues,
 	hasBlankNextGw,
@@ -515,6 +517,114 @@ describe("rankCaptainCandidates", () => {
 			webName: "Saka",
 			nextFixtureLabel: "Fulham (A)",
 			nextFdr: 2,
+		});
+	});
+});
+
+describe("double and blank gameweek scaling", () => {
+	const leg = (gw: number, opponent: string, fdr = 3) => ({
+		gw,
+		opponent_name: opponent,
+		opponent_short_name: opponent.slice(0, 3).toUpperCase(),
+		was_home: true,
+		fdr,
+	});
+	const double = [leg(11, "Everton"), leg(11, "Fulham"), leg(12, "Wolves")];
+
+	test("counts next-GW fixtures and scales or zeroes the projection", () => {
+		const player = { element: 1, webName: "Saka", projectedXgi: 0.4 };
+		const dgw = makeRow({ ...player, nextFixtures: double });
+		const bgw = makeRow({ ...player, nextFixtures: [leg(12, "Wolves")] });
+		const unlisted = makeRow({
+			...player,
+			nextFixtures: [],
+			nextFixtureGw: 11,
+		});
+		const noContext = makeRow({ ...player, omitCurrent: true });
+
+		expect(
+			[dgw, bgw, unlisted, noContext].map((row) =>
+				countNextGwFixtures(row, 11),
+			),
+		).toEqual([2, 0, 1, 1]);
+		expect(countNextGwFixtures(dgw, null)).toBe(1);
+
+		expect(effectiveProjectedXgi(dgw, 11)).toBeCloseTo(0.8);
+		expect(effectiveProjectedXgi(bgw, 11)).toBe(0);
+		expect(
+			effectiveProjectedXgi(
+				makeRow({ ...player, nextFixtures: double, status: "i" }),
+				11,
+			),
+		).toBe(0);
+		expect(
+			effectiveProjectedXgi(makeRow({ ...player, omitForm: true }), 11),
+		).toBeNull();
+	});
+
+	test("ranks a DGW captain above a higher per-match SGW option", () => {
+		const candidates = rankCaptainCandidates(
+			[
+				makeRow({ element: 1, webName: "Single", projectedXgi: 0.7 }),
+				makeRow({
+					element: 2,
+					webName: "Double",
+					projectedXgi: 0.5,
+					nextFixtures: double,
+				}),
+			],
+			3,
+			{ nextGw: 11 },
+		);
+
+		expect(candidates.map((c) => c.webName)).toEqual(["Double", "Single"]);
+		expect(candidates[0].projectedXgi).toBeCloseTo(1.0);
+	});
+
+	test("scales bench cover ranking and projection upgrades by fixture count", () => {
+		const starters = makeStandardStartingXi();
+		const dgwBench = makeRow({
+			element: 12,
+			webName: "DoubleMid",
+			squadPosition: 13,
+			isStarting: false,
+			projectedXgi: 0.3,
+			nextFixtures: double,
+		});
+		const sgwBench = makeRow({
+			element: 13,
+			webName: "SingleMid",
+			squadPosition: 12,
+			isStarting: false,
+			projectedXgi: 0.45,
+		});
+
+		// 2 * 0.3 beats a 0.4 starter; 0.45 falls short of the 0.1 threshold.
+		const [upgrade, ...rest] = findStartSitCues(
+			starters,
+			[sgwBench, dgwBench],
+			{ nextGw: 11 },
+		);
+		expect(rest).toEqual([]);
+		expect(upgrade).toMatchObject({
+			reason: "projection",
+			bench: { webName: "DoubleMid" },
+		});
+		expect(upgrade.bench.projectedXgi).toBeCloseTo(0.6);
+		expect(upgrade.projectionGain).toBeCloseTo(0.2);
+
+		const injured = starters.map((row) =>
+			row.pick.web_name === "Mid1"
+				? makeRow({ element: row.pick.element, webName: "Mid1", status: "i" })
+				: row,
+		);
+		const [cover] = findStartSitCues(injured, [sgwBench, dgwBench], {
+			nextGw: 11,
+		});
+		expect(cover).toMatchObject({
+			reason: "unavailable",
+			bench: { webName: "DoubleMid" },
+			starter: { webName: "Mid1", projectedXgi: 0 },
 		});
 	});
 });
