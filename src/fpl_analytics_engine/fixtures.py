@@ -294,7 +294,7 @@ def next_actionable_gw(events: pl.DataFrame, now: datetime | None = None) -> int
     Args:
         events: Gameweek metadata from the live bootstrap or
             ``events.parquet``.
-        now: Optional current time used to detect stale flags.
+        now: Optional current time used to detect stale or missing flags.
 
     Returns:
         The next actionable gameweek number, or ``None`` if unavailable.

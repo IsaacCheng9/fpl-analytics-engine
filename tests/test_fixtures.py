@@ -672,14 +672,15 @@ def test_next_actionable_event_advances_past_stale_deadlines() -> None:
 def test_next_actionable_event_falls_back_when_no_event_is_flagged() -> None:
     events = pl.DataFrame(
         {
-            "id": [38, 37, 36],
+            "id": [38, 37, 36, None],
             "deadline_time": [
                 "2027-05-23T13:30:00Z",
                 "2027-05-15T10:00:00Z",
                 "2027-05-08T10:00:00Z",
+                "2027-05-10T10:00:00Z",
             ],
-            "is_current": [False, False, True],
-            "is_next": [False, None, False],
+            "is_current": [False, False, True, False],
+            "is_next": [False, None, False, False],
         }
     )
     midseason = datetime(2027, 5, 9, tzinfo=UTC)
