@@ -1195,6 +1195,7 @@ export function SquadInspection({
 								? `Picks and bank reflect the GW${picksGw} deadline snapshot.`
 								: "Picks and bank reflect the imported deadline snapshot.",
 							autosubsReverted,
+							picksGw,
 						)}
 					</p>
 				</div>

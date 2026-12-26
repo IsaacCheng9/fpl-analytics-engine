@@ -60,6 +60,7 @@ export function PlayerToolbar({
 				: `Imported GW${picksGw} deadline snapshot.`
 			: "Imported deadline snapshot.",
 		autosubsReverted,
+		picksGw,
 	);
 
 	return (

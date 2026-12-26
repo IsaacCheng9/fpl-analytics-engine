@@ -4014,7 +4014,7 @@ test("surfaces picks GW provenance, Free Hit caveat, and historical GW distincti
 	const picksBadge = screen.getByText("GW38 Picks (2)");
 	expect(picksBadge).toHaveAttribute(
 		"title",
-		"Imported GW38 Free Hit picks and bank reflect a temporary squad rather than the permanent squad. 2 automatic substitutions are undone to show the XI selected at the deadline. Later transfers and picks appear once FPL publishes them after the next deadline.",
+		"Imported GW38 Free Hit picks and bank reflect a temporary squad rather than the permanent squad. 2 automatic substitutions are undone to show the XI selected at the deadline.",
 	);
 	expect(screen.getByText("Free Hit")).toHaveAttribute(
 		"title",
@@ -4028,7 +4028,7 @@ test("surfaces picks GW provenance, Free Hit caveat, and historical GW distincti
 	expect(screen.getByText("Metrics As Of GW 30")).toBeInTheDocument();
 	expect(
 		screen.getByText(
-			"Picks and bank reflect the GW38 deadline snapshot. 2 automatic substitutions are undone to show the XI selected at the deadline. Later transfers and picks appear once FPL publishes them after the next deadline.",
+			"Picks and bank reflect the GW38 deadline snapshot. 2 automatic substitutions are undone to show the XI selected at the deadline.",
 		),
 	).toBeInTheDocument();
 	const warning = screen.getByRole("status");
