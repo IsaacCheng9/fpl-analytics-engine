@@ -272,13 +272,16 @@ def _http_error(status: int) -> requests.HTTPError:
 
 
 @pytest.mark.parametrize(
-    ("statuses", "params", "expected_status", "expected_gws"),
+    ("failures", "params", "expected_status", "expected_gws"),
     [
         # Prefer the live gameweek over the archived GW4.
         ({}, {}, 200, [5]),
         # Fall back while FPL has not published the live picks.
         ({5: 404}, {}, 200, [5, 4]),
         ({5: 404, 4: 404}, {}, 404, [5, 4]),
+        # Invalid payloads are upstream failures rather than unpublished picks.
+        ({5: None}, {}, 502, [5]),
+        ({5: []}, {}, 502, [5]),
         # Outages and explicit gameweeks must not silently change gameweek.
         ({5: 503}, {}, 502, [5]),
         ({5: 404}, {"event": 5}, 404, [5]),
@@ -287,18 +290,19 @@ def _http_error(status: int) -> requests.HTTPError:
 )
 def test_fpl_team_defaults_to_live_gameweek_with_archived_fallback(
     client: TestClient,
-    statuses: dict[int, int],
+    failures: dict[int, object],
     params: dict[str, int],
     expected_status: int,
     expected_gws: list[int],
 ) -> None:
     requested: list[int] = []
 
-    def fake_fetch(_entry_id: int, event: int) -> dict:
+    def fake_fetch(_entry_id: int, event: int) -> object:
         requested.append(event)
-        if event in statuses:
-            raise _http_error(statuses[event])
-        return {"picks": []}
+        failure = failures.get(event, {"picks": []})
+        if isinstance(failure, int):
+            raise _http_error(failure)
+        return failure
 
     api.app.dependency_overrides[api.get_entry_picks_fetcher] = lambda: fake_fetch
     api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
@@ -376,6 +380,60 @@ def test_fpl_team_reverts_automatic_subs_to_deadline_selection(
     assert by_element[10]["multiplier"] == by_element[4]["multiplier"] == 0
     # Picks stay ordered by the restored squad position.
     assert [pick["squad_position"] for pick in body["picks"]] == list(range(1, 16))
+
+
+@pytest.mark.parametrize(
+    ("chip", "captain_multiplier", "bench_multiplier"),
+    [(None, 2, 0), ("3xc", 3, 0), ("bboost", 2, 1)],
+)
+@pytest.mark.parametrize("blanked_multiplier", [0, 1])
+def test_fpl_team_restores_inherited_captaincy_without_automatic_subs(
+    client: TestClient,
+    chip: str | None,
+    captain_multiplier: int,
+    bench_multiplier: int,
+    blanked_multiplier: int,
+) -> None:
+    # The captain (1) blanked without an eligible bench replacement.
+    picks = _finalised_picks()
+    picks[0]["multiplier"] = blanked_multiplier
+    picks[1]["multiplier"] = captain_multiplier
+    for pick in picks[11:]:
+        pick["multiplier"] = bench_multiplier
+    payload = {"active_chip": chip, "picks": picks, "automatic_subs": []}
+    api.app.dependency_overrides[api.get_entry_picks_fetcher] = lambda: (
+        lambda _entry_id, _event: payload
+    )
+
+    body = client.get("/fpl-team/123").json()
+
+    assert body["autosubs_reverted"] == 0
+    assert [pick["multiplier"] for pick in body["picks"]] == (
+        [captain_multiplier] + [1] * 10 + [bench_multiplier] * 4
+    )
+
+
+def test_fpl_team_restores_captaincy_when_vice_also_blanked(
+    client: TestClient,
+) -> None:
+    # Both the captain (12) and vice-captain (13) were auto-subbed.
+    payload = {
+        "picks": _finalised_picks(captain=12, vice=13),
+        "automatic_subs": [
+            {"element_in": 10, "element_out": 12},
+            {"element_in": 11, "element_out": 13},
+        ],
+    }
+    api.app.dependency_overrides[api.get_entry_picks_fetcher] = lambda: (
+        lambda _entry_id, _event: payload
+    )
+
+    picks = client.get("/fpl-team/123").json()["picks"]
+
+    multipliers = {pick["element"]: pick["multiplier"] for pick in picks}
+    assert multipliers[12] == 2
+    assert multipliers[13] == 1
+    assert multipliers[10] == multipliers[11] == 0
 
 
 @pytest.mark.parametrize(

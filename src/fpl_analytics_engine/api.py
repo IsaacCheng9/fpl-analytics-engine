@@ -1177,10 +1177,9 @@ def _revert_automatic_subs(records: list[dict], payload: dict) -> int:
     """Undo FPL's automatic substitutions in place and return how many.
 
     FPL swaps the squad positions of both players once a gameweek is finalised,
-    so swap them back in reverse order. Skip entries that do not describe a
-    bench player who now occupies a starting slot, as those were never applied.
-    Restore every multiplier afterwards, because the vice-captain may also have
-    inherited the armband.
+    so swap them back in reverse order along with their multipliers. Skip
+    entries that do not describe a bench player who now occupies a starting
+    slot, as those were never applied.
     """
     subs = payload.get("automatic_subs")
     if not isinstance(subs, list):
@@ -1199,22 +1198,30 @@ def _revert_automatic_subs(records: list[dict], payload: dict) -> int:
             and went_out["squad_position"] > STARTING_XI_SIZE
         ):
             continue
-        came_in["squad_position"], went_out["squad_position"] = (
-            went_out["squad_position"],
-            came_in["squad_position"],
-        )
+        for key in ("squad_position", "multiplier"):
+            came_in[key], went_out[key] = went_out[key], came_in[key]
         reverted += 1
-
-    if reverted:
-        captain_multiplier = 3 if _extract_active_chip(payload) == "3xc" else 2
-        for record in records:
-            if record["squad_position"] > STARTING_XI_SIZE:
-                record["multiplier"] = 0
-            elif record["is_captain"]:
-                record["multiplier"] = captain_multiplier
-            else:
-                record["multiplier"] = 1
     return reverted
+
+
+def _restore_captaincy(records: list[dict], payload: dict, reverted: int) -> None:
+    """Return an inherited armband to the captain in place.
+
+    FPL moves the captain's multiplier to the vice-captain when the captain
+    does not play, even if no bench player could replace them. Leave every
+    other multiplier alone so Bench Boost picks keep counting. A substituted
+    captain also needs restoring when the vice-captain did not play either.
+    """
+    captain = next((record for record in records if record["is_captain"]), None)
+    vice = next((record for record in records if record["is_vice_captain"]), None)
+    if captain is None or captain["multiplier"] > 1:
+        return
+    inherited = vice is not None and vice["multiplier"] > 1
+    if not inherited and not reverted:
+        return
+    captain["multiplier"] = 3 if _extract_active_chip(payload) == "3xc" else 2
+    if vice is not None and inherited:
+        vice["multiplier"] = 1
 
 
 def _team_pick_frame(payload: dict) -> tuple[pl.DataFrame, int]:
@@ -1247,6 +1254,7 @@ def _team_pick_frame(payload: dict) -> tuple[pl.DataFrame, int]:
             }
         )
     autosubs_reverted = _revert_automatic_subs(records, payload)
+    _restore_captaincy(records, payload, autosubs_reverted)
     frame = pl.DataFrame(
         records,
         schema={
@@ -1317,14 +1325,21 @@ def root(
 def _fetch_team_picks(
     fetch_entry_picks: EntryPicksFetcher, entry_id: int, gw: int
 ) -> dict | None:
-    """Fetch an entry's picks, or return ``None`` when FPL has none for ``gw``."""
+    """Fetch an entry's picks, or return ``None`` when FPL has none for ``gw``.
+
+    Reserve ``None`` for HTTP 404, so an invalid payload cannot trigger the
+    archived-gameweek fallback.
+    """
     try:
-        return fetch_entry_picks(entry_id, gw)
+        payload = fetch_entry_picks(entry_id, gw)
     except requests.RequestException as exc:
         response = exc.response if isinstance(exc, requests.HTTPError) else None
         if response is not None and response.status_code == 404:
             return None
         raise HTTPException(status_code=502, detail="FPL API request failed") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=502, detail="FPL picks payload is invalid")
+    return payload
 
 
 @app.get("/fpl-team/{entry_id}")
