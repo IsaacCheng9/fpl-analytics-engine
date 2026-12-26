@@ -9,11 +9,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, cast
+from typing import Annotated, NamedTuple, cast
 
 import polars as pl
 import requests
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi import Path as ApiPath
 
 from fpl_analytics_engine import app as fpl_client
@@ -268,7 +268,16 @@ class _LiveBootstrapCacheState:
     events: pl.DataFrame | None = None
     expires_at: float | None = None
     refreshing: bool = False
+    failed: bool = False
     generation: int = 0
+
+
+class _LiveBootstrap(NamedTuple):
+    """Live bootstrap frames, with whether the last fetch attempt failed."""
+
+    players: pl.DataFrame | None
+    events: pl.DataFrame | None
+    failed: bool
 
 
 _LIVE_BOOTSTRAP_LOCK = threading.Lock()
@@ -394,6 +403,7 @@ def _clear_live_bootstrap_cache() -> None:
         _LIVE_BOOTSTRAP_CACHE.events = None
         _LIVE_BOOTSTRAP_CACHE.expires_at = None
         _LIVE_BOOTSTRAP_CACHE.refreshing = False
+        _LIVE_BOOTSTRAP_CACHE.failed = False
         _LIVE_BOOTSTRAP_CACHE.generation += 1
         _LIVE_BOOTSTRAP_CONDITION.notify_all()
 
@@ -538,10 +548,17 @@ def _parse_bootstrap_events(payload: dict) -> pl.DataFrame | None:
     return pl.DataFrame(rows, schema=LIVE_EVENTS_SCHEMA)
 
 
-def _load_live_bootstrap(
-    fetcher: BootstrapFetcher,
-) -> tuple[pl.DataFrame | None, pl.DataFrame | None]:
-    """Return TTL-cached live ``(players, events)`` frames, or ``None`` for each.
+def _cached_live_bootstrap() -> _LiveBootstrap:
+    """Return the cached live frames; the caller must hold the cache lock."""
+    return _LiveBootstrap(
+        _LIVE_BOOTSTRAP_CACHE.snapshot,
+        _LIVE_BOOTSTRAP_CACHE.events,
+        _LIVE_BOOTSTRAP_CACHE.failed,
+    )
+
+
+def _load_live_bootstrap(fetcher: BootstrapFetcher) -> _LiveBootstrap:
+    """Return TTL-cached live player and event frames, or ``None`` for each.
 
     Release the cache lock before performing network I/O. Warm refreshes serve
     the last good live snapshot immediately to concurrent callers while one
@@ -558,6 +575,7 @@ def _load_live_bootstrap(
                 _LIVE_BOOTSTRAP_CACHE.events = None
                 _LIVE_BOOTSTRAP_CACHE.expires_at = None
                 _LIVE_BOOTSTRAP_CACHE.refreshing = False
+                _LIVE_BOOTSTRAP_CACHE.failed = False
                 _LIVE_BOOTSTRAP_CACHE.generation += 1
                 _LIVE_BOOTSTRAP_CONDITION.notify_all()
 
@@ -565,19 +583,20 @@ def _load_live_bootstrap(
                 _LIVE_BOOTSTRAP_CACHE.expires_at is not None
                 and now < _LIVE_BOOTSTRAP_CACHE.expires_at
             ):
-                return _LIVE_BOOTSTRAP_CACHE.snapshot, _LIVE_BOOTSTRAP_CACHE.events
+                return _cached_live_bootstrap()
 
             if _LIVE_BOOTSTRAP_CACHE.refreshing:
-                # Serve the stale live snapshot immediately on warm refreshes;
+                # Serve the stale live snapshot immediately on warm refreshes,
+                # marked degraded so edge caches do not pin expired data;
                 # coalesce cold callers until the in-flight fetch completes.
                 if _LIVE_BOOTSTRAP_CACHE.snapshot is not None:
-                    return _LIVE_BOOTSTRAP_CACHE.snapshot, _LIVE_BOOTSTRAP_CACHE.events
+                    return _cached_live_bootstrap()._replace(failed=True)
                 _LIVE_BOOTSTRAP_CONDITION.wait()
                 continue
 
             _LIVE_BOOTSTRAP_CACHE.refreshing = True
             generation = _LIVE_BOOTSTRAP_CACHE.generation
-            stale = _LIVE_BOOTSTRAP_CACHE.snapshot, _LIVE_BOOTSTRAP_CACHE.events
+            stale = _cached_live_bootstrap()
             break
 
     snapshot: pl.DataFrame | None = None
@@ -593,6 +612,7 @@ def _load_live_bootstrap(
         with _LIVE_BOOTSTRAP_CONDITION:
             if _LIVE_BOOTSTRAP_CACHE.generation == generation:
                 _LIVE_BOOTSTRAP_CACHE.refreshing = False
+                _LIVE_BOOTSTRAP_CACHE.failed = failed
                 if snapshot is not None:
                     _LIVE_BOOTSTRAP_CACHE.snapshot = snapshot
                     _LIVE_BOOTSTRAP_CACHE.events = events
@@ -605,19 +625,9 @@ def _load_live_bootstrap(
                     )
                 _LIVE_BOOTSTRAP_CONDITION.notify_all()
 
-    return (snapshot, events) if snapshot is not None else stale
-
-
-def _load_live_players_snapshot(fetcher: BootstrapFetcher) -> pl.DataFrame:
-    """Return live bootstrap players, falling back to ``players.parquet``."""
-    players, _ = _load_live_bootstrap(fetcher)
-    return players if players is not None else _load_players_snapshot()
-
-
-def _load_live_events(fetcher: BootstrapFetcher) -> pl.DataFrame:
-    """Return live bootstrap events, falling back to ``events.parquet``."""
-    _, events = _load_live_bootstrap(fetcher)
-    return events if events is not None else _load_events()
+    if snapshot is None:
+        return stale._replace(failed=True)
+    return _LiveBootstrap(snapshot, events, failed=False)
 
 
 def get_bootstrap_fetcher() -> BootstrapFetcher:
@@ -626,17 +636,35 @@ def get_bootstrap_fetcher() -> BootstrapFetcher:
 
 
 def get_players_snapshot(
+    request: Request,
     fetch_bootstrap: Annotated[BootstrapFetcher, Depends(get_bootstrap_fetcher)],
 ) -> pl.DataFrame:
-    """Return the current player metadata (dependency; overridden in tests)."""
-    return _load_live_players_snapshot(fetch_bootstrap)
+    """Return the current player metadata (dependency; overridden in tests).
+
+    Serve live bootstrap players, falling back to ``players.parquet``. Set
+    ``request.state.live_data_degraded`` when the live fetch failed, so the
+    deployment can shorten the response's edge cache lifetime.
+    """
+    live = _load_live_bootstrap(fetch_bootstrap)
+    if live.failed or live.players is None:
+        request.state.live_data_degraded = True
+    return live.players if live.players is not None else _load_players_snapshot()
 
 
 def get_events(
+    request: Request,
     fetch_bootstrap: Annotated[BootstrapFetcher, Depends(get_bootstrap_fetcher)],
 ) -> pl.DataFrame:
-    """Return the live gameweek metadata (dependency; overridden in tests)."""
-    return _load_live_events(fetch_bootstrap)
+    """Return the live gameweek metadata (dependency; overridden in tests).
+
+    Serve live bootstrap events, falling back to ``events.parquet``, and flag
+    degraded responses as in :func:`get_players_snapshot`. Unusable events
+    also count as degraded, even when the live players are healthy.
+    """
+    live = _load_live_bootstrap(fetch_bootstrap)
+    if live.failed or live.events is None:
+        request.state.live_data_degraded = True
+    return live.events if live.events is not None else _load_events()
 
 
 def get_all_seasons() -> pl.DataFrame:
@@ -725,10 +753,10 @@ def _resolve_prior_defcon(
     return _prior_defcon(all_seasons, season, min_minutes)
 
 
-def _using_default_validation_snapshots(
+def _using_default_snapshots(
     history: pl.DataFrame, all_seasons: pl.DataFrame, current_season: str
 ) -> bool:
-    """Return whether validation inputs match the cached on-disk snapshots."""
+    """Return whether model inputs match the cached on-disk snapshots."""
     return (
         not app.dependency_overrides
         and history is _load_history()
@@ -1085,11 +1113,9 @@ def _attach_club_fdr(
     point_in_time_fixtures = _resolve_fixtures_as_of(
         fixtures_data, fixture_snapshots, gw
     )
-    fdr = fixtures.team_fixture_difficulty(
-        point_in_time_fixtures.to_dicts(), gw, horizon
-    )
-    upcoming = fixtures.upcoming_fixtures_frame(
-        fixtures.team_upcoming_fixtures(point_in_time_fixtures, teams, gw, horizon)
+    fdr = fixtures.team_fixture_difficulty(point_in_time_fixtures, gw, horizon)
+    upcoming = fixtures.team_upcoming_fixtures(
+        point_in_time_fixtures, teams, gw, horizon
     )
     context = fdr.select(
         "team",
@@ -1224,6 +1250,39 @@ def _restore_captaincy(records: list[dict], payload: dict, reverted: int) -> Non
         vice["multiplier"] = 1
 
 
+def _parse_pick(pick: object) -> dict:
+    """Return one validated squad row from an FPL pick entry.
+
+    Reject booleans explicitly, since Python treats them as integers.
+
+    Raises:
+        ValueError: If the entry is not a dict, or any field is missing, has
+            the wrong type, or is out of range.
+    """
+    if not isinstance(pick, dict):
+        raise ValueError("Pick must be a dict")
+    record: dict[str, int | bool] = {}
+    for name, field, minimum in (
+        ("element", "element", 1),
+        ("squad_position", "position", 1),
+        ("multiplier", "multiplier", 0),
+    ):
+        value = pick.get(field)
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or not minimum <= value <= _INT64_MAX
+        ):
+            raise ValueError(f"Pick {field} must be an integer of at least {minimum}")
+        record[name] = value
+    for field in ("is_captain", "is_vice_captain"):
+        value = pick.get(field)
+        if not isinstance(value, bool):
+            raise ValueError(f"Pick {field} must be a boolean")
+        record[field] = value
+    return record
+
+
 def _team_pick_frame(payload: dict) -> tuple[pl.DataFrame, int]:
     """Normalise an FPL entry-picks payload into deadline-selected squad rows.
 
@@ -1234,25 +1293,20 @@ def _team_pick_frame(payload: dict) -> tuple[pl.DataFrame, int]:
         The owned player rows and the number of automatic substitutions undone.
 
     Raises:
-        HTTPException: If the payload has no picks list.
+        HTTPException: If the payload has no picks list, or any pick is
+            malformed or repeats a player.
     """
     picks = payload.get("picks")
     if not isinstance(picks, list):
         raise HTTPException(status_code=502, detail="FPL picks payload is invalid")
-
-    records = []
-    for pick in picks:
-        if not isinstance(pick, dict) or "element" not in pick:
-            continue
-        records.append(
-            {
-                "element": int(pick["element"]),
-                "squad_position": int(pick.get("position") or 0),
-                "multiplier": int(pick.get("multiplier") or 0),
-                "is_captain": bool(pick.get("is_captain", False)),
-                "is_vice_captain": bool(pick.get("is_vice_captain", False)),
-            }
-        )
+    try:
+        records = [_parse_pick(pick) for pick in picks]
+        if len({record["element"] for record in records}) != len(records):
+            raise ValueError("Picks must not repeat a player")
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=502, detail="FPL picks payload is invalid"
+        ) from exc
     autosubs_reverted = _revert_automatic_subs(records, payload)
     _restore_captaincy(records, payload, autosubs_reverted)
     frame = pl.DataFrame(
@@ -1455,10 +1509,8 @@ def players_current_context(
     fdr = fixtures.current_team_fixture_difficulty(
         fixtures_data, window_start_gw=start_gw, now=now
     )
-    upcoming = fixtures.upcoming_fixtures_frame(
-        fixtures.current_team_upcoming_fixtures(
-            fixtures_data, teams, window_start_gw=start_gw, now=now
-        )
+    upcoming = fixtures.current_team_upcoming_fixtures(
+        fixtures_data, teams, window_start_gw=start_gw, now=now
     )
     club_matches = fixtures.club_completed_matches(fixtures_data)
     opponents = teams.select(
@@ -1589,7 +1641,7 @@ def players_form_validation(
     gameweeks. The summary also reports how much of a recent xGI90 or minutes
     swing persisted.
     """
-    if _using_default_validation_snapshots(history, all_seasons, current_season):
+    if _using_default_snapshots(history, all_seasons, current_season):
         return _cached_form_validation(window, horizon, season)
     return _compute_form_validation(
         history, all_seasons, current_season, window, horizon, season
@@ -1634,6 +1686,34 @@ def players_defcon(
     return [DefconPlayer(**row) for row in flagged.select(DEFCON_COLUMNS).to_dicts()]
 
 
+def _compute_defcon_probabilities(
+    history: pl.DataFrame,
+    all_seasons: pl.DataFrame,
+    season: str,
+    as_of_gw: int,
+    min_minutes: int,
+) -> pl.DataFrame:
+    """Fit the calibrated count model without its unused binary diagnostic."""
+    prior = _resolve_prior_defcon(all_seasons, season, min_minutes)
+    return defcon.calibrated_defcon_count_probabilities(
+        history, as_of_gw, min_minutes=min_minutes, prior=prior, include_binary=False
+    )
+
+
+@lru_cache(maxsize=32)
+def _cached_defcon_probabilities(
+    season: str, as_of_gw: int, min_minutes: int
+) -> pl.DataFrame:
+    """Cache deterministic DefCon probabilities for default snapshots.
+
+    Callers share the returned frame, so derive new frames from it and never
+    modify it in place.
+    """
+    return _compute_defcon_probabilities(
+        _load_history(), _load_all_seasons(), season, as_of_gw, min_minutes
+    )
+
+
 @app.get("/players/defcon-probability")
 def players_defcon_probability(
     history: Annotated[pl.DataFrame, Depends(get_history)],
@@ -1666,10 +1746,12 @@ def players_defcon_probability(
     """
     _require_current_history(history)
     gw = _resolve_as_of_gw(history, as_of_gw)
-    prior = _resolve_prior_defcon(all_seasons, current_season, min_minutes)
-    probabilities = defcon.calibrated_defcon_count_probabilities(
-        history, gw, min_minutes=min_minutes, prior=prior
-    )
+    if _using_default_snapshots(history, all_seasons, current_season):
+        probabilities = _cached_defcon_probabilities(current_season, gw, min_minutes)
+    else:
+        probabilities = _compute_defcon_probabilities(
+            history, all_seasons, current_season, gw, min_minutes
+        )
     ranked = defcon.flag_defcon_probabilities(
         probabilities,
         min_games=min_games,
@@ -1807,7 +1889,7 @@ def players_defcon_probability_validation(
     through the as-of gameweek. The bins parameter controls the reliability
     diagram and ECE only. Model calibration uses the live model's defaults.
     """
-    if _using_default_validation_snapshots(history, all_seasons, current_season):
+    if _using_default_snapshots(history, all_seasons, current_season):
         return _cached_defcon_probability_validation(bins, min_minutes, season)
     return _compute_defcon_probability_validation(
         history, all_seasons, current_season, bins, min_minutes, season
@@ -1906,7 +1988,7 @@ def clubs_form_validation(
     by the scored as-of gameweek. Historical FDR is excluded because the
     archive does not contain point-in-time FDR revisions.
     """
-    if _using_default_validation_snapshots(history, all_seasons, current_season):
+    if _using_default_snapshots(history, all_seasons, current_season):
         return list(
             _cached_club_form_validation(window, horizon, min_train_rows, season)
         )
@@ -1945,74 +2027,44 @@ def _resolve_team_id(latest: dict, teams: pl.DataFrame) -> int | None:
 def _snapshot_player_metadata(
     snapshot_row: pl.DataFrame,
     teams: pl.DataFrame,
-    fallback_rows: pl.DataFrame,
+    later_rows: pl.DataFrame,
+    *,
+    include_club: bool,
 ) -> _PlayerMetadata | None:
     """Resolve current-season metadata when a player has no rows by cutoff.
 
-    Resolve ``team_id`` and ``team_name`` together from the player's earliest
-    current-season history row when available so a later mid-season transfer
-    does not rewrite earlier cutoffs' club and fixture strips. Fall back to
-    the live players snapshot (mapping ``team`` through ``teams``) when no
-    club can be resolved from history, and prefer the live snapshot for
-    ``web_name`` and ``position``. Return ``None`` when no non-empty
-    ``web_name`` can be resolved from current-season sources.
+    Prefer the live players snapshot for ``web_name`` and ``position``, which
+    only label the player, and fall back to their earliest later row. Resolve
+    the club from the live snapshot only when ``include_club`` is set, because
+    no archived source records a player's club before their first row. Return
+    ``None`` when no non-empty ``web_name`` can be resolved.
     """
-    web_name: str | None = None
-    position: str | None = None
-    team_id: int | None = None
-    team_name: str | None = None
-    labels = fixtures.team_labels(teams)
+    snapshot = {} if snapshot_row.is_empty() else snapshot_row.row(0, named=True)
+    later = {} if later_rows.is_empty() else later_rows.sort("round").row(0, named=True)
 
-    earliest: dict[str, object] | None = None
-    if not fallback_rows.is_empty():
-        sort_cols = ["round"]
-        if "kickoff_time" in fallback_rows.columns:
-            sort_cols.append("kickoff_time")
-        earliest = fallback_rows.sort(sort_cols).row(0, named=True)
-        resolved_team_id = _resolve_team_id(earliest, teams)
-        raw_team_name = earliest.get("team_name")
-        resolved_team_name = (
-            raw_team_name if isinstance(raw_team_name, str) and raw_team_name else None
-        )
-        if resolved_team_id is not None and not labels.is_empty():
-            matched = labels.filter(pl.col("id") == resolved_team_id)
-            if not matched.is_empty():
-                resolved_team_name = cast(str, matched["name"][0])
-        if resolved_team_id is not None or resolved_team_name is not None:
-            team_id = resolved_team_id
-            team_name = resolved_team_name
-
-    if not snapshot_row.is_empty():
-        row = snapshot_row.row(0, named=True)
-        raw_name = row.get("web_name")
-        if isinstance(raw_name, str) and raw_name.strip():
-            web_name = raw_name.strip()
-        raw_type = row.get("element_type")
-        if isinstance(raw_type, int) and not isinstance(raw_type, bool):
-            position = ELEMENT_TYPE_TO_POSITION.get(raw_type)
-        if team_id is None and team_name is None:
-            raw_team = row.get("team")
-            if isinstance(raw_team, int) and not isinstance(raw_team, bool):
-                if not labels.is_empty():
-                    matched = labels.filter(pl.col("id") == raw_team)
-                    if not matched.is_empty():
-                        team_id = raw_team
-                        team_name = cast(str, matched["name"][0])
-                else:
-                    team_id = raw_team
-
-    if earliest is not None:
-        if web_name is None:
-            raw_name = earliest.get("web_name")
-            if isinstance(raw_name, str) and raw_name.strip():
-                web_name = raw_name.strip()
-        if position is None:
-            raw_pos = earliest.get("position")
-            if isinstance(raw_pos, str) and raw_pos:
-                position = raw_pos
-
+    web_name = next(
+        (
+            name.strip()
+            for name in (snapshot.get("web_name"), later.get("web_name"))
+            if isinstance(name, str) and name.strip()
+        ),
+        None,
+    )
     if web_name is None:
         return None
+    position = ELEMENT_TYPE_TO_POSITION.get(
+        cast(int, snapshot.get("element_type"))
+    ) or cast(str | None, later.get("position"))
+
+    team_id = cast(int | None, snapshot.get("team")) if include_club else None
+    team_name: str | None = None
+    labels = fixtures.team_labels(teams)
+    if team_id is not None and not labels.is_empty():
+        matched = labels.filter(pl.col("id") == team_id)
+        if matched.is_empty():
+            team_id = None
+        else:
+            team_name = cast(str, matched["name"][0])
     return _PlayerMetadata(
         web_name=web_name,
         position=position,
@@ -2041,9 +2093,14 @@ def player_detail(
     ``element`` is the current-season FPL id; the player is tracked across
     seasons by their stable ``code``. Rolling figures use a trailing ``window``.
     Resolve the cutoff within the selected season, keeping the live-history
-    limit for current-season requests. Known current-season players without
-    gameweek rows by the cutoff return metadata-only detail with empty
-    ``gameweeks``.
+    limit for current-season requests.
+
+    Known current-season players without gameweek rows by the cutoff return
+    metadata-only detail with empty ``gameweeks``. Omitting ``as_of_gw`` fills
+    their club and upcoming fixtures from the live snapshot. An explicit
+    ``as_of_gw`` leaves ``team_name`` null and ``next_fixtures`` empty, because
+    their club is then only knowable from later data. Name, position, and the
+    live snapshot fields stay present-day in both cases.
     """
     selected_season = season or current_season
     is_current_season = selected_season == current_season
@@ -2118,7 +2175,9 @@ def player_detail(
     if season_history.is_empty():
         if not is_current_season:
             raise HTTPException(status_code=404, detail="Season not found for player")
-        metadata = _snapshot_player_metadata(snapshot_row, teams, current)
+        metadata = _snapshot_player_metadata(
+            snapshot_row, teams, current, include_club=as_of_gw is None
+        )
         if metadata is None:
             raise HTTPException(status_code=404, detail="Season not found for player")
         if selected_season not in available_seasons:
@@ -2174,12 +2233,13 @@ def player_detail(
         point_in_time_fixtures = _resolve_fixtures_as_of(
             fixtures_data, fixture_snapshots, gw
         )
-        upcoming_by_team = fixtures.team_upcoming_fixtures(
+        upcoming = fixtures.team_upcoming_fixtures(
             point_in_time_fixtures, teams, gw, DEFAULT_FDR_HORIZON
-        )
+        ).filter(pl.col("team") == metadata.team_id)
         next_fixtures = [
             UpcomingFixture(**item)
-            for item in upcoming_by_team.get(metadata.team_id, [])
+            for items in upcoming["next_fixtures"].to_list()
+            for item in items
         ]
 
     live_status = (

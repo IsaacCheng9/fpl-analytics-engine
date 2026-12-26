@@ -9,7 +9,9 @@ from pathlib import Path
 import polars as pl
 import pytest
 import requests
+from fastapi import Request
 from fastapi.testclient import TestClient
+from polars.testing import assert_frame_equal
 
 from fpl_analytics_engine import api, data, defcon, form
 
@@ -20,6 +22,8 @@ DGW_CONTEXT_FIXTURE = (
     / "test"
     / "dgwNullFdrContext.json"
 )
+# Mark a pick field to delete, as distinct from an explicit null.
+_MISSING = object()
 
 
 def _game(
@@ -463,6 +467,73 @@ def test_fpl_team_ignores_invalid_automatic_subs(
     assert body["autosubs_reverted"] == 0
     assert all(pick["element"] == pick["squad_position"] for pick in body["picks"])
     assert body["picks"][0]["multiplier"] == 1
+
+
+@pytest.mark.parametrize("picks", [None, "invalid", {"element": 1}])
+def test_fpl_team_rejects_missing_or_non_list_picks(
+    client: TestClient, picks: object
+) -> None:
+    api.app.dependency_overrides[api.get_entry_picks_fetcher] = lambda: (
+        lambda _entry_id, _event: {"picks": picks}
+    )
+
+    assert client.get("/fpl-team/123").status_code == 502
+
+
+@pytest.mark.parametrize("pick", [None, "invalid", 1, [], {}])
+def test_fpl_team_rejects_malformed_pick_entries(
+    client: TestClient, pick: object
+) -> None:
+    api.app.dependency_overrides[api.get_entry_picks_fetcher] = lambda: (
+        lambda _entry_id, _event: {"picks": [*_finalised_picks()[:14], pick]}
+    )
+
+    response = client.get("/fpl-team/123")
+
+    assert response.status_code == 502
+    assert response.json() == {"detail": "FPL picks payload is invalid"}
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        (field, value)
+        for field in ("element", "position", "multiplier")
+        for value in (_MISSING, None, True, False, "1", 1.0, 1.5, [1], -1, 2**63)
+    ]
+    + [("element", 0), ("position", 0)]
+    + [
+        (field, value)
+        for field in ("is_captain", "is_vice_captain")
+        for value in (_MISSING, None, "false", "true", 0, 1, [])
+    ],
+)
+def test_fpl_team_rejects_malformed_pick_fields(
+    client: TestClient, field: str, value: object
+) -> None:
+    picks = _finalised_picks()
+    if value is _MISSING:
+        del picks[-1][field]
+    else:
+        picks[-1][field] = value
+    api.app.dependency_overrides[api.get_entry_picks_fetcher] = lambda: (
+        lambda _entry_id, _event: {"picks": picks}
+    )
+
+    response = client.get("/fpl-team/123")
+
+    assert response.status_code == 502
+    assert response.json() == {"detail": "FPL picks payload is invalid"}
+
+
+def test_fpl_team_rejects_duplicate_elements(client: TestClient) -> None:
+    picks = _finalised_picks()
+    picks[-1]["element"] = picks[0]["element"]
+    api.app.dependency_overrides[api.get_entry_picks_fetcher] = lambda: (
+        lambda _entry_id, _event: {"picks": picks}
+    )
+
+    assert client.get("/fpl-team/123").status_code == 502
 
 
 @pytest.mark.parametrize(
@@ -2173,6 +2244,7 @@ def test_default_snapshot_caches_validation_and_prior_rates(
 ) -> None:
     api._cached_prior_rates.cache_clear()
     api._cached_prior_defcon.cache_clear()
+    api._cached_defcon_probabilities.cache_clear()
     api._cached_form_validation.cache_clear()
     api._cached_defcon_probability_validation.cache_clear()
     api._cached_club_form_validation.cache_clear()
@@ -2222,6 +2294,90 @@ def test_default_snapshot_caches_validation_and_prior_rates(
         assert first.status_code == 200
         assert second.json() == first.json()
         assert api._cached_club_form_validation.cache_info().hits == 1
+
+
+def test_default_snapshot_caches_defcon_probabilities_without_changing_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def offline_bootstrap() -> dict:
+        raise requests.ConnectionError("offline")
+
+    monkeypatch.setattr(api.fpl_client, "get_fpl_bootstrap_live", offline_bootstrap)
+    api._cached_defcon_probabilities.cache_clear()
+    fits: list[tuple[int, int]] = []
+    original = defcon.calibrated_defcon_count_probabilities
+
+    def record_fit(history, as_of_gw, *, min_minutes, **kwargs):
+        fits.append((as_of_gw, min_minutes))
+        return original(history, as_of_gw, min_minutes=min_minutes, **kwargs)
+
+    def reject_binary(*args, **kwargs):
+        raise AssertionError("The live endpoint must not fit the binary model")
+
+    season = api._current_season()
+    history = api._load_history()
+    latest = api._latest_gw(history)
+    expected = {
+        (gw, minutes): original(
+            history,
+            gw,
+            min_minutes=minutes,
+            prior=api._prior_defcon(api._load_all_seasons(), season, minutes),
+        )
+        for gw, minutes in ((latest, 60), (latest - 1, 60), (latest, 0))
+    }
+    monkeypatch.setattr(defcon, "calibrated_defcon_count_probabilities", record_fit)
+    monkeypatch.setattr(defcon, "defcon_probabilities", reject_binary)
+
+    url = "/players/defcon-probability"
+    with TestClient(api.app) as default_client:
+        first = default_client.get(url)
+        assert first.status_code == 200
+        # Post-processing, live overlays, and the resolved default gameweek
+        # all share one fit.
+        filtered = default_client.get(url, params={"position": "DEF", "top_k": 3})
+        assert (
+            filtered.json()
+            == [row for row in first.json() if row["position"] == "DEF"][:3]
+        )
+        explicit = default_client.get(url, params={"as_of_gw": latest})
+        assert explicit.status_code == 200
+        assert default_client.get(url).json() == first.json()
+        assert fits == [(latest, 60)]
+        assert api._cached_defcon_probabilities.cache_info().hits == 3
+
+        # Each gameweek and minutes threshold is a separate entry.
+        previous = default_client.get(url, params={"as_of_gw": latest - 1})
+        any_minutes = default_client.get(url, params={"min_minutes": 0})
+        assert fits == [(latest, 60), (latest - 1, 60), (latest, 0)]
+
+    for (gw, minutes), response in zip(
+        expected, (first, previous, any_minutes), strict=True
+    ):
+        full = expected[(gw, minutes)]
+        # Allow float noise: Polars sums unordered groups in varying order.
+        assert_frame_equal(
+            api._cached_defcon_probabilities(season, gw, minutes),
+            full.drop("binary_prob"),
+            check_row_order=False,
+            check_exact=False,
+            rel_tol=1e-12,
+            abs_tol=1e-12,
+        )
+        probabilities = dict(full.select("element", "prob").iter_rows())
+        assert {row["element"]: row["prob"] for row in response.json()} == (
+            pytest.approx(probabilities, rel=1e-12, abs=1e-12)
+        )
+
+
+def test_overridden_history_bypasses_the_defcon_probability_cache(
+    client: TestClient,
+) -> None:
+    api._cached_defcon_probabilities.cache_clear()
+
+    assert client.get("/players/defcon-probability").status_code == 200
+
+    assert api._cached_defcon_probabilities.cache_info().currsize == 0
 
 
 def test_clubs_form_and_player_endpoints_expose_next_fixtures(
@@ -3682,6 +3838,13 @@ def test_live_bootstrap_coalesces_cold_fetches_and_serves_stale_while_refreshing
 
     # Cold start: two concurrent callers coalesce into one upstream fetch.
     cold_results: list[pl.DataFrame] = []
+
+    def load_players(*, expected_failed: bool = False) -> pl.DataFrame:
+        live = api._load_live_bootstrap(slow_bootstrap)
+        assert live.players is not None
+        assert live.failed is expected_failed
+        return live.players
+
     waiter_entered = threading.Event()
     orig_wait = api._LIVE_BOOTSTRAP_CONDITION.wait
 
@@ -3692,7 +3855,7 @@ def test_live_bootstrap_coalesces_cold_fetches_and_serves_stale_while_refreshing
     monkeypatch.setattr(api._LIVE_BOOTSTRAP_CONDITION, "wait", traced_wait)
 
     def run_cold() -> None:
-        cold_results.append(api._load_live_players_snapshot(slow_bootstrap))
+        cold_results.append(load_players())
 
     t1 = threading.Thread(target=run_cold)
     t2 = threading.Thread(target=run_cold)
@@ -3713,21 +3876,142 @@ def test_live_bootstrap_coalesces_cold_fetches_and_serves_stale_while_refreshing
     warm_result: list[pl.DataFrame] = []
 
     def run_warm_refresh() -> None:
-        warm_result.append(api._load_live_players_snapshot(slow_bootstrap))
+        warm_result.append(load_players())
 
     refresher = threading.Thread(target=run_warm_refresh)
     refresher.start()
     assert warm_started.wait(timeout=5)
 
-    non_blocking = api._load_live_players_snapshot(slow_bootstrap)
+    non_blocking = load_players(expected_failed=True)
     assert non_blocking["now_cost"].to_list() == [76]
     assert calls == 2
 
     warm_release.set()
     refresher.join(timeout=5)
     assert warm_result[0]["now_cost"].to_list() == [79]
-    assert api._load_live_players_snapshot(slow_bootstrap)["now_cost"].to_list() == [79]
+    assert load_players()["now_cost"].to_list() == [79]
     assert calls == 2
+
+
+def test_live_dependencies_flag_stale_data_during_inflight_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(api.time, "monotonic", lambda: clock["now"])
+    calls = 0
+    refresh_started = threading.Event()
+    refresh_release = threading.Event()
+
+    def bootstrap() -> dict:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return {
+                "elements": [{"id": 1, "now_cost": 76}],
+                "events": [_event(2, "2026-08-21T17:30:00Z", next_=True)],
+            }
+        refresh_started.set()
+        assert refresh_release.wait(timeout=5)
+        return {
+            "elements": [{"id": 1, "now_cost": 79}],
+            "events": [_event(3, "2026-08-28T17:30:00Z", next_=True)],
+        }
+
+    initial_req = Request({"type": "http"})
+    initial_players = api.get_players_snapshot(initial_req, bootstrap)
+    assert initial_players["now_cost"].to_list() == [76]
+    assert getattr(initial_req.state, "live_data_degraded", False) is False
+
+    clock["now"] += api.LIVE_BOOTSTRAP_TTL_SECONDS + 1
+    refresher_outcome: list[tuple[int, bool]] = []
+
+    def run_refresh() -> None:
+        req = Request({"type": "http"})
+        players = api.get_players_snapshot(req, bootstrap)
+        refresher_outcome.append(
+            (
+                int(players["now_cost"][0]),
+                getattr(req.state, "live_data_degraded", False),
+            )
+        )
+
+    refresher = threading.Thread(target=run_refresh)
+    refresher.start()
+    try:
+        assert refresh_started.wait(timeout=5)
+
+        players_req = Request({"type": "http"})
+        events_req = Request({"type": "http"})
+        stale_players = api.get_players_snapshot(players_req, bootstrap)
+        stale_events = api.get_events(events_req, bootstrap)
+
+        assert stale_players["now_cost"].to_list() == [76]
+        assert getattr(players_req.state, "live_data_degraded", False) is True
+        assert stale_events["id"].to_list() == [2]
+        assert getattr(events_req.state, "live_data_degraded", False) is True
+    finally:
+        refresh_release.set()
+        refresher.join(timeout=5)
+
+    assert refresher_outcome == [(79, False)]
+
+    recovered_req = Request({"type": "http"})
+    recovered_players = api.get_players_snapshot(recovered_req, bootstrap)
+    assert recovered_players["now_cost"].to_list() == [79]
+    assert getattr(recovered_req.state, "live_data_degraded", False) is False
+
+
+def test_live_dependencies_flag_only_degraded_data(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    disk_players = pl.DataFrame({"id": [1], "now_cost": [70]})
+    disk_events = pl.DataFrame([_event(1, "2026-08-14T17:30:00Z", next_=True)])
+    monkeypatch.setattr(api, "_load_players_snapshot", lambda: disk_players)
+    monkeypatch.setattr(api, "_load_events", lambda: disk_events)
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(api.time, "monotonic", lambda: clock["now"])
+    live_events: list[dict] = [_event(2, "2026-08-21T17:30:00Z", next_=True)]
+    state: dict[str, dict | None] = {"payload": None}
+
+    def bootstrap() -> dict:
+        payload = state["payload"]
+        if payload is None:
+            raise requests.ConnectionError("offline")
+        return payload
+
+    def load() -> tuple[int, bool, int, bool]:
+        """Return each dependency's value with whether it flagged the request."""
+        players_request = Request({"type": "http"})
+        events_request = Request({"type": "http"})
+        players = api.get_players_snapshot(players_request, bootstrap)
+        events = api.get_events(events_request, bootstrap)
+        return (
+            players["now_cost"][0],
+            getattr(players_request.state, "live_data_degraded", False),
+            events["id"][0],
+            getattr(events_request.state, "live_data_degraded", False),
+        )
+
+    # A cold outage serves disk data, including during the error backoff.
+    assert load() == (70, True, 1, True)
+    assert load() == (70, True, 1, True)
+
+    # Recovery clears the flag, and it stays clear on cache hits.
+    clock["now"] += api.LIVE_BOOTSTRAP_ERROR_BACKOFF_SECONDS + 1
+    state["payload"] = _live_bootstrap(live_events)
+    assert load() == (100, False, 2, False)
+    assert load() == (100, False, 2, False)
+
+    # A failed refresh serves the last good live data but flags it as stale.
+    clock["now"] += api.LIVE_BOOTSTRAP_TTL_SECONDS + 1
+    state["payload"] = None
+    assert load() == (100, True, 2, True)
+    assert load() == (100, True, 2, True)
+
+    # Unusable events only degrade the views that read them.
+    clock["now"] += api.LIVE_BOOTSTRAP_ERROR_BACKOFF_SECONDS + 1
+    state["payload"] = _live_bootstrap([])
+    assert load() == (100, False, 1, True)
 
 
 def test_historical_endpoints_never_fill_snapshot_gaps_with_current_fixtures(
@@ -3999,13 +4283,13 @@ def test_player_detail_returns_metadata_only_for_snapshot_player_without_history
     )
 
     # Returning player with prior archived seasons (matched by code) and no
-    # current-season rows yet.
-    returning = historical_client.get("/players/70", params={"as_of_gw": 1})
+    # current-season rows yet. Omitting as_of_gw overlays the live club.
+    returning = historical_client.get("/players/70")
     assert returning.status_code == 200
     returning_body = returning.json()
     assert returning_body["element"] == 70
     assert returning_body["code"] == 500
-    assert returning_body["as_of_gw"] == 1
+    assert returning_body["as_of_gw"] == 2
     assert returning_body["web_name"] == "ReturningSaka"
     assert returning_body["position"] == "MID"
     assert returning_body["team_name"] == "Arsenal"
@@ -4013,7 +4297,7 @@ def test_player_detail_returns_metadata_only_for_snapshot_player_without_history
     assert returning_body["available_seasons"] == ["2024-25", "2025-26", "2026-27"]
     assert returning_body["gameweeks"] == []
     assert [s["season"] for s in returning_body["seasons"]] == ["2024-25", "2025-26"]
-    assert [f["gw"] for f in returning_body["next_fixtures"]] == [2, 3]
+    assert [f["gw"] for f in returning_body["next_fixtures"]] == [3]
     assert returning_body["next_fixtures"][0]["opponent_short_name"] == "CHE"
     assert returning_body["status"] == "d"
     assert returning_body["chance_of_playing_next_round"] == 75
@@ -4024,7 +4308,7 @@ def test_player_detail_returns_metadata_only_for_snapshot_player_without_history
     assert returning_body["direct_freekicks_order"] is None
 
     # Brand-new signing with zero rows across every season.
-    brand_new = historical_client.get("/players/99", params={"as_of_gw": 1})
+    brand_new = historical_client.get("/players/99")
     assert brand_new.status_code == 200
     brand_new_body = brand_new.json()
     assert brand_new_body["element"] == 99
@@ -4034,9 +4318,24 @@ def test_player_detail_returns_metadata_only_for_snapshot_player_without_history
     assert brand_new_body["available_seasons"] == ["2026-27"]
     assert brand_new_body["gameweeks"] == []
     assert brand_new_body["seasons"] == []
-    assert [f["gw"] for f in brand_new_body["next_fixtures"]] == [2, 3]
+    assert [f["gw"] for f in brand_new_body["next_fixtures"]] == [3]
     assert brand_new_body["next_fixtures"][0]["opponent_short_name"] == "ARS"
     assert brand_new_body["direct_freekicks_order"] == 1
+
+    # An explicit cutoff, even the latest gameweek, must not reveal the club
+    # or fixtures that only the present-day snapshot knows.
+    for element, live_body in ((70, returning_body), (99, brand_new_body)):
+        for as_of_gw in (1, 2):
+            response = historical_client.get(
+                f"/players/{element}", params={"as_of_gw": as_of_gw}
+            )
+            assert response.status_code == 200
+            assert response.json() == {
+                **live_body,
+                "as_of_gw": as_of_gw,
+                "team_name": None,
+                "next_fixtures": [],
+            }
 
     # Future cutoff validation and archived/unknown 404s remain enforced.
     assert (
@@ -4096,18 +4395,28 @@ def test_player_detail_returns_metadata_only_before_players_first_gw_row(
     assert body["as_of_gw"] == 1
     assert body["web_name"] == "Saka"
     assert body["position"] == "MID"
-    assert body["team_name"] == "Arsenal"
     assert body["gameweeks"] == []
     assert [s["season"] for s in body["seasons"]] == ["2024-25", "2025-26"]
-    assert [f["gw"] for f in body["next_fixtures"]] == [2]
+    # The club is only known from the later GW2 row and the live snapshot.
+    assert body["team_name"] is None
+    assert body["next_fixtures"] == []
 
-    # GW2 returns the actual gameweek row as normal.
+    # GW2 returns the actual gameweek row and its club as normal.
     gw2 = historical_client.get("/players/7", params={"as_of_gw": 2})
     assert gw2.status_code == 200
     assert [row["round"] for row in gw2.json()["gameweeks"]] == [2]
+    assert gw2.json()["team_name"] is not None
 
-    # A later mid-season transfer in the live snapshot must not rewrite the
-    # player's pre-debut club or upcoming fixtures at earlier cutoffs.
+    # Without a snapshot row, the later history only labels the player.
+    api.app.dependency_overrides[api.get_players_snapshot] = pl.DataFrame
+    unlisted = historical_client.get("/players/7", params={"as_of_gw": 1})
+    assert unlisted.status_code == 200
+    assert unlisted.json()["web_name"] == gw2.json()["web_name"]
+    assert unlisted.json()["position"] == gw2.json()["position"]
+    assert unlisted.json()["team_name"] is None
+    assert unlisted.json()["next_fixtures"] == []
+
+    # A later transfer in the live snapshot must not change earlier cutoffs.
     transferred_players = pl.DataFrame(
         {
             "id": [7],
@@ -4140,11 +4449,8 @@ def test_player_detail_returns_metadata_only_before_players_first_gw_row(
     gw1_transferred = historical_client.get("/players/7", params={"as_of_gw": 1})
     assert gw1_transferred.status_code == 200
     transferred_body = gw1_transferred.json()
-    assert transferred_body["team_name"] == "Arsenal"
-    assert [f["opponent_short_name"] for f in transferred_body["next_fixtures"]] == [
-        "LEE"
-    ]
-    assert transferred_body["next_fixtures"][0]["fdr"] == 2
+    assert transferred_body["team_name"] is None
+    assert transferred_body["next_fixtures"] == []
 
     # Archived season without rows at the requested cutoff still returns 404.
     archived_no_gw1 = archived.filter(
@@ -4192,10 +4498,9 @@ def test_default_snapshot_player_detail_before_first_appearance_returns_metadata
         assert body["as_of_gw"] == 1
         assert body["web_name"] == late_name
         assert body["position"] is not None
-        assert body["team_name"] is not None
+        assert body["team_name"] is None
         assert body["gameweeks"] == []
-        assert len(body["next_fixtures"]) > 0
-        assert body["next_fixtures"][0]["gw"] >= 2
+        assert body["next_fixtures"] == []
         assert body["selected_season"] not in {s["season"] for s in body["seasons"]}
         assert body["selected_season"] in body["available_seasons"]
 

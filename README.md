@@ -310,6 +310,7 @@ non-commercial use.
 | --- | --- | --- |
 | Form, DefCon, and club metrics | Archived, finalised gameweeks | Yes |
 | FDR and fixture strips in analytical views | That gameweek's snapshot, or the latest fixtures for seasons without snapshots | Yes, gaps in a snapshot archive show no FDR or fixtures |
+| Club and fixtures in player detail before a player's first archived gameweek | Live FPL data by default, or left blank when `as_of_gw` is set | Yes |
 | Prices and value ratios in player tables | Live FPL data by default, or the archived price when `as_of_gw` is set | Yes |
 | Ownership, availability, news, yellow cards, and set-piece duties | Live FPL data | No – always present-day |
 | Next gameweek and deadline | Live FPL data | No – always present-day |
@@ -322,7 +323,8 @@ non-commercial use.
   next gameweek as soon as a deadline passes. The deployed app also caches
   player and metadata responses at the edge for 15 minutes, then may serve them
   stale for up to another hour while it refreshes them, so the dashboard can
-  briefly show the previous gameweek.
+  briefly show the previous gameweek. Fallback responses are cached at the edge
+  for only a minute, so live data returns soon after FPL recovers.
 - **Archived data** – updates only after a data refresh and redeployment
 - **Squad picks** – transfers made since the deadline do not appear. Automatic
   substitutions are undone, so the starting XI matches the manager's selection

@@ -1,5 +1,6 @@
 """Fetch raw data from the Fantasy Premier League API."""
 
+import threading
 import time
 from typing import cast
 
@@ -14,10 +15,25 @@ REQUEST_TIMEOUT_SECONDS = 10
 LIVE_BOOTSTRAP_TIMEOUT_SECONDS = 3.0
 MAX_RETRIES = 3
 RETRY_BACKOFF_SECONDS = 2.0
+# Team imports block an interactive request, so bound each stalled gameweek
+# picks fetch to about 8.5 seconds (two attempts and one backoff) instead of a
+# bulk fetch's 36 seconds or more.
+ENTRY_PICKS_TIMEOUT_SECONDS = 4.0
+ENTRY_PICKS_MAX_RETRIES = 2
+ENTRY_PICKS_RETRY_BACKOFF_SECONDS = 0.5
 # Identify as a browser; the FPL API rejects some default client user agents.
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; fpl-analytics-engine/0.1)"}
-# Reuse one HTTP session so archival runs share pooled keep-alive connections.
-SESSION = requests.Session()
+# Keep one HTTP session per thread: requests.Session is not thread-safe, but
+# reusing it lets archival runs share pooled keep-alive connections.
+_THREAD_LOCAL = threading.local()
+
+
+def _get_session() -> requests.Session:
+    """Return the calling thread's HTTP session, creating it on first use."""
+    session = getattr(_THREAD_LOCAL, "session", None)
+    if session is None:
+        session = _THREAD_LOCAL.session = requests.Session()
+    return session
 
 
 def _is_retryable(exc: requests.RequestException) -> bool:
@@ -35,6 +51,7 @@ def _get_json(
     *,
     timeout: float = REQUEST_TIMEOUT_SECONDS,
     max_retries: int = MAX_RETRIES,
+    backoff: float = RETRY_BACKOFF_SECONDS,
 ) -> dict:
     """Fetch and decode a JSON payload from the FPL API.
 
@@ -46,6 +63,8 @@ def _get_json(
         url: The fully-qualified endpoint URL to request.
         timeout: Request timeout in seconds.
         max_retries: Maximum number of attempts (must be at least 1).
+        backoff: Seconds to wait after the first failure, growing linearly
+            with each further attempt.
 
     Returns:
         The decoded JSON response.
@@ -59,13 +78,13 @@ def _get_json(
         raise ValueError("max_retries must be at least 1")
     for attempt in range(1, max_retries + 1):
         try:
-            response = SESSION.get(url, headers=HEADERS, timeout=timeout)
+            response = _get_session().get(url, headers=HEADERS, timeout=timeout)
             response.raise_for_status()
             return response.json()
         except requests.RequestException as exc:
             if attempt == max_retries or not _is_retryable(exc):
                 raise
-            time.sleep(RETRY_BACKOFF_SECONDS * attempt)
+            time.sleep(backoff * attempt)
     # Unreachable: the loop always returns or raises, but satisfies the checker.
     raise RuntimeError(f"Failed to fetch {url} after {max_retries} attempts")
 
@@ -125,6 +144,9 @@ def get_fixtures() -> list[dict]:
 def get_entry_event_picks(entry_id: int, event: int) -> dict:
     """Fetch the public picks for an FPL entry and completed gameweek.
 
+    Use a tighter timeout and retry budget than bulk fetches, because a user
+    is waiting on the response.
+
     Args:
         entry_id: Public FPL entry/team identifier.
         event: Gameweek number to fetch picks for.
@@ -132,7 +154,12 @@ def get_entry_event_picks(entry_id: int, event: int) -> dict:
     Returns:
         The decoded picks payload for the requested entry and gameweek.
     """
-    return _get_json(ENTRY_EVENT_PICKS_ENDPOINT.format(entry_id=entry_id, event=event))
+    return _get_json(
+        ENTRY_EVENT_PICKS_ENDPOINT.format(entry_id=entry_id, event=event),
+        timeout=ENTRY_PICKS_TIMEOUT_SECONDS,
+        max_retries=ENTRY_PICKS_MAX_RETRIES,
+        backoff=ENTRY_PICKS_RETRY_BACKOFF_SECONDS,
+    )
 
 
 if __name__ == "__main__":

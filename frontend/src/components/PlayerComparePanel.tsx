@@ -113,8 +113,11 @@ export function PlayerComparePanel({
 			(player) => player.element === leftElement,
 		);
 		const form = formPlayers.find((player) => player.element === leftElement);
+		// Trust a loaded detail's null club: it is unknown as of this gameweek,
+		// so the present-day option must not fill it in.
 		const teamName =
-			form?.team_name ?? leftDetail?.team_name ?? option?.team_name;
+			form?.team_name ??
+			(leftDetail ? leftDetail.team_name : option?.team_name);
 		return {
 			option,
 			form,
@@ -139,8 +142,11 @@ export function PlayerComparePanel({
 			(player) => player.element === rightElement,
 		);
 		const form = formPlayers.find((player) => player.element === rightElement);
+		// Trust a loaded detail's null club: it is unknown as of this gameweek,
+		// so the present-day option must not fill it in.
 		const teamName =
-			form?.team_name ?? rightDetail?.team_name ?? option?.team_name;
+			form?.team_name ??
+			(rightDetail ? rightDetail.team_name : option?.team_name);
 		return {
 			option,
 			form,

@@ -3,12 +3,14 @@
 import importlib
 import subprocess
 import sys
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import quote
 
 import polars as pl
 import pytest
+import requests
 from fastapi.testclient import TestClient
 
 from fpl_analytics_engine import api as backend_api
@@ -287,9 +289,244 @@ def test_vercel_live_overlay_routes_use_short_cdn_cache(
     response = client.get(path)
 
     assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/json")
     assert response.headers[vercel_entrypoint.CDN_CACHE_HEADER] == (
         vercel_entrypoint.LIVE_OVERLAY_CDN_CACHE_CONTROL
     )
+
+
+def _live_bootstrap() -> dict:
+    return {
+        "elements": _players_snapshot().to_dicts(),
+        "events": [
+            {
+                "id": 2,
+                "deadline_time": "2026-08-21T17:30:00Z",
+                "is_current": False,
+                "is_next": True,
+            }
+        ],
+    }
+
+
+@pytest.fixture
+def bootstrap_client(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> tuple[TestClient, dict]:
+    """Serve live data from a fake bootstrap whose outage tests can toggle."""
+    state = {"offline": False}
+
+    def bootstrap() -> dict:
+        if state["offline"]:
+            raise requests.ConnectionError("offline")
+        return _live_bootstrap()
+
+    overrides = backend_api.app.dependency_overrides
+    del overrides[backend_api.get_players_snapshot]
+    del overrides[backend_api.get_events]
+    overrides[backend_api.get_bootstrap_fetcher] = lambda: bootstrap
+    monkeypatch.setattr(backend_api, "_load_players_snapshot", _players_snapshot)
+    monkeypatch.setattr(
+        backend_api, "_load_events", lambda: pl.DataFrame(_live_bootstrap()["events"])
+    )
+    return client, state
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api",
+        "/api/",
+        "/api/players/form",
+        "/api/players/defcon",
+        "/api/players/defcon-probability",
+        "/api/players/current-context",
+        "/api/players/1",
+        "/api/players/1?as_of_gw=1",
+    ],
+)
+def test_vercel_shortens_cdn_cache_only_during_live_outages(
+    bootstrap_client: tuple[TestClient, dict], path: str
+) -> None:
+    client, state = bootstrap_client
+    header = vercel_entrypoint.CDN_CACHE_HEADER
+
+    healthy = client.get(path)
+    assert healthy.status_code == 200
+    assert healthy.headers[header] == (
+        "public, max-age=900, stale-while-revalidate=3600"
+    )
+
+    state["offline"] = True
+    backend_api._clear_live_bootstrap_cache()
+    degraded = client.get(path)
+    assert degraded.status_code == 200
+    assert degraded.headers[header] == "public, max-age=60, stale-while-revalidate=60"
+    # Only the edge policy differs, so the fallback leaks no extra headers.
+    assert degraded.json() == healthy.json()
+    assert degraded.headers.keys() == healthy.headers.keys()
+
+    state["offline"] = False
+    backend_api._clear_live_bootstrap_cache()
+    assert client.get(path).headers == healthy.headers
+
+
+def test_vercel_built_frontend_redirects_bare_api_without_caching_redirect(
+    tmp_path: Path, bootstrap_client: tuple[TestClient, dict]
+) -> None:
+    _, state = bootstrap_client
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("<div id='root'></div>", encoding="utf-8")
+    built_client = TestClient(vercel_entrypoint.create_app(dist))
+    header = vercel_entrypoint.CDN_CACHE_HEADER
+
+    bare = built_client.get("/api", follow_redirects=False)
+    assert bare.status_code == 307
+    assert bare.headers["location"] == "/api/"
+    assert header not in bare.headers
+
+    with_query = built_client.get(
+        "/api?season=2025-26&view=summary", follow_redirects=False
+    )
+    assert with_query.status_code == 307
+    assert with_query.headers["location"] == "/api/?season=2025-26&view=summary"
+    assert header not in with_query.headers
+
+    healthy = built_client.get("/api")
+    assert healthy.status_code == 200
+    assert healthy.json()["latest_gw"] == 1
+    assert healthy.headers[header] == vercel_entrypoint.LIVE_OVERLAY_CDN_CACHE_CONTROL
+
+    state["offline"] = True
+    backend_api._clear_live_bootstrap_cache()
+    degraded = built_client.get("/api")
+    assert degraded.status_code == 200
+    assert degraded.json() == healthy.json()
+    assert degraded.headers[header] == vercel_entrypoint.DEGRADED_CDN_CACHE_CONTROL
+
+    state["offline"] = False
+    backend_api._clear_live_bootstrap_cache()
+    assert built_client.get("/api").headers == healthy.headers
+
+
+@pytest.mark.parametrize("with_dist", [False, True])
+@pytest.mark.parametrize("path", ["/api", "/api/", "/api/players/form"])
+def test_vercel_outage_caching_works_with_and_without_built_frontend(
+    tmp_path: Path,
+    bootstrap_client: tuple[TestClient, dict],
+    with_dist: bool,
+    path: str,
+) -> None:
+    _, state = bootstrap_client
+    dist = tmp_path / "dist"
+    if with_dist:
+        dist.mkdir()
+        (dist / "index.html").write_text("<div id='root'></div>", encoding="utf-8")
+    app_client = TestClient(vercel_entrypoint.create_app(dist))
+    header = vercel_entrypoint.CDN_CACHE_HEADER
+
+    healthy = app_client.get(path)
+    assert healthy.status_code == 200
+    assert healthy.headers["content-type"].startswith("application/json")
+    assert healthy.headers[header] == vercel_entrypoint.LIVE_OVERLAY_CDN_CACHE_CONTROL
+
+    state["offline"] = True
+    backend_api._clear_live_bootstrap_cache()
+    degraded = app_client.get(path)
+    assert degraded.status_code == 200
+    assert degraded.json() == healthy.json()
+    assert degraded.headers[header] == vercel_entrypoint.DEGRADED_CDN_CACHE_CONTROL
+
+    if with_dist:
+        root = app_client.get("/")
+        assert root.status_code == 200
+        assert "<div id='root'></div>" in root.text
+        assert root.headers[header] == vercel_entrypoint.CDN_CACHE_CONTROL
+
+    state["offline"] = False
+    backend_api._clear_live_bootstrap_cache()
+    assert app_client.get(path).headers == healthy.headers
+
+
+def test_vercel_shortens_cdn_cache_during_inflight_expired_bootstrap_refresh(
+    bootstrap_client: tuple[TestClient, dict],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _ = bootstrap_client
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(backend_api.time, "monotonic", lambda: clock["now"])
+
+    calls = 0
+    refresh_started = threading.Event()
+    refresh_release = threading.Event()
+
+    def slow_bootstrap() -> dict:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return _live_bootstrap()
+        refresh_started.set()
+        assert refresh_release.wait(timeout=5)
+        return _live_bootstrap()
+
+    backend_api.app.dependency_overrides[backend_api.get_bootstrap_fetcher] = lambda: (
+        slow_bootstrap
+    )
+    header = vercel_entrypoint.CDN_CACHE_HEADER
+
+    warm = client.get("/api/players/form")
+    assert warm.status_code == 200
+    assert warm.headers[header] == vercel_entrypoint.LIVE_OVERLAY_CDN_CACHE_CONTROL
+
+    clock["now"] += backend_api.LIVE_BOOTSTRAP_TTL_SECONDS + 1
+    refresh_responses: list[tuple[int, str]] = []
+
+    def run_refresh() -> None:
+        resp = client.get("/api/players/form")
+        refresh_responses.append((resp.status_code, resp.headers[header]))
+
+    refresher = threading.Thread(target=run_refresh)
+    refresher.start()
+    try:
+        assert refresh_started.wait(timeout=5)
+
+        for path in ("/api", "/api/", "/api/players/form"):
+            concurrent = client.get(path)
+            assert concurrent.status_code == 200
+            assert concurrent.headers[header] == (
+                vercel_entrypoint.DEGRADED_CDN_CACHE_CONTROL
+            )
+    finally:
+        refresh_release.set()
+        refresher.join(timeout=5)
+
+    assert refresh_responses == [
+        (200, vercel_entrypoint.LIVE_OVERLAY_CDN_CACHE_CONTROL)
+    ]
+    recovered = client.get("/api/players/form")
+    assert recovered.status_code == 200
+    assert recovered.headers[header] == vercel_entrypoint.LIVE_OVERLAY_CDN_CACHE_CONTROL
+
+
+def test_vercel_outage_keeps_snapshot_and_uncached_policies(
+    bootstrap_client: tuple[TestClient, dict],
+) -> None:
+    client, state = bootstrap_client
+    state["offline"] = True
+    overrides = backend_api.app.dependency_overrides
+    overrides[backend_api.get_entry_picks_fetcher] = lambda: (
+        lambda _entry_id, _event: {"picks": []}
+    )
+
+    snapshot = client.get("/api/clubs/form")
+    team = client.get("/api/fpl-team/123")
+
+    assert snapshot.headers[vercel_entrypoint.CDN_CACHE_HEADER] == (
+        vercel_entrypoint.CDN_CACHE_CONTROL
+    )
+    assert team.status_code == 200
+    assert vercel_entrypoint.CDN_CACHE_HEADER not in team.headers
 
 
 def test_vercel_cdn_cache_policy_handles_query_strings_and_trailing_slashes(

@@ -263,8 +263,13 @@ export function PlayerPanel({
 						</div>
 						{detail ? (
 							<p className="text-sm text-zinc-500 dark:text-zinc-400">
-								{detail.position} - {detail.team_name} - As Of GW{" "}
-								{detail.as_of_gw}
+								{[
+									detail.position,
+									detail.team_name,
+									`As Of GW ${detail.as_of_gw}`,
+								]
+									.filter(Boolean)
+									.join(" - ")}
 							</p>
 						) : null}
 						{showLiveMeta && liveDetail ? (
