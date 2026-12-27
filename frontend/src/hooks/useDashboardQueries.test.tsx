@@ -301,7 +301,7 @@ describe("useDashboardQueries freshness", () => {
 				<DashboardHarness
 					urlState={{
 						...baseState,
-						tab: "form",
+						tab: "defcon",
 						fplTeamId: 123,
 						showSquadView,
 					}}
@@ -320,7 +320,7 @@ describe("useDashboardQueries freshness", () => {
 			}).length;
 		const view = render(renderHarness(false));
 		await waitFor(() => {
-			expect(countRequests(fetchSpy, "/api/players/form")).toBe(1);
+			expect(countRequests(fetchSpy, "/api/players/defcon")).toBe(1);
 		});
 
 		// Open Squad View just before the deadline, then refocus once the older
