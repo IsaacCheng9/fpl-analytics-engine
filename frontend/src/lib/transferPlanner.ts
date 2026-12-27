@@ -32,7 +32,7 @@ const FLOAT_EPSILON = 1e-9;
 
 export type PlannerChip = "none" | "wildcard" | "freehit" | "bboost" | "3xc";
 
-export const PLANNER_CHIPS: readonly PlannerChip[] = [
+const PLANNER_CHIPS: readonly PlannerChip[] = [
 	"none",
 	"wildcard",
 	"freehit",
@@ -124,11 +124,7 @@ function isPlayingPosition(
 
 export function isPlannerChip(value: unknown): value is PlannerChip {
 	return (
-		value === "none" ||
-		value === "wildcard" ||
-		value === "freehit" ||
-		value === "bboost" ||
-		value === "3xc"
+		typeof value === "string" && PLANNER_CHIPS.includes(value as PlannerChip)
 	);
 }
 
@@ -529,7 +525,7 @@ export function bestLineupProjection(
 	for (let def = MIN_FORMATION_COUNT.DEF; def < DEF.length; def += 1) {
 		for (let mid = MIN_FORMATION_COUNT.MID; mid < MID.length; mid += 1) {
 			const fwd = OUTFIELD_STARTERS - def - mid;
-			if (GK.length < 2 || fwd < MIN_FORMATION_COUNT.FWD || fwd >= FWD.length) {
+			if (fwd < MIN_FORMATION_COUNT.FWD || fwd >= FWD.length) {
 				continue;
 			}
 			const baseTotal = GK[1] + DEF[def] + MID[mid] + FWD[fwd];

@@ -560,6 +560,42 @@ describe("TransferPlanner chips and optimal captaincy", () => {
 		expect(comparisonRow(planner, "Net xPts Change")).toEqual(["-", "+7.4"]);
 	});
 
+	test("formats Bench Boost and Triple Captain labels for free and hit transfers", () => {
+		const { planner } = renderPlanner({ bank: 10, freeTransfers: 1 });
+
+		fireEvent.click(planner.getByRole("button", { name: "Bench Boost" }));
+		choose(planner, "Out 1", /^Player 8 /);
+		choose(planner, "In 1", /^Star /);
+		expect(
+			planner.getByRole("columnheader", { name: "Bench Boost (1 FT)" }),
+		).toBeInTheDocument();
+		expect(comparisonRow(planner, "Hit Cost")).toEqual(["0", "0"]);
+
+		fireEvent.click(planner.getByRole("button", { name: "Add Transfer" }));
+		choose(planner, "Out 2", /^Player 9 /);
+		choose(planner, "In 2", /^Budget /);
+		expect(
+			planner.getByRole("columnheader", { name: "Bench Boost (2, -4)" }),
+		).toBeInTheDocument();
+		expect(comparisonRow(planner, "Hit Cost")).toEqual(["0", "-4 pts"]);
+
+		fireEvent.click(planner.getByRole("button", { name: "Triple Captain" }));
+		expect(
+			planner.getByRole("columnheader", { name: "Triple Captain (2, -4)" }),
+		).toBeInTheDocument();
+		expect(comparisonRow(planner, "Hit Cost")).toEqual(["0", "-4 pts"]);
+		expect(comparisonRow(planner, "Optimal Captain")).toEqual([
+			"Player 1 (3.0)",
+			"Star (8.0 x3)",
+		]);
+
+		fireEvent.click(planner.getByRole("button", { name: "Remove transfer 2" }));
+		expect(
+			planner.getByRole("columnheader", { name: "Triple Captain (1 FT)" }),
+		).toBeInTheDocument();
+		expect(comparisonRow(planner, "Hit Cost")).toEqual(["0", "0"]);
+	});
+
 	test("allows >3 transfers on Wildcard/Free Hit and preserves excess drafts when switching back", () => {
 		const { planner } = renderPlanner({ bank: 10, freeTransfers: 2 });
 
@@ -741,6 +777,24 @@ describe("TransferPlanner persistence and Clear Plan", () => {
 			drafts: [{ outElement: 8, inElement: 22 }],
 		});
 	});
+
+	test("loads a persisted chip-only plan with an empty drafts array into one blank row", () => {
+		const key = "fpl:planner:chip-only";
+		saveTransferPlan(key, { chip: "bboost", drafts: [] });
+
+		const { planner } = renderPlanner({ storageKey: key });
+
+		expect(
+			planner.getByRole("button", { name: "Bench Boost" }),
+		).toHaveAttribute("aria-pressed", "true");
+		expect(planner.getByRole("combobox", { name: "Out 1" })).toHaveValue("");
+		expect(
+			planner.getByRole("columnheader", { name: "Bench Boost" }),
+		).toBeInTheDocument();
+		expect(
+			planner.getByRole("button", { name: "Clear Plan" }),
+		).toBeInTheDocument();
+	});
 });
 
 describe("TransferPlanner external pendingTransfer hook", () => {
@@ -812,6 +866,31 @@ describe("TransferPlanner external pendingTransfer hook", () => {
 			planner.getByLabelText(/Sell \u00a3 price for transfer 1/),
 		).toHaveValue(7.2);
 
+		// Same outElement with inElement: null preserves the existing replacement
+		// while applying an explicit sellingPriceOverride.
+		rerender(
+			<TransferPlanner
+				{...fixtures}
+				bank={5}
+				freeTransfers={2}
+				nextGw={NEXT_GW}
+				pendingTransfer={{
+					outElement: 8,
+					inElement: null,
+					sellingPriceOverride: 6.9,
+					nonce: 3,
+				}}
+				onPendingTransferHandled={onHandled}
+			/>,
+		);
+		expect(onHandled).toHaveBeenCalledTimes(3);
+		expect(planner.getByRole("combobox", { name: "In 1" })).toHaveValue(
+			"Budget - Fulham - MID",
+		);
+		expect(
+			planner.getByLabelText(/Sell \u00a3 price for transfer 1/),
+		).toHaveValue(6.9);
+
 		// New outElement appends up to activeMaxTransfers (3).
 		rerender(
 			<TransferPlanner
@@ -822,7 +901,7 @@ describe("TransferPlanner external pendingTransfer hook", () => {
 				pendingTransfer={{
 					outElement: 9,
 					inElement: 20,
-					nonce: 3,
+					nonce: 4,
 				}}
 				onPendingTransferHandled={onHandled}
 			/>,
@@ -836,7 +915,7 @@ describe("TransferPlanner external pendingTransfer hook", () => {
 				pendingTransfer={{
 					outElement: 10,
 					inElement: 22,
-					nonce: 4,
+					nonce: 5,
 				}}
 				onPendingTransferHandled={onHandled}
 			/>,
@@ -855,12 +934,12 @@ describe("TransferPlanner external pendingTransfer hook", () => {
 				pendingTransfer={{
 					outElement: 13,
 					inElement: 24,
-					nonce: 5,
+					nonce: 6,
 				}}
 				onPendingTransferHandled={onHandled}
 			/>,
 		);
-		expect(onHandled).toHaveBeenCalledTimes(5);
+		expect(onHandled).toHaveBeenCalledTimes(6);
 		expect(planner.getByRole("combobox", { name: "Out 3" })).toHaveValue(
 			"Player 13 - Club 13 - FWD",
 		);
