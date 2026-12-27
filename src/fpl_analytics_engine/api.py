@@ -1930,15 +1930,12 @@ def fpl_team(
         chips_remaining=(
             [
                 FplChipAvailability(
-                    name=name,
-                    label=squad.CHIP_LABELS[name],
-                    expires_gw=(
-                        squad.FIRST_CHIP_SET_FINAL_GW
-                        if planning_gw <= squad.FIRST_CHIP_SET_FINAL_GW
-                        else None
-                    ),
+                    name=chip.name,
+                    label=squad.CHIP_LABELS[chip.name],
+                    expires_gw=chip.expires_gw,
+                    available_from_gw=chip.available_from_gw,
                 )
-                for name in squad.remaining_chips(planning_chips, planning_gw)
+                for chip in squad.remaining_chips(planning_chips, planning_gw)
             ]
             if planning_chips is not None
             else None

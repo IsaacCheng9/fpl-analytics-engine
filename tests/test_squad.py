@@ -3,7 +3,7 @@
 import pytest
 
 from fpl_analytics_engine import squad
-from fpl_analytics_engine.squad import ChipPlay
+from fpl_analytics_engine.squad import ChipPlay, RemainingChip
 
 
 def _transfer(element: int, event: int, cost: int, **overrides: object) -> dict:
@@ -223,19 +223,101 @@ def test_estimate_free_transfers_matches_a_real_hit() -> None:
 @pytest.mark.parametrize(
     ("chips", "planning_gw", "expected"),
     [
-        ([], 2, ["wildcard", "freehit", "bboost", "3xc"]),
-        ([ChipPlay("wildcard", 6), ChipPlay("3xc", 3)], 19, ["freehit", "bboost"]),
+        (
+            [],
+            2,
+            [
+                RemainingChip("wildcard", expires_gw=19),
+                RemainingChip("freehit", expires_gw=19),
+                RemainingChip("bboost", expires_gw=19),
+                RemainingChip("3xc", expires_gw=19),
+            ],
+        ),
+        (
+            [ChipPlay("wildcard", 6), ChipPlay("3xc", 3)],
+            19,
+            [
+                RemainingChip("freehit", expires_gw=19),
+                RemainingChip("bboost", expires_gw=19),
+            ],
+        ),
         # The second set replaces every first-half chip, used or not.
-        ([ChipPlay("wildcard", 19)], 20, ["wildcard", "freehit", "bboost", "3xc"]),
+        (
+            [ChipPlay("wildcard", 19)],
+            20,
+            [
+                RemainingChip("wildcard"),
+                RemainingChip("freehit"),
+                RemainingChip("bboost"),
+                RemainingChip("3xc"),
+            ],
+        ),
+        # A GW19 Free Hit blocks consecutive Free Hit in GW20 until GW21.
+        (
+            [ChipPlay("freehit", 19)],
+            20,
+            [
+                RemainingChip("wildcard"),
+                RemainingChip("freehit", available_from_gw=21),
+                RemainingChip("bboost"),
+                RemainingChip("3xc"),
+            ],
+        ),
+        # Once GW20 has passed, the second-half Free Hit is playable in GW21.
+        (
+            [ChipPlay("freehit", 19)],
+            21,
+            [
+                RemainingChip("wildcard"),
+                RemainingChip("freehit"),
+                RemainingChip("bboost"),
+                RemainingChip("3xc"),
+            ],
+        ),
+        # A GW18 Free Hit does not block the second-half Free Hit in GW20.
+        (
+            [ChipPlay("freehit", 18)],
+            20,
+            [
+                RemainingChip("wildcard"),
+                RemainingChip("freehit"),
+                RemainingChip("bboost"),
+                RemainingChip("3xc"),
+            ],
+        ),
+        # A GW18 Free Hit consumes the first-half Free Hit for GW19.
+        (
+            [ChipPlay("freehit", 18)],
+            19,
+            [
+                RemainingChip("wildcard", expires_gw=19),
+                RemainingChip("bboost", expires_gw=19),
+                RemainingChip("3xc", expires_gw=19),
+            ],
+        ),
+        # A GW37 Free Hit leaves no later gameweek for GW38.
+        (
+            [ChipPlay("freehit", 37)],
+            38,
+            [
+                RemainingChip("wildcard"),
+                RemainingChip("bboost"),
+                RemainingChip("3xc"),
+            ],
+        ),
         (
             [ChipPlay("wildcard", 6), ChipPlay("wildcard", 20)],
             38,
-            ["freehit", "bboost", "3xc"],
+            [
+                RemainingChip("freehit"),
+                RemainingChip("bboost"),
+                RemainingChip("3xc"),
+            ],
         ),
         ([], 39, []),
     ],
 )
 def test_remaining_chips_follow_the_two_halves(
-    chips: list[ChipPlay], planning_gw: int, expected: list[str]
+    chips: list[ChipPlay], planning_gw: int, expected: list[RemainingChip]
 ) -> None:
     assert squad.remaining_chips(chips, planning_gw) == expected
