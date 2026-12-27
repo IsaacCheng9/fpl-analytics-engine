@@ -3279,4 +3279,602 @@ describe("SquadInspection", () => {
 			maxPrice: 8.3,
 		});
 	});
+
+	describe("Squad Overview table sorting", () => {
+		const sortableLabels = [
+			"Player",
+			"Pos",
+			"Team",
+			"Price",
+			"Fixtures",
+			"FDR",
+			"Projected xGI",
+			"Est. xGI/90",
+			"Window xGI/90",
+			"Season xGI/90",
+			"Window xG/90",
+			"Window xA/90",
+			"Mins/App",
+			"Start %",
+			"P(Hit | 60+ Mins)",
+			"Owned %",
+			"Flags",
+		];
+
+		function renderSortableSquad() {
+			const squadPicks: FplTeamPick[] = [
+				makePick({
+					element: 1,
+					web_name: "Raya",
+					position: "GK",
+					team_name: "Arsenal",
+					squad_position: 1,
+					is_starting: true,
+				}),
+				makePick({
+					element: 2,
+					web_name: "Gabriel",
+					position: "DEF",
+					team_name: "Arsenal",
+					squad_position: 3,
+					is_starting: true,
+				}),
+				makePick({
+					element: 3,
+					web_name: "Saka",
+					position: "MID",
+					team_name: "Arsenal",
+					squad_position: 7,
+					is_starting: true,
+				}),
+				makePick({
+					element: 4,
+					web_name: "Bruno",
+					position: "MID",
+					team_name: "Man Utd",
+					squad_position: 8,
+					is_starting: true,
+				}),
+				makePick({
+					element: 5,
+					web_name: "Watkins",
+					position: "FWD",
+					team_name: "Aston Villa",
+					squad_position: 10,
+					is_starting: true,
+				}),
+				makePick({
+					element: 12,
+					web_name: "Fabianski",
+					position: "GK",
+					team_name: "West Ham",
+					squad_position: 12,
+					multiplier: 0,
+					is_starting: false,
+				}),
+				makePick({
+					element: 13,
+					web_name: "Rogers",
+					position: "MID",
+					team_name: "Aston Villa",
+					squad_position: 13,
+					multiplier: 0,
+					is_starting: false,
+				}),
+				makePick({
+					element: 14,
+					web_name: "Greaves",
+					position: "DEF",
+					team_name: "Ipswich",
+					squad_position: 14,
+					multiplier: 0,
+					is_starting: false,
+				}),
+				makePick({
+					element: 15,
+					web_name: "HaalandBench",
+					position: "FWD",
+					team_name: "Man City",
+					squad_position: 15,
+					multiplier: 0,
+					is_starting: false,
+				}),
+			];
+
+			const currentPlayers: CurrentPlayerContext[] = [
+				makeCurrent({
+					element: 1,
+					web_name: "Raya",
+					position: "GK",
+					team_name: "Arsenal",
+					price: 5.5,
+					next_fdr: 3,
+					next_fixtures: [
+						{
+							gw: 11,
+							opponent_name: "Chelsea",
+							opponent_short_name: "CHE",
+							was_home: false,
+							fdr: 3,
+						},
+						{
+							gw: 12,
+							opponent_name: "Forest",
+							opponent_short_name: "NFO",
+							was_home: true,
+							fdr: 3,
+						},
+					],
+					status: "a",
+				}),
+				makeCurrent({
+					element: 2,
+					web_name: "Gabriel",
+					position: "DEF",
+					team_name: "Arsenal",
+					price: 6.2,
+					next_fdr: 4,
+					next_fixtures: [
+						{
+							gw: 11,
+							opponent_name: "Liverpool",
+							opponent_short_name: "LIV",
+							was_home: false,
+							fdr: 4,
+						},
+						{
+							gw: 12,
+							opponent_name: "Man City",
+							opponent_short_name: "MCI",
+							was_home: false,
+							fdr: 5,
+						},
+					],
+					status: "a",
+				}),
+				makeCurrent({
+					element: 3,
+					web_name: "Saka",
+					position: "MID",
+					team_name: "Arsenal",
+					price: 10.1,
+					next_fdr: 2,
+					next_fixtures: [
+						{
+							gw: 11,
+							opponent_name: "Everton",
+							opponent_short_name: "EVE",
+							was_home: true,
+							fdr: 2,
+						},
+						{
+							gw: 12,
+							opponent_name: "Wolves",
+							opponent_short_name: "WOL",
+							was_home: true,
+							fdr: 2,
+						},
+					],
+					status: "i",
+				}),
+				makeCurrent({
+					element: 4,
+					web_name: "Bruno",
+					position: "MID",
+					team_name: "Man Utd",
+					price: null,
+					next_fdr: null,
+					next_fixtures: [],
+					avg_fdr: null,
+					status: "d",
+				}),
+				makeCurrent({
+					element: 5,
+					web_name: "Watkins",
+					position: "FWD",
+					team_name: "Aston Villa",
+					price: 9.0,
+					next_fdr: 5,
+					next_fixtures: [
+						{
+							gw: 11,
+							opponent_name: "Man City",
+							opponent_short_name: "MCI",
+							was_home: false,
+							fdr: 5,
+						},
+						{
+							gw: 12,
+							opponent_name: "Chelsea",
+							opponent_short_name: "CHE",
+							was_home: false,
+							fdr: 3,
+						},
+					],
+					status: "a",
+				}),
+				makeCurrent({
+					element: 12,
+					web_name: "Fabianski",
+					position: "GK",
+					team_name: "West Ham",
+					price: 4.0,
+					next_fdr: 4,
+					next_fixtures: [],
+					avg_fdr: 4.0,
+					status: "a",
+				}),
+				makeCurrent({
+					element: 13,
+					web_name: "Rogers",
+					position: "MID",
+					team_name: "Aston Villa",
+					price: 5.4,
+					next_fdr: 2,
+					next_fixtures: [],
+					avg_fdr: 2.0,
+					status: "a",
+				}),
+				makeCurrent({
+					element: 14,
+					web_name: "Greaves",
+					position: "DEF",
+					team_name: "Ipswich",
+					price: null,
+					next_fdr: null,
+					next_fixtures: [],
+					avg_fdr: null,
+					status: "a",
+				}),
+				makeCurrent({
+					element: 15,
+					web_name: "HaalandBench",
+					position: "FWD",
+					team_name: "Man City",
+					price: 15.0,
+					next_fdr: 3,
+					next_fixtures: [],
+					avg_fdr: 3.0,
+					status: "a",
+				}),
+			];
+
+			const formPlayers: FormPlayer[] = [
+				makeForm({
+					element: 1,
+					web_name: "Raya",
+					position: "GK",
+					projected_xgi: null,
+					est_xgi90: null,
+					window_start_rate: 1.0,
+					window_mins_per_appearance: 90,
+				}),
+				makeForm({
+					element: 2,
+					web_name: "Gabriel",
+					position: "DEF",
+					projected_xgi: 0.25,
+					est_xgi90: 0.25,
+					window_start_rate: 1.0,
+					window_mins_per_appearance: 90,
+				}),
+				makeForm({
+					element: 3,
+					web_name: "Saka",
+					position: "MID",
+					projected_xgi: 0.85,
+					est_xgi90: 0.85,
+					window_start_rate: 1.0,
+					window_mins_per_appearance: 88,
+				}),
+				makeForm({
+					element: 4,
+					web_name: "Bruno",
+					position: "MID",
+					projected_xgi: 0.55,
+					est_xgi90: 0.55,
+					window_start_rate: 1.0,
+					window_mins_per_appearance: 86,
+				}),
+				makeForm({
+					element: 5,
+					web_name: "Watkins",
+					position: "FWD",
+					projected_xgi: 0.7,
+					est_xgi90: 0.7,
+					window_start_rate: 1.0,
+					window_mins_per_appearance: 84,
+				}),
+				makeForm({
+					element: 12,
+					web_name: "Fabianski",
+					position: "GK",
+					projected_xgi: null,
+					est_xgi90: null,
+				}),
+				makeForm({
+					element: 13,
+					web_name: "Rogers",
+					position: "MID",
+					projected_xgi: 0.4,
+					est_xgi90: 0.4,
+				}),
+				makeForm({
+					element: 14,
+					web_name: "Greaves",
+					position: "DEF",
+					projected_xgi: 0.1,
+					est_xgi90: 0.1,
+				}),
+				makeForm({
+					element: 15,
+					web_name: "HaalandBench",
+					position: "FWD",
+					projected_xgi: 1.15,
+					est_xgi90: 1.15,
+				}),
+			];
+
+			render(
+				<SquadInspection
+					picks={squadPicks}
+					formPlayers={formPlayers}
+					currentPlayers={currentPlayers}
+					defconPlayers={[makeDefcon({ element: 2, prob: 0.6 })]}
+					window={5}
+					asOfGw={10}
+					latestGw={10}
+					nextGw={11}
+					loading={false}
+					error={false}
+					onPlayerClick={() => {}}
+					onFindReplacement={() => {}}
+				/>,
+			);
+		}
+
+		function sectionNames(section: "Starting XI" | "Bench") {
+			const body = screen.getByRole("rowgroup", { name: section });
+			return within(body)
+				.getAllByRole("row")
+				.slice(1)
+				.map((row) => within(row).getAllByRole("button")[0].textContent);
+		}
+
+		function benchSlotsAndNames() {
+			const body = screen.getByRole("rowgroup", { name: "Bench" });
+			return within(body)
+				.getAllByRole("row")
+				.slice(1)
+				.map((row) => ({
+					badge: within(row).getByTitle(/^Bench order/).textContent,
+					name: within(row).getAllByRole("button")[0].textContent,
+				}));
+		}
+
+		test("exposes aria-sort and scope on every sortable column only and hides Reset order initially", () => {
+			renderSortableSquad();
+
+			for (const label of sortableLabels) {
+				const header = screen.getByRole("columnheader", { name: label });
+				expect(header).toHaveAttribute("scope", "col");
+				expect(header).toHaveAttribute("aria-sort", "none");
+				expect(
+					within(header).getByRole("button", { name: label }),
+				).toBeInTheDocument();
+			}
+
+			const actionHeader = screen.getByRole("columnheader", { name: "Action" });
+			expect(actionHeader).toHaveAttribute("scope", "col");
+			expect(actionHeader).not.toHaveAttribute("aria-sort");
+			expect(
+				within(actionHeader).queryByRole("button"),
+			).not.toBeInTheDocument();
+
+			expect(
+				screen.queryByRole("button", { name: "Reset order" }),
+			).not.toBeInTheDocument();
+		});
+
+		test("cycles desc -> asc -> default on numeric columns, separates Starting XI and Bench, preserves B1..B4 badges, and keeps nulls last", () => {
+			renderSortableSquad();
+
+			const defaultStarting = ["Raya", "Gabriel", "Bruno", "Saka", "Watkins"];
+			const defaultBench = [
+				{ badge: "B1", name: "Fabianski" },
+				{ badge: "B2", name: "Rogers" },
+				{ badge: "B3", name: "Greaves" },
+				{ badge: "B4", name: "HaalandBench" },
+			];
+			expect(sectionNames("Starting XI")).toEqual(defaultStarting);
+			expect(benchSlotsAndNames()).toEqual(defaultBench);
+
+			const priceHeader = screen.getByRole("columnheader", { name: "Price" });
+			const priceButton = within(priceHeader).getByRole("button", {
+				name: "Price",
+			});
+
+			// Click 1: descending (highest price first, null Bruno and Greaves last).
+			fireEvent.click(priceButton);
+			expect(priceHeader).toHaveAttribute("aria-sort", "descending");
+			expect(priceButton).toHaveTextContent("Pricev");
+			expect(
+				screen.getByRole("button", { name: "Reset order" }),
+			).toBeInTheDocument();
+			expect(sectionNames("Starting XI")).toEqual([
+				"Saka",
+				"Watkins",
+				"Gabriel",
+				"Raya",
+				"Bruno",
+			]);
+			expect(benchSlotsAndNames()).toEqual([
+				{ badge: "B4", name: "HaalandBench" },
+				{ badge: "B2", name: "Rogers" },
+				{ badge: "B1", name: "Fabianski" },
+				{ badge: "B3", name: "Greaves" },
+			]);
+
+			// Click 2: ascending (lowest price first, null Bruno and Greaves still last).
+			fireEvent.click(priceButton);
+			expect(priceHeader).toHaveAttribute("aria-sort", "ascending");
+			expect(priceButton).toHaveTextContent("Price^");
+			expect(sectionNames("Starting XI")).toEqual([
+				"Raya",
+				"Gabriel",
+				"Watkins",
+				"Saka",
+				"Bruno",
+			]);
+			expect(benchSlotsAndNames()).toEqual([
+				{ badge: "B1", name: "Fabianski" },
+				{ badge: "B2", name: "Rogers" },
+				{ badge: "B4", name: "HaalandBench" },
+				{ badge: "B3", name: "Greaves" },
+			]);
+
+			// Click 3: resets back to default FPL order and hides Reset order.
+			fireEvent.click(priceButton);
+			expect(priceHeader).toHaveAttribute("aria-sort", "none");
+			expect(
+				screen.queryByRole("button", { name: "Reset order" }),
+			).not.toBeInTheDocument();
+			expect(sectionNames("Starting XI")).toEqual(defaultStarting);
+			expect(benchSlotsAndNames()).toEqual(defaultBench);
+		});
+
+		test("cycles asc -> desc -> default on text and FDR columns and resets via Reset order", () => {
+			renderSortableSquad();
+
+			const playerHeader = screen.getByRole("columnheader", { name: "Player" });
+			const playerButton = within(playerHeader).getByRole("button", {
+				name: "Player",
+			});
+
+			// Click 1: ascending A-Z.
+			fireEvent.click(playerButton);
+			expect(playerHeader).toHaveAttribute("aria-sort", "ascending");
+			expect(sectionNames("Starting XI")).toEqual([
+				"Bruno",
+				"Gabriel",
+				"Raya",
+				"Saka",
+				"Watkins",
+			]);
+			expect(sectionNames("Bench")).toEqual([
+				"Fabianski",
+				"Greaves",
+				"HaalandBench",
+				"Rogers",
+			]);
+
+			// Click 2: descending Z-A.
+			fireEvent.click(playerButton);
+			expect(playerHeader).toHaveAttribute("aria-sort", "descending");
+			expect(sectionNames("Starting XI")).toEqual([
+				"Watkins",
+				"Saka",
+				"Raya",
+				"Gabriel",
+				"Bruno",
+			]);
+
+			// Switching to FDR resets Player aria-sort and activates FDR ascending (easiest first, null last).
+			const fdrHeader = screen.getByRole("columnheader", { name: "FDR" });
+			fireEvent.click(within(fdrHeader).getByRole("button", { name: "FDR" }));
+			expect(playerHeader).toHaveAttribute("aria-sort", "none");
+			expect(fdrHeader).toHaveAttribute("aria-sort", "ascending");
+			expect(sectionNames("Starting XI")).toEqual([
+				"Saka",
+				"Raya",
+				"Gabriel",
+				"Watkins",
+				"Bruno",
+			]);
+
+			// Clicking Reset order restores default order and clears aria-sort.
+			fireEvent.click(screen.getByRole("button", { name: "Reset order" }));
+			expect(fdrHeader).toHaveAttribute("aria-sort", "none");
+			expect(
+				screen.queryByRole("button", { name: "Reset order" }),
+			).not.toBeInTheDocument();
+			expect(sectionNames("Starting XI")).toEqual([
+				"Raya",
+				"Gabriel",
+				"Bruno",
+				"Saka",
+				"Watkins",
+			]);
+		});
+
+		test("sorts Fixtures by average strip FDR, Projected xGI with nulls last, and Flags by severity", () => {
+			renderSortableSquad();
+
+			// Fixtures ascending: Saka (2.0), Raya (3.0), Watkins (4.0), Gabriel (4.5), Bruno (null last).
+			const fixturesHeader = screen.getByRole("columnheader", {
+				name: "Fixtures",
+			});
+			fireEvent.click(
+				within(fixturesHeader).getByRole("button", { name: "Fixtures" }),
+			);
+			expect(fixturesHeader).toHaveAttribute("aria-sort", "ascending");
+			expect(sectionNames("Starting XI")).toEqual([
+				"Saka",
+				"Raya",
+				"Watkins",
+				"Gabriel",
+				"Bruno",
+			]);
+
+			// Projected xGI descending: Saka (0.85), Watkins (0.70), Bruno (0.55), Gabriel (0.25), Raya (null last).
+			const projHeader = screen.getByRole("columnheader", {
+				name: "Projected xGI",
+			});
+			const projButton = within(projHeader).getByRole("button", {
+				name: "Projected xGI",
+			});
+			fireEvent.click(projButton);
+			expect(projHeader).toHaveAttribute("aria-sort", "descending");
+			expect(sectionNames("Starting XI")).toEqual([
+				"Saka",
+				"Watkins",
+				"Bruno",
+				"Gabriel",
+				"Raya",
+			]);
+			expect(sectionNames("Bench")).toEqual([
+				"HaalandBench",
+				"Rogers",
+				"Greaves",
+				"Fabianski",
+			]);
+
+			// Projected xGI ascending: Raya and Fabianski (null) remain last.
+			fireEvent.click(projButton);
+			expect(projHeader).toHaveAttribute("aria-sort", "ascending");
+			expect(sectionNames("Starting XI")).toEqual([
+				"Gabriel",
+				"Bruno",
+				"Watkins",
+				"Saka",
+				"Raya",
+			]);
+			expect(sectionNames("Bench")).toEqual([
+				"Greaves",
+				"Rogers",
+				"HaalandBench",
+				"Fabianski",
+			]);
+
+			// Flags descending: Saka (Injured -> risk) first, then watch players, then Good Hold (Raya).
+			const flagsHeader = screen.getByRole("columnheader", { name: "Flags" });
+			fireEvent.click(
+				within(flagsHeader).getByRole("button", { name: "Flags" }),
+			);
+			expect(flagsHeader).toHaveAttribute("aria-sort", "descending");
+			const flagOrder = sectionNames("Starting XI");
+			expect(flagOrder[0]).toBe("Saka");
+			expect(flagOrder[flagOrder.length - 1]).toBe("Raya");
+		});
+	});
 });
