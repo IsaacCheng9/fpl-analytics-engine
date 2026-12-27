@@ -270,7 +270,7 @@ describe("useDashboardQueries freshness", () => {
 		client.clear();
 	});
 
-	test("refetches fresh squad fixtures when meta advances next_gw", async () => {
+	test("refetches fresh squad fixtures, form, and DefCon probabilities when meta advances next_gw", async () => {
 		vi.useFakeTimers({ toFake: ["Date"] });
 		const start = new Date("2026-12-26T10:50:00Z");
 		vi.setSystemTime(start);
@@ -309,17 +309,28 @@ describe("useDashboardQueries freshness", () => {
 			</QueryClientProvider>
 		);
 		const contextPath = "/api/players/current-context";
+		const defconProbPath = "/api/players/defcon-probability";
+		const countSquadForm = () =>
+			fetchSpy.mock.calls.filter(([input]) => {
+				const url = new URL(String(input), "http://test");
+				return (
+					url.pathname === "/api/players/form" &&
+					url.searchParams.get("min_minutes") === "0"
+				);
+			}).length;
 		const view = render(renderHarness(false));
 		await waitFor(() => {
 			expect(countRequests(fetchSpy, "/api/players/form")).toBe(1);
 		});
 
 		// Open Squad View just before the deadline, then refocus once the older
-		// metadata is stale but the fixtures are still fresh.
+		// metadata is stale while the squad queries are still fresh.
 		vi.setSystemTime(new Date(start.getTime() + 9 * 60_000));
 		view.rerender(renderHarness(true));
 		await waitFor(() => {
 			expect(countRequests(fetchSpy, contextPath)).toBe(1);
+			expect(countSquadForm()).toBe(1);
+			expect(countRequests(fetchSpy, defconProbPath)).toBe(1);
 		});
 		nextGw = 18;
 		vi.setSystemTime(new Date(start.getTime() + LIVE_OVERLAY_STALE_TIME_MS));
@@ -327,6 +338,8 @@ describe("useDashboardQueries freshness", () => {
 		focusManager.setFocused(true);
 		await waitFor(() => {
 			expect(countRequests(fetchSpy, contextPath)).toBe(2);
+			expect(countSquadForm()).toBe(2);
+			expect(countRequests(fetchSpy, defconProbPath)).toBe(2);
 		});
 
 		client.clear();

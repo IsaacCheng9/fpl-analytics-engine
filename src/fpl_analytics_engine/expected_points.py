@@ -11,7 +11,8 @@ import polars as pl
 
 from fpl_analytics_engine import data, defcon, fixtures, form
 
-GOAL_POINTS = {"GK": 6, "DEF": 6, "MID": 5, "FWD": 4}
+# FPL raised goalkeeper goals from 6 to 10 points in 2024-25.
+GOAL_POINTS = {"GK": 10, "DEF": 6, "MID": 5, "FWD": 4}
 CLEAN_SHEET_POINTS = {"GK": 4, "DEF": 4, "MID": 1, "FWD": 0}
 ASSIST_POINTS = 3
 DEFCON_POINTS = 2
@@ -176,7 +177,10 @@ def compute_expected_points(
         .agg(pl.col("team").last().cast(pl.Int64))
     )
     if teams is not None:
-        clubs = clubs.update(teams.select("element", "team"), on="element")
+        clubs = clubs.update(
+            teams.select("element", "team").unique(subset=["element"], keep="last"),
+            on="element",
+        )
     players = (
         form.compute_form_table(history, as_of_gw, window, prior)
         .select("element", "position", "est_xg90", "est_xa90", "projected_minutes")
@@ -281,6 +285,8 @@ def backtest_expected_points(
         ``available_expected_points``, ``ep_next``, and the realised
         ``points``. The last two projections are null without a valid snapshot.
     """
+    if history.is_empty():
+        return pl.DataFrame()
     played = history.select(
         pl.col("round").alias("event"), "team_h", "team_a", "fixture"
     ).unique("fixture")

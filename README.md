@@ -150,8 +150,8 @@ season minutes and some minutes in the window. Persistence is the share of a
 recent swing that carried forward, so 0% means players reverted to their season
 rate. For xGI, it counts only players with 270+ window minutes and 180+ later
 minutes. The Research view can also score a single gameweek ahead, which needs
-45+ later minutes instead. The 95% intervals use a moving-block bootstrap with four-gameweek
-blocks, because neighbouring outcomes overlap.
+45+ later minutes instead. The 95% intervals use a moving-block bootstrap with
+four-gameweek blocks, because neighbouring outcomes overlap.
 
 | Season | xGI90 Swing Persists (95% Interval) | Minutes Swing Persists | Rank Correlation – Projected / Season / Delta | Top 20 Next-4 Points – Projected / Season / Delta |
 | --- | --- | --- | --- | --- |
@@ -241,7 +241,8 @@ unavailable players set to zero from the same snapshot:
   next-four-gameweek xGI by 0.002–0.004
 
 The committed 2023-24 and 2024-25 archives lack venues, opponents, bonus, and
-saves, so their xPts results use those columns from the upstream vaastav files.
+saves, so their xPts and venue/opponent xGI adjustment results use those columns
+from the upstream vaastav files.
 
 ### Defensive Contribution (DefCon)
 
@@ -291,7 +292,7 @@ the gain is lost in calibration, where the change is within noise:
 | Replay | Raw Count Brier | Calibrated Brier | Calibrated ECE |
 | --- | ---: | ---: | ---: |
 | 2025-26, GW2–38 | 0.1380 → 0.1376 | 0.1382 → 0.1381 | 0.0075 → 0.0070 |
-| 2025-26, GW2–16 | 0.1420 → 0.1419 | 0.1413 → 0.1418 (worse) | 0.0198 → 0.0194 |
+| 2025-26, GW2–16 | 0.1420 → 0.1419 | 0.1413 → 0.1419 (worse) | 0.0198 → 0.0194 |
 | 2026-27, GW2–16 | 0.1307 → 0.1303 | 0.1309 → 0.1306 | 0.0184 → 0.0167 |
 
 <details>
@@ -402,6 +403,7 @@ non-commercial use.
 | FDR and fixture strips in analytical views | That gameweek's snapshot, or the latest fixtures for seasons without snapshots | Yes, gaps in a snapshot archive show no FDR or fixtures |
 | Club and fixtures in player detail before a player's first archived gameweek | Live FPL data by default, or left blank when `as_of_gw` is set | Yes |
 | Prices and value ratios in player tables | Live FPL data by default, or the archived price when `as_of_gw` is set | Yes |
+| Expected points (`expected_points`) in player form | Archived stats for the next unlocked gameweek with live club and availability by default, or `as_of_gw + 1` from its fixture snapshot when set | Yes – live availability only zeroes `expected_points` when `as_of_gw` is omitted |
 | Ownership, availability, news, yellow cards, and set-piece duties | Live FPL data | No – always present-day |
 | Next gameweek and deadline | Live FPL data | No – always present-day |
 | Squad Inspection fixtures and club match counts | Latest archived fixtures | No |

@@ -132,8 +132,9 @@ export function useDashboardQueries(
 		refetchOnWindowFocus: true,
 	});
 	// Invalidate cached picks for the live season when metadata advances the
-	// gameweek. Skip the first observation and season rollovers, which already
-	// fetch afresh.
+	// gameweek, plus live form and DefCon probability queries when nextGw
+	// advances within the same snapshot. Skip the first observation and season
+	// rollovers, which already fetch afresh.
 	const queryClient = useQueryClient();
 	const observedGameweek = useRef<{
 		season: string;
@@ -156,6 +157,14 @@ export function useDashboardQueries(
 		void queryClient.invalidateQueries({
 			queryKey: ["fplTeam", liveSeason],
 		});
+		if (previous.latestGw === latestGw) {
+			void queryClient.invalidateQueries({
+				queryKey: ["form", liveSeason, latestGw],
+			});
+			void queryClient.invalidateQueries({
+				queryKey: ["defconProb", liveSeason, latestGw],
+			});
+		}
 	}, [analyticsReady, latestGw, liveSeason, nextGw, queryClient]);
 	const importedTeam =
 		fplTeamQuery.data?.entry_id === fplTeamId ? fplTeamQuery.data : undefined;

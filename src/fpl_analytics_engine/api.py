@@ -1867,6 +1867,8 @@ def players_defcon_probability(
     players: Annotated[pl.DataFrame, Depends(get_players_snapshot)],
     all_seasons: Annotated[pl.DataFrame, Depends(get_all_seasons)],
     current_season: Annotated[str, Depends(get_current_season)],
+    events: Annotated[pl.DataFrame, Depends(get_events)],
+    now: Annotated[datetime, Depends(get_current_time)],
     position: Position | None = None,
     min_games: int = Query(0, ge=0),
     min_minutes: int = Query(
@@ -1887,19 +1889,29 @@ def players_defcon_probability(
     up to ``as_of_gw`` (defaults to the latest gameweek), incorporating
     prior-season counts when available. The probability is conditional on
     playing at least ``min_minutes`` (60 by default) and adjusts for whether
-    the player's next fixture is at home or away.
+    the player's next fixture is at home or away. For live requests, the next
+    fixture starts from the first gameweek managers can still plan for rather
+    than a locked gameweek already in progress.
     """
     _require_current_history(history)
     gw = _resolve_as_of_gw(history, as_of_gw)
     probabilities = _defcon_probabilities(
         history, all_seasons, current_season, gw, min_minutes
     )
+    is_live = as_of_gw is None
+    planning_gw = _resolve_planning_start_gw(events, now) if is_live else None
+    venue_after_gw = max(gw, (planning_gw or 0) - 1)
+    venue_fixtures = (
+        fixtures_data
+        if is_live
+        else _resolve_fixtures_as_of(fixtures_data, fixture_snapshots, gw)
+    )
     ranked = defcon.flag_defcon_probabilities(
         _at_next_venue(
             probabilities,
-            _resolve_fixtures_as_of(fixtures_data, fixture_snapshots, gw),
+            venue_fixtures,
             teams,
-            gw,
+            venue_after_gw,
             fdr_horizon,
         ),
         min_games=min_games,

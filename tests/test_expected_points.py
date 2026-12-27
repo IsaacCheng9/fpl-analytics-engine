@@ -153,6 +153,25 @@ def test_expected_points_follow_a_club_override() -> None:
     assert points[13] == 0.0
 
 
+def test_expected_points_deduplicate_club_overrides() -> None:
+    history = _history()
+    schedule = _schedule(5).filter(pl.col("team") == 2)
+    single = _points(
+        expected_points.compute_expected_points(
+            history, 5, schedule, teams=pl.DataFrame({"element": [12], "team": [2]})
+        )
+    )
+    duplicated = expected_points.compute_expected_points(
+        history,
+        5,
+        schedule,
+        teams=pl.DataFrame({"element": [12, 12], "team": [1, 2]}),
+    )
+
+    assert duplicated.height == history["element"].n_unique()
+    assert _points(duplicated)[12] == pytest.approx(single[12])
+
+
 def test_expected_points_are_empty_without_fixtures_or_clubs() -> None:
     history = _history()
 
@@ -161,6 +180,11 @@ def test_expected_points_are_empty_without_fixtures_or_clubs() -> None:
         history.drop("team"), 5, _schedule(5)
     ).is_empty()
     assert expected_points.gameweek_schedule(pl.DataFrame(), 5).is_empty()
+
+
+def test_backtest_expected_points_returns_empty_for_empty_history() -> None:
+    assert expected_points.backtest_expected_points(pl.DataFrame()).is_empty()
+    assert expected_points.backtest_expected_points(_history().clear()).is_empty()
 
 
 def test_backtest_accepts_only_pre_deadline_player_snapshots() -> None:

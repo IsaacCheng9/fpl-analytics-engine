@@ -3194,6 +3194,7 @@ def test_defcon_probability_isolates_synthetic_history_override() -> None:
         api.app.dependency_overrides[api.get_fixtures_data] = lambda: pl.DataFrame()
         api.app.dependency_overrides[api.get_teams] = _empty_teams
         api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame()
+        api.app.dependency_overrides[api.get_events] = _empty_events
         api.app.dependency_overrides[api.get_current_season] = lambda: "2026-27"
         with TestClient(api.app) as isolated_client:
             probs = isolated_client.get("/players/defcon-probability").json()
@@ -4683,3 +4684,61 @@ def test_defcon_probability_uses_the_next_fixture_venue(client: TestClient) -> N
             assert row["prob"] < base[row["element"]]
         else:
             assert row["prob"] > base[row["element"]]
+
+
+def test_defcon_probability_live_venue_follows_planning_gameweek(
+    client: TestClient,
+) -> None:
+    # Away defenders record 14 counts and home defenders record 6.
+    api.app.dependency_overrides[api.get_history] = lambda: pl.DataFrame(
+        [
+            {
+                **_game(element, round_, position="DEF", defcon_hit=away),
+                "defensive_contribution": 14 if away else 6,
+                "was_home": not away,
+                "team_name": "Arsenal" if element % 2 else "Chelsea",
+            }
+            for element in range(1, 21)
+            for round_ in range(1, 11)
+            for away in ((element // 2 + round_) % 2 == 0,)
+        ]
+    )
+    api.app.dependency_overrides[api.get_teams] = lambda: pl.DataFrame(
+        {"id": [10, 20], "name": ["Arsenal", "Chelsea"]}
+    )
+    # GW11 has Arsenal at home; GW12 flips the venue so Arsenal is away.
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: pl.DataFrame(
+        {
+            "id": [1, 2],
+            "event": [11, 12],
+            "kickoff_time": ["2026-08-01T14:00:00Z", "2026-08-08T14:00:00Z"],
+            "team_h": [10, 20],
+            "team_a": [20, 10],
+            "team_h_difficulty": [3, 3],
+            "team_a_difficulty": [3, 3],
+        }
+    )
+    # GW11 has locked before it is archived, so managers plan for GW12.
+    api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
+        [
+            _event(11, "2026-07-31T10:00:00Z", current=True),
+            _event(12, "2026-08-07T10:00:00Z", next_=True),
+        ]
+    )
+
+    live = {
+        row["element"]: row for row in client.get("/players/defcon-probability").json()
+    }
+    historical = {
+        row["element"]: row
+        for row in client.get(
+            "/players/defcon-probability", params={"as_of_gw": 10}
+        ).json()
+    }
+
+    for element, live_row in live.items():
+        hist_row = historical[element]
+        if live_row["team_name"] == "Arsenal":
+            assert live_row["prob"] > hist_row["prob"]
+        else:
+            assert live_row["prob"] < hist_row["prob"]
