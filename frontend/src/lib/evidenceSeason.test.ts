@@ -1,10 +1,26 @@
 import { expect, test } from "vitest";
-import { defaultEvidenceSeason, evidenceSeasons } from "./evidenceSeason";
+import {
+	defaultEvidenceSeason,
+	evidenceSeasons,
+	seasonHasDefconAndClub,
+} from "./evidenceSeason";
 
-test("offers only seasons from 2025-26 onwards, newest first", () => {
-	expect(evidenceSeasons("2027-28")).toEqual(["2027-28", "2026-27", "2025-26"]);
-	expect(evidenceSeasons("2025-26")).toEqual(["2025-26"]);
+test("offers every season with a form backtest, newest first", () => {
+	expect(evidenceSeasons("2026-27")).toEqual([
+		"2026-27",
+		"2025-26",
+		"2024-25",
+		"2023-24",
+	]);
+	expect(evidenceSeasons("2023-24")).toEqual(["2023-24"]);
 	expect(evidenceSeasons("2099-00")[1]).toBe("2098-99");
+});
+
+test("reports DefCon and club backtests only from 2025-26", () => {
+	expect(seasonHasDefconAndClub("2023-24")).toBe(false);
+	expect(seasonHasDefconAndClub("2024-25")).toBe(false);
+	expect(seasonHasDefconAndClub("2025-26")).toBe(true);
+	expect(seasonHasDefconAndClub("2026-27")).toBe(true);
 });
 
 test("defaults to the last complete season until the live season reaches GW19", () => {

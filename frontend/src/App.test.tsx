@@ -2395,8 +2395,8 @@ test("defaults research to the last complete season early in a live season", asy
 		within(seasonSelect).getByRole("option", { name: "2026-27 (Live)" }),
 	).toBeInTheDocument();
 	expect(
-		within(seasonSelect).queryByRole("option", { name: "2024-25" }),
-	).not.toBeInTheDocument();
+		within(seasonSelect).getByRole("option", { name: "2023-24" }),
+	).toBeInTheDocument();
 	expect(
 		screen.getByText(/until the live season reaches GW19/),
 	).toBeInTheDocument();
@@ -2415,6 +2415,29 @@ test("defaults research to the last complete season early in a live season", asy
 		).toHaveLength(3);
 	});
 	expect(screen.getByLabelText("Season")).toHaveValue("2026-27");
+
+	// Earlier seasons only request, and wait for, the form backtest.
+	fireEvent.change(screen.getByLabelText("Season"), {
+		target: { value: "2024-25" },
+	});
+	await waitFor(() => {
+		expect(
+			validationCalls().filter((url) => url.includes("season=2024-25")),
+		).toEqual(["/api/players/form-validation?horizon=4&season=2024-25"]);
+	});
+	await waitFor(() => {
+		expect(
+			screen.getByText("Player Form Signals").closest("section"),
+		).toHaveAttribute("aria-busy", "false");
+	});
+	expect(screen.getAllByText(/Not available for 2024-25/)).toHaveLength(2);
+
+	fireEvent.click(screen.getByRole("button", { name: "1 GW" }));
+	await waitFor(() => {
+		expect(validationCalls().at(-1)).toBe(
+			"/api/players/form-validation?horizon=1&season=2024-25",
+		);
+	});
 });
 
 test("shows a load error when the form backtest fails", async () => {
