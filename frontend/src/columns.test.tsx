@@ -15,6 +15,7 @@ import {
 	computeRanges,
 	DEFCON_HEAT_KEYS,
 	DEFCON_PROB_HEAT_KEYS,
+	expectedPointsPerMillion,
 	FORM_HEAT_KEYS,
 	heatReferenceRows,
 } from "./columns";
@@ -847,5 +848,189 @@ describe("heatReferenceRows", () => {
 			substitute,
 			cameo,
 		]);
+	});
+});
+
+describe("Attacking Form xPts and xPts Per £m columns", () => {
+	test("places xPts and xPts Per £m immediately after Projected Mins and before Est. xGI Per 90 with heat shading and tooltips", () => {
+		const players = [
+			makeFormPlayer({
+				element: 1,
+				web_name: "Salah",
+				price: 12.5,
+				expected_points: 7.5,
+			}),
+			makeFormPlayer({
+				element: 2,
+				web_name: "Rogers",
+				price: 5.0,
+				expected_points: 5.0,
+			}),
+			makeFormPlayer({
+				element: 3,
+				web_name: "Blanking",
+				price: 6.0,
+				expected_points: 0,
+			}),
+			makeFormPlayer({
+				element: 4,
+				web_name: "NoXpts",
+				price: 7.0,
+				expected_points: null,
+			}),
+			makeFormPlayer({
+				element: 5,
+				web_name: "ZeroPrice",
+				price: 0,
+				expected_points: 4.0,
+			}),
+		];
+		const ranges = computeRanges(players, FORM_HEAT_KEYS);
+		expect(ranges.expected_points).toEqual({ min: 0, max: 7.5 });
+		expect(ranges.expected_points_per_million).toEqual({ min: 0, max: 1.0 });
+
+		const columns = buildFormColumns(ranges, DEFAULT_ATTACKING_METRICS);
+		render(<DataTable data={players} columns={columns} />);
+
+		const headers = screen
+			.getAllByRole("columnheader")
+			.map((header) => header.textContent ?? "");
+		const idx = (prefix: string) =>
+			headers.findIndex((text) => text.startsWith(prefix));
+		expect(idx("Price")).toBe(idx("Projected xGI") - 1);
+		expect(idx("Projected xGI")).toBe(idx("Projected Mins") - 1);
+		expect(idx("xPts")).toBe(idx("Projected Mins") + 1);
+		expect(idx("xPts Per \u00a3m")).toBe(idx("xPts") + 1);
+		expect(idx("xPts Per \u00a3m")).toBeLessThan(idx("Est. xGI Per 90"));
+
+		const xptsColumn = columns.find((col) => col.id === "expected_points");
+		expect(xptsColumn?.meta?.tooltip).toMatch(/clean sheets/i);
+		expect(xptsColumn?.meta?.tooltip).toMatch(/DefCon/i);
+		expect(xptsColumn?.meta?.tooltip).toMatch(/saves/i);
+
+		const xptsPerMColumn = columns.find(
+			(col) => col.id === "expected_points_per_million",
+		);
+		expect(xptsPerMColumn?.meta?.tooltip).toMatch(/divided by price/i);
+
+		const xptsHeader = screen.getAllByRole("columnheader")[idx("xPts")];
+		fireEvent.click(
+			within(xptsHeader).getByRole("button", { name: "Show explanation" }),
+		);
+		expect(screen.getByRole("tooltip")).toHaveTextContent(/clean sheets/i);
+
+		const cellFor = (name: string, colIndex: number) => {
+			const row = screen.getByText(name).closest("tr") as HTMLElement;
+			return within(row).getAllByRole("cell")[colIndex];
+		};
+		const xptsCol = idx("xPts");
+		const xptsPerMCol = idx("xPts Per \u00a3m");
+
+		expect(cellFor("Salah", xptsCol)).toHaveTextContent("7.5");
+		expect(cellFor("Salah", xptsPerMCol)).toHaveTextContent("0.60");
+		expect(cellFor("Rogers", xptsCol)).toHaveTextContent("5.0");
+		expect(cellFor("Rogers", xptsPerMCol)).toHaveTextContent("1.00");
+		expect(cellFor("Blanking", xptsCol)).toHaveTextContent("0.0");
+		expect(cellFor("Blanking", xptsPerMCol)).toHaveTextContent("0.00");
+		expect(cellFor("NoXpts", xptsCol)).toHaveTextContent("-");
+		expect(cellFor("NoXpts", xptsPerMCol)).toHaveTextContent("-");
+		expect(cellFor("ZeroPrice", xptsCol)).toHaveTextContent("4.0");
+		expect(cellFor("ZeroPrice", xptsPerMCol)).toHaveTextContent("-");
+
+		// Heat shading applies to highest values and omits missing values.
+		expect(cellFor("Salah", xptsCol).style.backgroundColor).toBeTruthy();
+		expect(cellFor("Rogers", xptsPerMCol).style.backgroundColor).toBeTruthy();
+		expect(cellFor("NoXpts", xptsCol).style.backgroundColor).toBe("");
+		expect(cellFor("NoXpts", xptsPerMCol).style.backgroundColor).toBe("");
+	});
+
+	test("sorts xPts and xPts Per £m with missing values always last in both directions", () => {
+		const players = [
+			makeFormPlayer({
+				element: 1,
+				web_name: "Missing",
+				price: 6.0,
+				expected_points: null,
+			}),
+			makeFormPlayer({
+				element: 2,
+				web_name: "Premium",
+				price: 12.0,
+				expected_points: 7.2,
+			}),
+			makeFormPlayer({
+				element: 3,
+				web_name: "Budget",
+				price: 5.0,
+				expected_points: 5.0,
+			}),
+			makeFormPlayer({
+				element: 4,
+				web_name: "ZeroPrice",
+				price: 0,
+				expected_points: 3.0,
+			}),
+		];
+		const columns = buildFormColumns(
+			computeRanges(players, FORM_HEAT_KEYS),
+			DEFAULT_ATTACKING_METRICS,
+		);
+		render(<DataTable data={players} columns={columns} />);
+
+		const xptsButton = screen.getByRole("button", { name: /^xPts$/ });
+		fireEvent.click(xptsButton);
+		expect(firstColumnTexts()).toEqual([
+			"Premium",
+			"Budget",
+			"ZeroPrice",
+			"Missing",
+		]);
+		fireEvent.click(xptsButton);
+		expect(firstColumnTexts()).toEqual([
+			"ZeroPrice",
+			"Budget",
+			"Premium",
+			"Missing",
+		]);
+
+		const xptsPerMButton = screen.getByRole("button", {
+			name: /^xPts Per \u00a3m$/,
+		});
+		fireEvent.click(xptsPerMButton);
+		expect(firstColumnTexts()).toEqual([
+			"Budget",
+			"Premium",
+			"Missing",
+			"ZeroPrice",
+		]);
+		fireEvent.click(xptsPerMButton);
+		expect(firstColumnTexts()).toEqual([
+			"Premium",
+			"Budget",
+			"Missing",
+			"ZeroPrice",
+		]);
+	});
+
+	test("prefers an explicit expected_points_per_million field over derived ratio", () => {
+		const explicit = {
+			...makeFormPlayer({
+				element: 1,
+				web_name: "Explicit",
+				price: 10.0,
+				expected_points: 5.0,
+			}),
+			expected_points_per_million: 0.75,
+		};
+		const derived = makeFormPlayer({
+			element: 2,
+			web_name: "Derived",
+			price: 10.0,
+			expected_points: 4.0,
+		});
+		expect(expectedPointsPerMillion(explicit)).toBe(0.75);
+		expect(expectedPointsPerMillion(derived)).toBeCloseTo(0.4);
+		const ranges = computeRanges([explicit, derived], FORM_HEAT_KEYS);
+		expect(ranges.expected_points_per_million).toEqual({ min: 0.4, max: 0.75 });
 	});
 });

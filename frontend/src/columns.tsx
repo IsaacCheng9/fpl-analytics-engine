@@ -63,6 +63,8 @@ function nullableNumericColumn<T, K extends keyof T & string>(
 // an unfiltered query so a player's colour stays fixed as you filter.
 export const FORM_HEAT_KEYS = [
 	"projected_xgi",
+	"expected_points",
+	"expected_points_per_million",
 	"est_xg90",
 	"est_xa90",
 	"est_xgi90",
@@ -117,6 +119,50 @@ export const CLUB_HEAT_KEYS = [
 	"defence_form",
 ];
 
+// Compute next-GW expected points per million, preferring an explicit API
+// field when present and otherwise deriving it from expected_points / price.
+export function expectedPointsPerMillion(
+	row: Pick<FormPlayer, "expected_points" | "price"> & {
+		expected_points_per_million?: number | null;
+	},
+): number | undefined {
+	if (
+		typeof row.expected_points_per_million === "number" &&
+		Number.isFinite(row.expected_points_per_million)
+	) {
+		return row.expected_points_per_million;
+	}
+	if (
+		typeof row.expected_points === "number" &&
+		Number.isFinite(row.expected_points) &&
+		typeof row.price === "number" &&
+		Number.isFinite(row.price) &&
+		row.price > 0
+	) {
+		return row.expected_points / row.price;
+	}
+	return undefined;
+}
+
+function readRangeValue(row: unknown, key: string): number | undefined {
+	if (row === null || typeof row !== "object") {
+		return undefined;
+	}
+	const record = row as Record<string, unknown>;
+	const direct = record[key];
+	if (typeof direct === "number" && Number.isFinite(direct)) {
+		return direct;
+	}
+	if (key === "expected_points_per_million") {
+		return expectedPointsPerMillion(
+			record as Pick<FormPlayer, "expected_points" | "price"> & {
+				expected_points_per_million?: number | null;
+			},
+		);
+	}
+	return undefined;
+}
+
 // Min/max per metric across the supplied (league-wide) rows.
 export function computeRanges(
 	rows: readonly unknown[],
@@ -125,8 +171,8 @@ export function computeRanges(
 	const ranges: Record<string, Range> = {};
 	for (const key of keys) {
 		const values = rows
-			.map((row) => (row as Record<string, unknown>)[key])
-			.filter((value): value is number => typeof value === "number");
+			.map((row) => readRangeValue(row, key))
+			.filter((value): value is number => value !== undefined);
 		ranges[key] =
 			values.length > 0
 				? { min: Math.min(...values), max: Math.max(...values) }
@@ -414,6 +460,38 @@ export function buildFormColumns(
 					"Expected minutes per match: an even blend of recent-window and season-to-date minutes per club match, because recent playing-time changes partly persist",
 				numeric: true,
 			},
+		},
+		{
+			id: "expected_points",
+			accessorFn: (row) =>
+				typeof row.expected_points === "number" &&
+				Number.isFinite(row.expected_points)
+					? row.expected_points
+					: undefined,
+			sortUndefined: "last",
+			header: "xPts",
+			cell: heatCell<FormPlayer>({ format: (v) => fmtNum(v, 1) }),
+			meta: heatMeta<FormPlayer>(
+				{
+					tooltip:
+						"Expected FPL points for the next gameweek, modelling goals, assists, appearance, clean sheets, goals conceded, DefCon, bonus, and saves summed across the next gameweek's fixtures; 0 for blanks or ruled-out players",
+				},
+				ranges.expected_points ?? { min: 0, max: 0 },
+			),
+		},
+		{
+			id: "expected_points_per_million",
+			accessorFn: (row) => expectedPointsPerMillion(row),
+			sortUndefined: "last",
+			header: "xPts Per \u00a3m",
+			cell: heatCell<FormPlayer>({ format: (v) => fmtNum(v, 2) }),
+			meta: heatMeta<FormPlayer>(
+				{
+					tooltip:
+						"Next-gameweek expected FPL points divided by price. Higher indicates stronger short-term value per million",
+				},
+				ranges.expected_points_per_million ?? { min: 0, max: 0 },
+			),
 		},
 		...ATTACKING_METRIC_COLUMN_ORDER.filter(
 			(metric) => visibleMetrics[metric],
