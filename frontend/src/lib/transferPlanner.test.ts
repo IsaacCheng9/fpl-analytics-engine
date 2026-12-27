@@ -4,9 +4,11 @@ import type { SquadInsightRow } from "./squadInsights";
 import {
 	bestStartingXiTotal,
 	compareTransferScenarios,
+	normaliseSellingPriceOverride,
 	type PlannedTransfer,
 	resolveTransfers,
 	sellingPrice,
+	setTransferSellingPriceOverride,
 } from "./transferPlanner";
 
 const NEXT_GW = 18;
@@ -79,12 +81,15 @@ function plan(
 	squad: SquadInsightRow[],
 	outElement: number,
 	incoming: SquadInsightRow,
+	sellingPriceOverride?: number | null,
 ): PlannedTransfer {
 	const outgoing = squad.find((row) => row.pick.element === outElement);
 	if (outgoing === undefined) {
 		throw new Error(`No squad player ${outElement}`);
 	}
-	return { outgoing, incoming };
+	return sellingPriceOverride === undefined
+		? { outgoing, incoming }
+		: { outgoing, incoming, sellingPriceOverride };
 }
 
 describe("bestStartingXiTotal", () => {
@@ -185,6 +190,7 @@ describe("compareTransferScenarios", () => {
 			hitCost: 0,
 			netDelta: 4,
 			bank: 0,
+			estimatedBudget: false,
 			nextFreeTransfers: 1,
 			warnings: [],
 			notes: [],
@@ -247,6 +253,7 @@ describe("compareTransferScenarios", () => {
 
 		expect(compare(8)).toMatchObject({
 			bank: -0.3,
+			estimatedBudget: true,
 			warnings: ["Over budget by \u00a30.3m."],
 			notes: [
 				"Player 8's selling price is estimated from the market price, so it may be lower.",
@@ -254,7 +261,96 @@ describe("compareTransferScenarios", () => {
 		});
 		expect(compare(9)).toMatchObject({
 			bank: null,
+			estimatedBudget: false,
 			warnings: ["Player 9 has no price, so the budget is unknown."],
+		});
+	});
+
+	test("applies manual selling-price overrides and clears estimatedBudget", () => {
+		const squad = makeSquad({
+			8: { price: 7.5 },
+			9: { price: 6.0 },
+			10: { price: null },
+		});
+
+		// Overriding an estimated selling price recomputes budget and clears the
+		// estimated-budget flag and note.
+		const overridden = compareTransferScenarios({
+			...base,
+			squadRows: squad,
+			transfers: [plan(squad, 8, makeRow(100, { price: 7.6 }), 7.16)],
+		}).planned;
+		expect(overridden).toMatchObject({
+			bank: 0.1,
+			estimatedBudget: false,
+			warnings: [],
+			notes: [],
+		});
+
+		// Clamping bounds [0, 100] and rounding apply before bank calculation.
+		const clampedLow = compareTransferScenarios({
+			...base,
+			squadRows: squad,
+			transfers: [plan(squad, 8, makeRow(100, { price: 5.0 }), -3.4)],
+		}).planned;
+		expect(clampedLow).toMatchObject({
+			bank: -4.5,
+			estimatedBudget: false,
+			warnings: ["Over budget by \u00a34.5m."],
+		});
+
+		const clampedHigh = compareTransferScenarios({
+			...base,
+			squadRows: squad,
+			transfers: [plan(squad, 8, makeRow(100, { price: 10.0 }), 140)],
+		}).planned;
+		expect(clampedHigh).toMatchObject({
+			bank: 90.5,
+			estimatedBudget: false,
+			warnings: [],
+		});
+
+		// An override supplies a selling price even when market price is unknown.
+		const unknownResolved = compareTransferScenarios({
+			...base,
+			squadRows: squad,
+			transfers: [plan(squad, 10, makeRow(100, { price: 6.5 }), 6.0)],
+		}).planned;
+		expect(unknownResolved).toMatchObject({
+			bank: 0,
+			estimatedBudget: false,
+			warnings: [],
+			notes: [],
+		});
+
+		// When one transfer is overridden and another still relies on a market
+		// estimate, estimatedBudget stays true until every estimate is overridden.
+		const mixed = compareTransferScenarios({
+			...base,
+			freeTransfers: 2,
+			squadRows: squad,
+			transfers: [
+				plan(squad, 8, makeRow(100, { price: 7.0 }), 7.0),
+				plan(squad, 9, makeRow(101, { price: 6.0 })),
+			],
+		}).planned;
+		expect(mixed).toMatchObject({
+			bank: 0.5,
+			estimatedBudget: true,
+			notes: [
+				"Player 9's selling price is estimated from the market price, so it may be lower.",
+			],
+		});
+
+		// Non-finite overrides are ignored and fall back to the default price.
+		const invalid = compareTransferScenarios({
+			...base,
+			squadRows: squad,
+			transfers: [plan(squad, 8, makeRow(100, { price: 7.5 }), Number.NaN)],
+		}).planned;
+		expect(invalid).toMatchObject({
+			bank: 0.5,
+			estimatedBudget: true,
 		});
 	});
 
@@ -405,10 +501,58 @@ describe("resolveTransfers", () => {
 	test("uses each player only once", () => {
 		expect(resolve([8, 100], [9, 100], [8, 100])).toEqual([[8, 100]]);
 	});
+
+	test("carries normalised sellingPriceOverride onto resolved transfers", () => {
+		const resolved = resolveTransfers(
+			[
+				{ outElement: 8, inElement: 100, sellingPriceOverride: 7.26 },
+				{ outElement: 3, inElement: 101, sellingPriceOverride: Number.NaN },
+			],
+			squad,
+			currentByElement,
+			formByElement,
+		);
+		expect(resolved[0]?.sellingPriceOverride).toBe(7.3);
+		expect(resolved[1]?.sellingPriceOverride).toBeUndefined();
+	});
 });
 
-test("prefers the exact selling price over the market price", () => {
+test("prefers override, then exact selling price, then market price", () => {
+	expect(sellingPrice(makeRow(1, { price: 7.5, sell: 7.2 }), 6.84)).toBe(6.8);
+	expect(sellingPrice(makeRow(1, { price: 7.5, sell: 7.2 }), Number.NaN)).toBe(
+		7.2,
+	);
 	expect(sellingPrice(makeRow(1, { price: 7.5, sell: 7.2 }))).toBe(7.2);
 	expect(sellingPrice(makeRow(1, { price: 7.5 }))).toBe(7.5);
 	expect(sellingPrice(makeRow(1, { price: null }))).toBeNull();
+	expect(sellingPrice(makeRow(1, { price: null }), 5.4)).toBe(5.4);
+});
+
+describe("selling-price override helpers", () => {
+	test("clamps to [0, 100], rounds to nearest 0.1, and rejects non-finite values", () => {
+		expect(normaliseSellingPriceOverride(-2.5)).toBe(0);
+		expect(normaliseSellingPriceOverride(-0)).toBe(0);
+		expect(normaliseSellingPriceOverride(7.24)).toBe(7.2);
+		expect(normaliseSellingPriceOverride(7.25)).toBe(7.3);
+		expect(normaliseSellingPriceOverride(150)).toBe(100);
+		expect(normaliseSellingPriceOverride(null)).toBeNull();
+		expect(normaliseSellingPriceOverride(undefined)).toBeNull();
+		expect(normaliseSellingPriceOverride(Number.NaN)).toBeNull();
+		expect(normaliseSellingPriceOverride(Number.POSITIVE_INFINITY)).toBeNull();
+	});
+
+	test("immutably sets and clears sellingPriceOverride", () => {
+		const squad = makeSquad();
+		const original = plan(squad, 8, makeRow(100));
+
+		const updated = setTransferSellingPriceOverride(original, 7.36);
+		expect(updated).not.toBe(original);
+		expect(updated.sellingPriceOverride).toBe(7.4);
+		expect(original.sellingPriceOverride).toBeUndefined();
+
+		const cleared = setTransferSellingPriceOverride(updated, null);
+		expect(cleared).not.toBe(updated);
+		expect("sellingPriceOverride" in cleared).toBe(false);
+		expect(updated.sellingPriceOverride).toBe(7.4);
+	});
 });

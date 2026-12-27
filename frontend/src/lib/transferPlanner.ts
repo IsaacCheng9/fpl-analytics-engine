@@ -1,5 +1,10 @@
 import type { CurrentPlayerContext, FormPlayer } from "../api";
 import { MAX_GAMEWEEK } from "../components/FixtureStrip";
+import {
+	roundTo1Decimal,
+	SELLING_PRICE_MAX,
+	SELLING_PRICE_MIN,
+} from "../state";
 import { MAX_PLAYERS_PER_CLUB } from "./filters";
 import {
 	effectiveProjection,
@@ -20,11 +25,13 @@ const OUTFIELD_STARTERS = 10;
 export type TransferDraft = {
 	outElement: number | null;
 	inElement: number | null;
+	sellingPriceOverride?: number | null;
 };
 
 export type PlannedTransfer = {
 	outgoing: SquadInsightRow;
 	incoming: SquadInsightRow;
+	sellingPriceOverride?: number | null;
 };
 
 export type TransferScenario = {
@@ -35,6 +42,9 @@ export type TransferScenario = {
 	// Null when a points hit cannot be taken off a projected xGI gain.
 	netDelta: number | null;
 	bank: number | null;
+	// True when bank still depends on at least one un-overridden market-price
+	// estimate for an outgoing player.
+	estimatedBudget: boolean;
 	nextFreeTransfers: number | null;
 	// Broken FPL rules, which would stop the manager making the transfers.
 	warnings: string[];
@@ -53,8 +63,41 @@ function toTenths(price: number): number {
 	return Math.round(price * 10);
 }
 
-export function sellingPrice(row: SquadInsightRow): number | null {
-	return row.pick.selling_price ?? row.current?.price ?? null;
+export function normaliseSellingPriceOverride(
+	value: number | null | undefined,
+): number | null {
+	if (typeof value !== "number" || !Number.isFinite(value)) {
+		return null;
+	}
+	const clamped = Math.min(
+		Math.max(value, SELLING_PRICE_MIN),
+		SELLING_PRICE_MAX,
+	);
+	const rounded = roundTo1Decimal(clamped);
+	return rounded === 0 ? 0 : rounded;
+}
+
+export function setTransferSellingPriceOverride<
+	T extends { sellingPriceOverride?: number | null },
+>(transfer: T, override: number | null | undefined): T {
+	const normalised = normaliseSellingPriceOverride(override);
+	if (normalised === null) {
+		const { sellingPriceOverride: _, ...rest } = transfer;
+		return rest as T;
+	}
+	return { ...transfer, sellingPriceOverride: normalised };
+}
+
+export function sellingPrice(
+	row: SquadInsightRow,
+	override?: number | null,
+): number | null {
+	return (
+		normaliseSellingPriceOverride(override) ??
+		row.pick.selling_price ??
+		row.current?.price ??
+		null
+	);
 }
 
 // Match complete drafts to players, skipping any that a refreshed squad has
@@ -68,7 +111,7 @@ export function resolveTransfers(
 	const squad = new Map(squadRows.map((row) => [row.pick.element, row]));
 	const used = new Set<number>();
 	const transfers: PlannedTransfer[] = [];
-	for (const { outElement, inElement } of drafts) {
+	for (const { outElement, inElement, sellingPriceOverride } of drafts) {
 		if (outElement === null || inElement === null) {
 			continue;
 		}
@@ -85,6 +128,7 @@ export function resolveTransfers(
 			continue;
 		}
 		used.add(outElement).add(inElement);
+		const override = normaliseSellingPriceOverride(sellingPriceOverride);
 		transfers.push({
 			outgoing,
 			incoming: {
@@ -102,6 +146,7 @@ export function resolveTransfers(
 				current,
 				form: formByElement.get(inElement),
 			},
+			...(override !== null ? { sellingPriceOverride: override } : {}),
 		});
 	}
 	return transfers;
@@ -215,6 +260,7 @@ export function compareTransferScenarios({
 		hitCost: 0,
 		netDelta: null,
 		bank,
+		estimatedBudget: false,
 		nextFreeTransfers: nextFreeTransfers(freeTransfers, 0, nextGw),
 		warnings: [],
 		notes: [],
@@ -243,8 +289,10 @@ export function compareTransferScenarios({
 	const warnings: string[] = [];
 	const notes: string[] = [];
 	let bankTenths: number | null = toTenths(bank);
-	for (const { outgoing, incoming } of transfers) {
-		const sell = sellingPrice(outgoing);
+	let hasEstimatedSellPrice = false;
+	for (const { outgoing, incoming, sellingPriceOverride } of transfers) {
+		const override = normaliseSellingPriceOverride(sellingPriceOverride);
+		const sell = sellingPrice(outgoing, override);
 		const buy = incoming.current?.price ?? null;
 		for (const [row, price] of [
 			[outgoing, sell],
@@ -256,7 +304,12 @@ export function compareTransferScenarios({
 				);
 			}
 		}
-		if (sell !== null && outgoing.pick.selling_price == null) {
+		if (
+			override === null &&
+			sell !== null &&
+			outgoing.pick.selling_price == null
+		) {
+			hasEstimatedSellPrice = true;
 			notes.push(
 				`${playerName(outgoing)}'s selling price is estimated from the market price, so it may be lower.`,
 			);
@@ -297,6 +350,7 @@ export function compareTransferScenarios({
 					? null
 					: grossDelta - hitCost,
 			bank: bankTenths === null ? null : bankTenths / 10,
+			estimatedBudget: bankTenths !== null && hasEstimatedSellPrice,
 			nextFreeTransfers: nextFreeTransfers(
 				freeTransfers,
 				transfers.length,
