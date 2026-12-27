@@ -193,6 +193,8 @@ function renderCompare({
 	rightElement = 2,
 	asOfGw = 5,
 	clubForms = [],
+	onLeftChange,
+	onRightChange,
 	onSwap,
 	onOpenPlayer = vi.fn(),
 }: {
@@ -200,6 +202,8 @@ function renderCompare({
 	rightElement?: number | null;
 	asOfGw?: number | null;
 	clubForms?: ClubForm[];
+	onLeftChange?: (element: number | null) => void;
+	onRightChange?: (element: number | null) => void;
 	onSwap?: () => void;
 	onOpenPlayer?: (element: number) => void;
 } = {}) {
@@ -226,8 +230,14 @@ function renderCompare({
 				latestGw={5}
 				onWindowChange={() => {}}
 				onAsOfGwChange={() => {}}
-				onLeftChange={setLeft}
-				onRightChange={setRight}
+				onLeftChange={(element) => {
+					onLeftChange?.(element);
+					setLeft(element);
+				}}
+				onRightChange={(element) => {
+					onRightChange?.(element);
+					setRight(element);
+				}}
 				onSwap={() => {
 					onSwap?.();
 					setLeft(right);
@@ -807,6 +817,45 @@ test("handles an independent 404 on one side without failing the comparison moda
 		xgiHeading.parentElement?.querySelectorAll("circle.recharts-dot") ?? [],
 	).map((dot) => dot.getAttribute("fill"));
 	expect(xgiDotFills).toEqual(["#ea580c"]);
+});
+
+test("clears an unknown Compare player ID via onLeftChange when detail returns 404", async () => {
+	vi.stubGlobal(
+		"fetch",
+		vi.fn((input: RequestInfo | URL) => {
+			if (String(input).includes("/api/players/999999?")) {
+				return Promise.resolve(
+					new Response(JSON.stringify({ detail: "Player not found" }), {
+						status: 404,
+						headers: { "Content-Type": "application/json" },
+					}),
+				);
+			}
+			return Promise.resolve(
+				new Response(
+					JSON.stringify(makeDetail(2, "Saka", "Arsenal", [makeGameweek(1)])),
+					{
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					},
+				),
+			);
+		}),
+	);
+
+	const onLeftChange = vi.fn();
+	const onRightChange = vi.fn();
+	renderCompare({
+		leftElement: 999999,
+		rightElement: 2,
+		onLeftChange,
+		onRightChange,
+	});
+
+	await waitFor(() => {
+		expect(onLeftChange).toHaveBeenCalledWith(null);
+	});
+	expect(onRightChange).not.toHaveBeenCalled();
 });
 
 test("still renders the whole-panel error state on non-404 player detail failures", async () => {

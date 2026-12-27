@@ -368,7 +368,8 @@ export default function App() {
 
 	// Fill empty Compare sides only. A selected player can be missing from the
 	// options because they have no appearances by the Compare cutoff, so absence
-	// must never clear the selection.
+	// alone must not clear the selection; PlayerComparePanel clears unknown IDs
+	// once their detail returns 404.
 	useEffect(() => {
 		if (!compareOpen || comparePlayerOptions.length === 0) {
 			return;
@@ -645,6 +646,21 @@ export default function App() {
 		setCompareRightElement(element);
 		if (element !== null && element === compareLeftElement) {
 			setCompareLeftElement(null);
+		}
+	}
+
+	function clearInvalidComparePlayer(side: "left" | "right") {
+		const other = side === "left" ? compareRightElement : compareLeftElement;
+		const defaults = shortlist.length > 0 ? shortlist : ownedElementList;
+		const replacement =
+			defaults.find(
+				(element) =>
+					element !== other && effectiveCompareOptionElements.has(element),
+			) ?? null;
+		if (side === "left") {
+			setCompareLeftElement(replacement);
+		} else {
+			setCompareRightElement(replacement);
 		}
 	}
 
@@ -1610,6 +1626,7 @@ export default function App() {
 							onAsOfGwChange={setCompareAsOfGw}
 							onLeftChange={updateCompareLeft}
 							onRightChange={updateCompareRight}
+							onInvalidElement={clearInvalidComparePlayer}
 							onSwap={swapComparePlayers}
 							onOpenPlayer={openPlayerFromCompare}
 							onRetryContext={() => {

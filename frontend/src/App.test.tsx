@@ -2259,6 +2259,61 @@ test("keeps a selected Compare player whose first appearance is after the cutoff
 	expect(params.get("compare_b")).toBe("2");
 });
 
+test("clears an invalid Compare URL player ID on 404 and fills from defaults when available", async () => {
+	vi.mocked(fetch).mockImplementation((input) => {
+		if (String(input).includes("/players/999999?")) {
+			return Promise.resolve(
+				new Response(JSON.stringify({ detail: "Player not found" }), {
+					status: 404,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+		}
+		return mockApiFetch(input);
+	});
+	window.history.replaceState(
+		null,
+		"",
+		"/?compare=1&compare_a=999999&compare_b=2",
+	);
+	const view = render(withProviders(<App />));
+
+	const dialog = await screen.findByRole("dialog", { name: "Compare Players" });
+	expect(
+		await within(dialog).findByText("Select two players to compare."),
+	).toBeInTheDocument();
+	expect(within(dialog).getByLabelText("First Player")).toHaveValue("");
+	expect(within(dialog).getByLabelText("Second Player")).toHaveValue(
+		"Saka - Arsenal - MID",
+	);
+	let params = new URLSearchParams(window.location.search);
+	expect(params.get("compare_a")).toBeNull();
+	expect(params.get("compare_b")).toBe("2");
+
+	view.unmount();
+
+	window.history.replaceState(
+		null,
+		"",
+		"/?compare=1&compare_a=999999&compare_b=2&shortlist=1,2",
+	);
+	render(withProviders(<App />));
+
+	const reloaded = await screen.findByRole("dialog", {
+		name: "Compare Players",
+	});
+	await within(reloaded).findByRole("button", { name: "Mbeumo" });
+	expect(within(reloaded).getByLabelText("First Player")).toHaveValue(
+		"Mbeumo - Man Utd - MID",
+	);
+	expect(within(reloaded).getByLabelText("Second Player")).toHaveValue(
+		"Saka - Arsenal - MID",
+	);
+	params = new URLSearchParams(window.location.search);
+	expect(params.get("compare_a")).toBe("1");
+	expect(params.get("compare_b")).toBe("2");
+});
+
 test("initialises the player compare panel from the URL", async () => {
 	window.history.replaceState(
 		null,
