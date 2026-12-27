@@ -5508,6 +5508,143 @@ def test_expected_points_validation_supports_horizons_and_ep_next(
     )
 
 
+def test_expected_points_validation_loads_archived_season_snapshots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base_history = _validation_expected_points_history().with_columns(
+        pl.col("element").alias("code")
+    )
+    for season in ("2025-26", "2026-27", "2027-28"):
+        season_dir = tmp_path / season
+        season_dir.mkdir(parents=True)
+        base_history.with_columns(pl.lit(season).alias("season")).write_parquet(
+            season_dir / "enriched.parquet"
+        )
+
+    # Archive point-in-time fixture and player snapshots for 2026-27 only;
+    # 2025-26 stays without snapshots while 2027-28 acts as the live season.
+    archived_dir = tmp_path / "2026-27"
+    pl.DataFrame(
+        {
+            "as_of_gw": [6, 7],
+            "id": [7, 8],
+            "event": [7, 8],
+            "kickoff_time": [
+                "2026-08-07T15:00:00Z",
+                "2026-08-08T15:00:00Z",
+            ],
+            "team_h": [10, 10],
+            "team_a": [20, 20],
+            "team_h_difficulty": [2, 2],
+            "team_a_difficulty": [3, 3],
+            "finished": [False, False],
+            "started": [False, False],
+            "observed_at": [
+                "2026-08-06T20:00:00Z",
+                "2026-08-07T20:00:00Z",
+            ],
+        },
+        schema=data.FIXTURE_SNAPSHOT_SCHEMA,
+    ).write_parquet(archived_dir / "fixture_snapshots.parquet")
+    pl.DataFrame(
+        {
+            "as_of_gw": [6, 6, 6, 6],
+            "observed_at": ["2026-08-06T20:00:00Z"] * 4,
+            "ep_next_gw": [7, 7, 7, 7],
+            "element": [101, 102, 103, 201],
+            "code": [101, 102, 103, 201],
+            "team": [10, 10, 10, 20],
+            "now_cost": [50, 50, 50, 50],
+            "selected_by_percent": [10.0, 15.0, 20.0, 5.0],
+            "status": ["a", "a", "i", "a"],
+            "chance_of_playing_next_round": [None, None, 0, None],
+            "ep_next": [4.0, 5.0, 6.0, 3.0],
+            "ep_this": [4.0, 5.0, 6.0, 3.0],
+            "news": ["", "", "Injured", ""],
+            "penalties_order": [None, None, None, None],
+            "corners_and_indirect_freekicks_order": [None, None, None, None],
+            "direct_freekicks_order": [None, None, None, None],
+        },
+        schema=data.PLAYER_SNAPSHOT_SCHEMA,
+    ).write_parquet(archived_dir / "player_snapshots.parquet")
+
+    caches = (
+        api._current_season,
+        api._load_history,
+        api._load_fixture_snapshots,
+        api._load_player_snapshots,
+        api._load_season_fixture_snapshots,
+        api._load_season_player_snapshots,
+        api._load_all_seasons,
+        api._cached_prior_rates,
+        api._cached_prior_defcon,
+        api._cached_expected_points_validation,
+    )
+    monkeypatch.setattr(api, "DATA_ROOT", tmp_path)
+    api.app.dependency_overrides.clear()
+    for fn in caches:
+        fn.cache_clear()
+    try:
+        with TestClient(api.app) as default_client:
+            without_snapshots = default_client.get(
+                "/players/expected-points-validation",
+                params={"season": "2025-26", "horizon": 1},
+            )
+            assert without_snapshots.status_code == 200
+            without_body = without_snapshots.json()
+            assert without_body["n_gameweeks"] == 5
+            assert without_body["n_predictions"] == 40
+            assert without_body["ep_next_n_gameweeks"] == 0
+            assert without_body["ep_next_n_predictions"] == 0
+            assert without_body["ep_next_signals"] == []
+
+            with_snapshots = default_client.get(
+                "/players/expected-points-validation",
+                params={"season": "2026-27", "horizon": 1},
+            )
+            assert with_snapshots.status_code == 200
+            with_body = with_snapshots.json()
+            # Fixture snapshots only cover GW6 and GW7, proving the archived
+            # fixture_snapshots.parquet was loaded instead of played rounds.
+            assert with_body["n_gameweeks"] == 2
+            assert with_body["n_predictions"] == 16
+            assert with_body["ep_next_n_gameweeks"] == 1
+            assert with_body["ep_next_n_predictions"] == 4
+            assert [row["signal"] for row in with_body["ep_next_signals"]] == [
+                "available_expected_points",
+                "expected_points",
+                "ep_next",
+                "projected_xgi",
+            ]
+
+            cached = default_client.get(
+                "/players/expected-points-validation",
+                params={"season": "2026-27", "horizon": 1},
+            )
+            assert cached.status_code == 200
+            assert cached.json() == with_body
+            assert api._cached_expected_points_validation.cache_info().hits == 1
+
+            # Requesting another horizon misses the endpoint cache but reuses
+            # the cached per-season fixture and player snapshot loaders.
+            multi_gw = default_client.get(
+                "/players/expected-points-validation",
+                params={"season": "2026-27", "horizon": 3},
+            )
+            assert multi_gw.status_code == 200
+            assert multi_gw.json()["ep_next_signals"] == []
+            assert api._load_season_fixture_snapshots.cache_info().hits == 1
+            assert api._load_season_player_snapshots.cache_info().hits == 1
+
+            assert api._load_season_fixture_snapshots("../2026-27").is_empty()
+            assert api._load_season_player_snapshots("../2026-27").is_empty()
+    finally:
+        monkeypatch.undo()
+        api.app.dependency_overrides.clear()
+        for fn in caches:
+            fn.cache_clear()
+
+
 def test_defcon_probability_uses_the_next_fixture_venue(client: TestClient) -> None:
     # Ten clubs' defenders record 14 counts away and 6 at home.
     api.app.dependency_overrides[api.get_history] = lambda: pl.DataFrame(
