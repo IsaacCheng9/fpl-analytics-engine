@@ -130,17 +130,36 @@ def parse_event_transfers(payload: object, gw: int) -> dict[int, int] | None:
     records = payload.get("current") if isinstance(payload, dict) else None
     if not isinstance(records, list):
         return None
+    counts: dict[int, int] = {}
     try:
-        counts = {
-            _require_int(record, "event", 1): _require_int(record, "event_transfers", 0)
-            for record in records
-        }
+        for record in records:
+            event = _require_int(record, "event", 1)
+            transfers = _require_int(record, "event_transfers", 0)
+            if event in counts:
+                return None
+            counts[event] = transfers
     except ValueError:
         return None
     counts = {event: count for event, count in counts.items() if event <= gw}
     if not counts or set(counts) != set(range(min(counts), gw + 1)):
         return None
     return counts
+
+
+def chips_match_active_chip(
+    chips: Sequence[ChipPlay], gw: int, active_chip: str | None
+) -> bool:
+    """Return whether ``chips`` agrees with ``active_chip`` on ``gw``.
+
+    Args:
+        chips: Parsed chip plays from entry history.
+        gw: Gameweek of the entry-picks payload.
+        active_chip: Normalised ``active_chip`` from the entry-picks payload.
+    """
+    gw_chips = [chip.name for chip in chips if chip.event == gw]
+    if active_chip is None:
+        return not gw_chips
+    return gw_chips == [active_chip]
 
 
 def purchase_costs(

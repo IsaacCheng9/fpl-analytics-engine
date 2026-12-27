@@ -54,6 +54,7 @@ from fpl_analytics_engine.schemas import (
 DATA_ROOT = Path("data")
 DEFAULT_FDR_HORIZON = 5
 STARTING_XI_SIZE = 11
+SQUAD_SIZE = 15
 AS_OF_GW_DESCRIPTION = (
     "Evaluate the point-in-time view as of this gameweek (defaults to the "
     "latest). Omitting as_of_gw overlays live bootstrap prices and value "
@@ -1437,7 +1438,8 @@ def _fetch_permanent_squad(
     """Fetch the squad and bank that return after a Free Hit gameweek.
 
     Return ``None`` when the previous gameweek's picks are unavailable,
-    invalid, or themselves from a Free Hit, so the import still succeeds.
+    invalid, incomplete, or themselves from a Free Hit, so the import still
+    succeeds.
     """
     try:
         payload = _fetch_team_picks(fetch_entry_picks, entry_id, free_hit_gw - 1)
@@ -1446,7 +1448,11 @@ def _fetch_permanent_squad(
         picks, _ = _team_pick_frame(payload)
     except HTTPException, ValueError:
         return None
-    return None if picks.is_empty() else (picks, _extract_entry_bank(payload))
+    if picks.height != SQUAD_SIZE or set(picks["squad_position"].to_list()) != set(
+        range(1, SQUAD_SIZE + 1)
+    ):
+        return None
+    return picks, _extract_entry_bank(payload)
 
 
 def _snapshot_costs(players: pl.DataFrame) -> tuple[dict[int, int], dict[int, int]]:
@@ -1543,21 +1549,48 @@ def fpl_team(
             else None
         )
     entry_history = history_future.result()
-    transfers = squad.parse_transfers(transfers_future.result(), gw)
+    raw_transfers = transfers_future.result()
     chips = squad.parse_chips(entry_history, gw)
     event_transfers = squad.parse_event_transfers(entry_history, gw)
     permanent = permanent_future.result() if permanent_future is not None else None
+    history_consistent = chips is not None and squad.chips_match_active_chip(
+        chips, gw, active_chip
+    )
 
-    # A Free Hit squad is never sold, so only price the permanent squad.
+    # A Free Hit squad is never sold, so only price the permanent squad from
+    # gw - 1, excluding GW gw Free Hit transfers even when /history/ lags.
     priced = permanent[0] if permanent is not None else None if is_free_hit else frame
+    priced_gw = gw - 1 if permanent is not None else gw
+    priced_transfers = squad.parse_transfers(raw_transfers, priced_gw)
+    priced_chips = (
+        squad.parse_chips(entry_history, priced_gw) if priced_gw != gw else chips
+    )
+    priced_events = (
+        squad.parse_event_transfers(entry_history, priced_gw)
+        if priced_gw != gw
+        else event_transfers
+    )
+    contradictory_free_hit = (
+        priced_gw == gw
+        and not is_free_hit
+        and priced_chips is not None
+        and any(
+            chip.event == gw and chip.name == squad.FREE_HIT for chip in priced_chips
+        )
+    )
     prices: dict[int, dict[str, float]] = {}
-    if priced is not None and transfers is not None and chips is not None:
+    if (
+        priced is not None
+        and priced_transfers is not None
+        and priced_chips is not None
+        and not contradictory_free_hit
+    ):
         current_costs, start_costs = _snapshot_costs(players)
         purchases = squad.purchase_costs(
             priced["element"].to_list(),
-            transfers=transfers,
-            chips=chips,
-            first_gw=min(event_transfers) if event_transfers else None,
+            transfers=priced_transfers,
+            chips=priced_chips,
+            first_gw=min(priced_events) if priced_events else None,
             start_costs=start_costs,
         )
         prices = {
@@ -1576,8 +1609,21 @@ def fpl_team(
     planning_gw = gw + 1
     if event is None:
         planning_gw = max(planning_gw, fixtures.planning_start_gw(events, now) or 0)
+    locked_gw = planning_gw - 1
     # Transfers made in a gameweek without published picks are still unknown.
     can_count_transfers = planning_gw == gw + 1 and planning_gw <= squad.FINAL_GW
+
+    # When live picks fall back behind a newly locked gameweek, include chips
+    # played through locked_gw if history covers it, or leave remaining null.
+    planning_chips: list[squad.ChipPlay] | None = None
+    if chips is not None and history_consistent:
+        if planning_gw > squad.FINAL_GW:
+            planning_chips = []
+        elif locked_gw > gw:
+            if squad.parse_event_transfers(entry_history, locked_gw) is not None:
+                planning_chips = squad.parse_chips(entry_history, locked_gw)
+        else:
+            planning_chips = chips
 
     metadata = _player_snapshot_metadata(players, teams)
     picks = _squad_picks(frame, metadata, None if is_free_hit else prices)
@@ -1612,14 +1658,17 @@ def fpl_team(
                         else None
                     ),
                 )
-                for name in squad.remaining_chips(chips, planning_gw)
+                for name in squad.remaining_chips(planning_chips, planning_gw)
             ]
-            if chips is not None
+            if planning_chips is not None
             else None
         ),
         free_transfers=(
             squad.estimate_free_transfers(event_transfers, chips)
-            if can_count_transfers and event_transfers is not None and chips is not None
+            if can_count_transfers
+            and history_consistent
+            and event_transfers is not None
+            and chips is not None
             else None
         ),
     )

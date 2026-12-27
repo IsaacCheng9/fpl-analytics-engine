@@ -143,10 +143,35 @@ def test_parse_chips_rejects_malformed_history(chips: object) -> None:
         # A gap or a missing latest gameweek would miscount the rollover.
         [{"event": gw, "event_transfers": 0} for gw in (1, 3)],
         [{"event": gw, "event_transfers": 0} for gw in (1, 2)],
+        # Duplicate gameweek rows would silently overwrite each other.
+        [
+            {"event": 1, "event_transfers": 0},
+            {"event": 2, "event_transfers": 1},
+            {"event": 2, "event_transfers": 0},
+            {"event": 3, "event_transfers": 0},
+        ],
     ],
 )
 def test_parse_event_transfers_rejects_unusable_history(current: object) -> None:
     assert squad.parse_event_transfers({"current": current}, 3) is None
+
+
+@pytest.mark.parametrize(
+    ("chips", "gw", "active_chip", "expected"),
+    [
+        ([], 4, None, True),
+        ([ChipPlay("3xc", 2)], 4, None, True),
+        ([ChipPlay("freehit", 4)], 4, "freehit", True),
+        ([], 4, "freehit", False),
+        ([ChipPlay("wildcard", 4)], 4, "freehit", False),
+        ([ChipPlay("freehit", 4)], 4, None, False),
+        ([ChipPlay("freehit", 4), ChipPlay("3xc", 4)], 4, "freehit", False),
+    ],
+)
+def test_chips_match_active_chip(
+    chips: list[ChipPlay], gw: int, active_chip: str | None, expected: bool
+) -> None:
+    assert squad.chips_match_active_chip(chips, gw, active_chip) is expected
 
 
 @pytest.mark.parametrize(

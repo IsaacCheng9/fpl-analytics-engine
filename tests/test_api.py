@@ -617,7 +617,7 @@ def test_fpl_team_endpoint_extracts_entry_bank(
 
 
 def _serve_squad(
-    picks: dict[int, dict],
+    picks: dict[int, object],
     *,
     transfers: object = None,
     history: object = None,
@@ -786,6 +786,13 @@ def test_fpl_team_recovers_permanent_squad_after_free_hit(client: TestClient) ->
         ValueError("invalid JSON"),
         {"picks": "invalid"},
         {"picks": []},
+        {"picks": _finalised_picks()[:14]},
+        {
+            "picks": [
+                *_finalised_picks()[:14],
+                {**_finalised_picks()[14], "position": 1},
+            ]
+        },
         {"picks": _finalised_picks(), "active_chip": "freehit"},
     ],
 )
@@ -853,11 +860,63 @@ def test_fpl_team_degrades_without_supplementary_data(
         assert (body[field] is not None) is has_history
 
 
+def test_fpl_team_reconciles_stale_history_on_free_hit(client: TestClient) -> None:
+    # GW4 picks show a Free Hit, but /history/ lags and omits the GW4 chip.
+    _serve_squad(
+        {
+            3: {"picks": _finalised_picks(), "entry_history": {"bank": 7}},
+            4: {
+                "active_chip": "freehit",
+                "picks": _finalised_picks(),
+                "entry_history": {"bank": 31},
+            },
+        },
+        # A GW4 Free Hit buy at 5.4m would raise selling price to 5.4m if leaked.
+        transfers=[_bought(1, 4, 54)],
+        history=_entry_history(gws=4, chips=[]),
+    )
+
+    body = client.get("/fpl-team/123").json()
+
+    by_element = {pick["element"]: pick for pick in body["permanent_picks"]}
+    # Player 1 stays priced as a GW1 original (5.0m -> 5.2m), not 5.4m.
+    assert by_element[1]["purchase_price"] == 5.0
+    assert by_element[1]["selling_price"] == 5.2
+    assert body["chips_remaining"] is None
+    assert body["free_transfers"] is None
+
+
+@pytest.mark.parametrize(
+    ("active_chip", "history_chips"),
+    [
+        ("wildcard", []),
+        ("freehit", [("wildcard", 4)]),
+        ("3xc", [("bboost", 4)]),
+        (None, [("wildcard", 4)]),
+        (None, [("freehit", 4)]),
+    ],
+)
+def test_fpl_team_degrades_when_active_chip_contradicts_history(
+    client: TestClient,
+    active_chip: str | None,
+    history_chips: list[tuple[str, int]],
+) -> None:
+    _serve_squad(
+        {4: {"active_chip": active_chip, "picks": _finalised_picks()}},
+        transfers=[_bought(1, 4, 54)],
+        history=_entry_history(gws=4, chips=history_chips),
+    )
+
+    body = client.get("/fpl-team/123").json()
+
+    assert body["chips_remaining"] is None
+    assert body["free_transfers"] is None
+    if active_chip is None and ("freehit", 4) in history_chips:
+        assert all(pick["selling_price"] is None for pick in body["picks"])
+
+
 def test_fpl_team_plans_past_an_unpublished_gameweek(client: TestClient) -> None:
     # GW5 has locked, but FPL has only published GW4 picks.
-    _serve_squad(
-        {4: {"picks": _finalised_picks()}}, transfers=[], history=_entry_history()
-    )
     api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
         [
             _event(5, "2026-07-31T10:00:00Z", current=True),
@@ -865,14 +924,43 @@ def test_fpl_team_plans_past_an_unpublished_gameweek(client: TestClient) -> None
         ]
     )
 
+    # When /history/ already records GW5, do not resurrect a GW5 Wildcard.
+    _serve_squad(
+        {4: {"picks": _finalised_picks()}},
+        transfers=[],
+        history=_entry_history(gws=5, chips=[("wildcard", 5)]),
+    )
     body = client.get("/fpl-team/123").json()
     assert body["as_of_gw"] == 4
     assert body["free_transfers"] is None
-    assert len(body["chips_remaining"]) == 4
+    assert body["chips_used"] == []
+    assert [chip["name"] for chip in body["chips_remaining"]] == [
+        "freehit",
+        "bboost",
+        "3xc",
+    ]
 
-    # An explicit gameweek plans for the one after it.
-    body = client.get("/fpl-team/123", params={"event": 4}).json()
-    assert body["free_transfers"] == 4
+    # An explicit historical request stays scoped to GW4 and plans for GW5.
+    historical = client.get("/fpl-team/123", params={"event": 4}).json()
+    assert historical["free_transfers"] == 4
+    assert historical["chips_used"] == []
+    assert [chip["name"] for chip in historical["chips_remaining"]] == [
+        "wildcard",
+        "freehit",
+        "bboost",
+        "3xc",
+    ]
+
+    # When /history/ does not yet cover locked GW5, availability is unknown.
+    _serve_squad(
+        {4: {"picks": _finalised_picks()}},
+        transfers=[],
+        history=_entry_history(gws=4),
+    )
+    stale = client.get("/fpl-team/123").json()
+    assert stale["as_of_gw"] == 4
+    assert stale["free_transfers"] is None
+    assert stale["chips_remaining"] is None
 
 
 def test_fpl_team_has_nothing_left_to_plan_after_gw38(client: TestClient) -> None:
