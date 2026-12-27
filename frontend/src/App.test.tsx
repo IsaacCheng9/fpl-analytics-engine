@@ -2137,6 +2137,48 @@ test("hides stale comparison rows while a new as-of context is loading", async (
 	expect(within(dialog).queryByText("Window xGI")).not.toBeInTheDocument();
 });
 
+test("keeps a selected Compare player whose first appearance is after the cutoff", async () => {
+	vi.mocked(fetch).mockImplementation((input) => {
+		const params = new URL(String(input), "http://test").searchParams;
+		const url = String(input);
+		const beforeDebut = params.get("as_of_gw") === "3";
+		if (beforeDebut && url.includes("/players/form?")) {
+			return Promise.resolve(
+				Response.json(broadFormRows.filter((row) => row.element !== 3)),
+			);
+		}
+		if (beforeDebut && url.includes("/players/3?")) {
+			return Promise.resolve(
+				Response.json({
+					...playerDetails[3],
+					team_name: null,
+					gameweeks: [],
+					seasons: [],
+				}),
+			);
+		}
+		return mockApiFetch(input);
+	});
+	window.history.replaceState(null, "", "/?compare=1&compare_a=3&compare_b=2");
+	render(withProviders(<App />));
+
+	const dialog = await screen.findByRole("dialog", { name: "Compare Players" });
+	await within(dialog).findByRole("button", { name: "Haaland" });
+	fireEvent.change(within(dialog).getByLabelText("As Of GW"), {
+		target: { value: "3" },
+	});
+
+	expect(
+		await within(dialog).findByText("No gameweek data by GW 3"),
+	).toBeInTheDocument();
+	expect(within(dialog).getByLabelText("First Player")).toHaveValue(
+		"Haaland - No Team - FWD",
+	);
+	const params = new URLSearchParams(window.location.search);
+	expect(params.get("compare_a")).toBe("3");
+	expect(params.get("compare_b")).toBe("2");
+});
+
 test("initialises the player compare panel from the URL", async () => {
 	window.history.replaceState(
 		null,

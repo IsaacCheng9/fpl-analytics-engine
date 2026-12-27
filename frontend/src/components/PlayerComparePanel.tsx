@@ -175,6 +175,28 @@ export function PlayerComparePanel({
 		() => buildCompareRows(left, right, effectiveWindow, asOfGw, latestGw),
 		[left, right, effectiveWindow, asOfGw, latestGw],
 	);
+	// Label a selected player with no appearances by the cutoff from their detail,
+	// because the point-in-time options omit them.
+	const selectorOptions = useMemo(() => {
+		const known = new Set(playerOptions.map((player) => player.element));
+		const missing = [leftDetail, rightDetail].flatMap((detail) =>
+			detail === undefined || known.has(detail.element)
+				? []
+				: [
+						{
+							element: detail.element,
+							web_name: detail.web_name,
+							position: detail.position,
+							team_name: detail.team_name,
+						},
+					],
+		);
+		return missing.length === 0
+			? playerOptions
+			: [...playerOptions, ...missing].sort((first, second) =>
+					first.web_name.localeCompare(second.web_name),
+				);
+	}, [playerOptions, leftDetail, rightDetail]);
 	const canCompare = leftElement !== null && rightElement !== null;
 	const leftName = left.detail?.web_name ?? left.option?.web_name ?? "Player 1";
 	const rightName =
@@ -255,7 +277,7 @@ export function PlayerComparePanel({
 					<PlayerCombobox
 						id="compare-left-player"
 						label="First Player"
-						options={playerOptions}
+						options={selectorOptions}
 						value={leftElement}
 						onChange={onLeftChange}
 					/>
@@ -272,7 +294,7 @@ export function PlayerComparePanel({
 					<PlayerCombobox
 						id="compare-right-player"
 						label="Second Player"
-						options={playerOptions}
+						options={selectorOptions}
 						value={rightElement}
 						onChange={onRightChange}
 					/>

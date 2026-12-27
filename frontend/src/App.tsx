@@ -307,6 +307,9 @@ export default function App() {
 		[effectiveComparePlayerOptions],
 	);
 
+	// Fill empty Compare sides only. A selected player can be missing from the
+	// options because they have no appearances by the Compare cutoff, so absence
+	// must never clear the selection.
 	useEffect(() => {
 		if (!compareOpen || comparePlayerOptions.length === 0) {
 			return;
@@ -315,11 +318,7 @@ export default function App() {
 		const defaultElement = defaults.find((element) =>
 			effectiveCompareOptionElements.has(element),
 		);
-		setCompareLeftElement((current) =>
-			current !== null && effectiveCompareOptionElements.has(current)
-				? current
-				: (defaultElement ?? null),
-		);
+		setCompareLeftElement((current) => current ?? defaultElement ?? null);
 	}, [
 		compareOpen,
 		comparePlayerOptions.length,
@@ -334,11 +333,7 @@ export default function App() {
 			return;
 		}
 		setCompareRightElement((current) => {
-			if (
-				current !== null &&
-				current !== compareLeftElement &&
-				effectiveCompareOptionElements.has(current)
-			) {
+			if (current !== null && current !== compareLeftElement) {
 				return current;
 			}
 			const defaults = shortlist.length > 0 ? shortlist : ownedElementList;
