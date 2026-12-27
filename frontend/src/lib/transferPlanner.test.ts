@@ -1,12 +1,25 @@
-import { describe, expect, test } from "vitest";
-import type { CurrentPlayerContext, FormPlayer, FplTeamPick } from "../api";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type {
+	CurrentPlayerContext,
+	FormPlayer,
+	FplChipAvailability,
+	FplTeamPick,
+} from "../api";
 import type { SquadInsightRow } from "./squadInsights";
 import {
+	bestLineupProjection,
 	bestStartingXiTotal,
+	clearTransferPlan,
 	compareTransferScenarios,
+	isDefaultTransferPlan,
+	loadTransferPlan,
+	MAX_CHIP_TRANSFERS,
+	MAX_PLANNED_TRANSFERS,
+	maxTransfersForChip,
 	normaliseSellingPriceOverride,
 	type PlannedTransfer,
 	resolveTransfers,
+	saveTransferPlan,
 	sellingPrice,
 	setTransferSellingPriceOverride,
 } from "./transferPlanner";
@@ -150,10 +163,78 @@ describe("bestStartingXiTotal", () => {
 	});
 });
 
+describe("bestLineupProjection", () => {
+	test("adds optimal captaincy across all legal formations and breaks ties by element ascending", () => {
+		const squad = makeSquad({
+			8: { points: 7.5 },
+			13: { points: 7.5 },
+		});
+		// Best XI base: 9 x 2 + 2 x 7.5 = 33. Captain: Player 8 (element 8 < 13).
+		expect(bestLineupProjection(squad, NEXT_GW, "points")).toEqual({
+			total: 40.5,
+			captain: { element: 8, webName: "Player 8", projection: 7.5 },
+		});
+		// Triple Captain adds 2x captain projection (3x total).
+		expect(
+			bestLineupProjection(squad, NEXT_GW, "points", {
+				captainBonusMultiplier: 2,
+			}),
+		).toEqual({
+			total: 48,
+			captain: { element: 8, webName: "Player 8", projection: 7.5 },
+		});
+	});
+
+	test("allows a goalkeeper captain under points but excludes goalkeepers under xgi", () => {
+		const squad = makeSquad({
+			1: { points: 9, xgi: 0.9 },
+			8: { points: 5, xgi: 0.6 },
+		});
+		expect(bestLineupProjection(squad, NEXT_GW, "points")).toEqual({
+			total: 9 * 2 + 5 + 9 * 2,
+			captain: { element: 1, webName: "Player 1", projection: 9 },
+		});
+		const xgiResult = bestLineupProjection(squad, NEXT_GW, "xgi");
+		expect(xgiResult.captain).toEqual({
+			element: 8,
+			webName: "Player 8",
+			projection: 0.6,
+		});
+		// Base XI: 0.9 (GK) + 0.6 (MID 8) + 9 x 0.2 = 3.3, plus 0.6 captain = 3.9.
+		expect(xgiResult.total).toBeCloseTo(3.9);
+	});
+
+	test("scores all 15 players plus 1x captain under Bench Boost", () => {
+		const squad = makeSquad({
+			2: { points: 4 },
+			15: { points: 6 },
+		});
+		// All 15: 13 x 2 + 4 + 6 = 36, plus captain Player 15 (6) = 42.
+		expect(
+			bestLineupProjection(squad, NEXT_GW, "points", { includeBench: true }),
+		).toEqual({
+			total: 42,
+			captain: { element: 15, webName: "Player 15", projection: 6 },
+		});
+	});
+
+	test("returns null captain when every player is unavailable, blanking, or zero", () => {
+		const squad = makeSquad(
+			Object.fromEntries(
+				Array.from({ length: 15 }, (_, index) => [index + 1, { status: "i" }]),
+			),
+		);
+		expect(bestLineupProjection(squad, NEXT_GW, "points")).toEqual({
+			total: 0,
+			captain: null,
+		});
+	});
+});
+
 describe("compareTransferScenarios", () => {
 	const base = { bank: 0.5, freeTransfers: 1, nextGw: NEXT_GW };
 
-	test("reports only the roll scenario without transfers", () => {
+	test("reports only the roll scenario with optimal captaincy without transfers or chip", () => {
 		const result = compareTransferScenarios({
 			...base,
 			squadRows: makeSquad(),
@@ -163,13 +244,15 @@ describe("compareTransferScenarios", () => {
 		expect(result.metric).toBe("points");
 		expect(result.planned).toBeNull();
 		expect(result.roll).toMatchObject({
-			projectedTotal: 22,
+			chip: "none",
+			projectedTotal: 24,
+			captain: { element: 1, webName: "Player 1", projection: 2 },
 			bank: 0.5,
 			nextFreeTransfers: 2,
 		});
 	});
 
-	test("compares one free transfer using the exact selling price", () => {
+	test("compares one free transfer using the exact selling price and updated captain", () => {
 		const squad = makeSquad({ 13: { price: 7.5, sell: 7.2 } });
 		const { planned } = compareTransferScenarios({
 			...base,
@@ -183,12 +266,16 @@ describe("compareTransferScenarios", () => {
 			],
 		});
 
+		// Roll: 11 x 2 + 2 (Player 1) = 24.
+		// Planned: 10 x 2 + 6 + 6 (Player 100) = 32 -> gross +8.
 		expect(planned).toEqual({
 			transferCount: 1,
-			projectedTotal: 26,
-			grossDelta: 4,
+			chip: "none",
+			projectedTotal: 32,
+			captain: { element: 100, webName: "Player 100", projection: 6 },
+			grossDelta: 8,
 			hitCost: 0,
-			netDelta: 4,
+			netDelta: 8,
 			bank: 0,
 			estimatedBudget: false,
 			nextFreeTransfers: 1,
@@ -210,13 +297,14 @@ describe("compareTransferScenarios", () => {
 				transfers,
 			}).planned;
 
+		// Roll: 24. Planned: (8 x 2 + 3 x 5) + 5 (Player 108) = 36 -> gross +12.
 		expect(compare(1)).toMatchObject({
-			grossDelta: 9,
+			grossDelta: 12,
 			hitCost: 8,
-			netDelta: 1,
+			netDelta: 4,
 			nextFreeTransfers: 1,
 		});
-		expect(compare(2)).toMatchObject({ hitCost: 4, netDelta: 5 });
+		expect(compare(2)).toMatchObject({ hitCost: 4, netDelta: 8 });
 		expect(compare(5)).toMatchObject({ hitCost: 0, nextFreeTransfers: 3 });
 		expect(compare(null)).toMatchObject({
 			hitCost: 8,
@@ -225,6 +313,236 @@ describe("compareTransferScenarios", () => {
 				"Free transfers are unknown, so one is assumed.",
 			]),
 		});
+	});
+
+	test("simulates Wildcard with zero hits, preserved free transfers, and >3 transfers", () => {
+		const squad = makeSquad(
+			Object.fromEntries([3, 4, 8, 9, 13].map((id) => [id, { sell: 5 }])),
+		);
+		const transfers = [3, 4, 8, 9, 13].map((element) => {
+			const position = squad[element - 1]?.pick.position ?? "MID";
+			return plan(
+				squad,
+				element,
+				makeRow(element + 100, { position, points: 5 }),
+			);
+		});
+		const { planned } = compareTransferScenarios({
+			...base,
+			freeTransfers: 3,
+			squadRows: squad,
+			transfers,
+			chip: "wildcard",
+		});
+
+		// Roll: 24. Planned: (6 x 2 + 5 x 5) + 5 (Player 103) = 42 -> gross +18.
+		expect(planned).toMatchObject({
+			transferCount: 5,
+			chip: "wildcard",
+			projectedTotal: 42,
+			captain: { element: 103, webName: "Player 103", projection: 5 },
+			grossDelta: 18,
+			hitCost: 0,
+			netDelta: 18,
+			nextFreeTransfers: 3,
+			warnings: [],
+			notes: [],
+		});
+		expect(maxTransfersForChip("wildcard")).toBe(MAX_CHIP_TRANSFERS);
+		expect(maxTransfersForChip("none")).toBe(MAX_PLANNED_TRANSFERS);
+
+		// Unknown freeTransfers stays null without assuming 1 FT for hits.
+		const unknownFt = compareTransferScenarios({
+			...base,
+			freeTransfers: null,
+			squadRows: squad,
+			transfers,
+			chip: "wildcard",
+		}).planned;
+		expect(unknownFt?.hitCost).toBe(0);
+		expect(unknownFt?.nextFreeTransfers).toBeNull();
+		expect(unknownFt?.notes).toEqual([]);
+
+		// GW38 returns null nextFreeTransfers even on Wildcard.
+		const finalGw = compareTransferScenarios({
+			...base,
+			nextGw: 38,
+			freeTransfers: 3,
+			squadRows: squad,
+			transfers: [],
+			chip: "wildcard",
+		}).planned;
+		expect(finalGw?.nextFreeTransfers).toBeNull();
+	});
+
+	test("simulates Free Hit with zero hits, preserved free transfers, and revert note", () => {
+		const squad = makeSquad(
+			Object.fromEntries([8, 9, 10, 11].map((id) => [id, { sell: 5 }])),
+		);
+		const transfers = [8, 9, 10, 11].map((element) =>
+			plan(squad, element, makeRow(element + 100, { points: 4 })),
+		);
+		const { planned } = compareTransferScenarios({
+			...base,
+			freeTransfers: 2,
+			squadRows: squad,
+			transfers,
+			chip: "freehit",
+		});
+
+		expect(planned).toMatchObject({
+			transferCount: 4,
+			chip: "freehit",
+			hitCost: 0,
+			nextFreeTransfers: 2,
+			notes: ["Free Hit reverts to your permanent squad after this gameweek."],
+		});
+	});
+
+	test("supports zero-transfer chip previews for Bench Boost and Triple Captain", () => {
+		const squad = makeSquad({
+			13: { points: 8 },
+		});
+		// Roll: (10 x 2 + 8) + 8 = 36.
+		// Bench Boost (0 transfers): (14 x 2 + 8) + 8 = 44 -> +8 from four bench players.
+		const bb = compareTransferScenarios({
+			...base,
+			freeTransfers: 2,
+			squadRows: squad,
+			transfers: [],
+			chip: "bboost",
+		});
+		expect(bb.roll.projectedTotal).toBe(36);
+		expect(bb.planned).toMatchObject({
+			transferCount: 0,
+			chip: "bboost",
+			projectedTotal: 44,
+			captain: { element: 13, webName: "Player 13", projection: 8 },
+			grossDelta: 8,
+			hitCost: 0,
+			netDelta: 8,
+			nextFreeTransfers: 3,
+			warnings: [],
+		});
+
+		// Triple Captain (0 transfers): (10 x 2 + 8) + 2 x 8 = 44 -> +8 from extra 1x captain.
+		const tc = compareTransferScenarios({
+			...base,
+			freeTransfers: 2,
+			squadRows: squad,
+			transfers: [],
+			chip: "3xc",
+		});
+		expect(tc.planned).toMatchObject({
+			transferCount: 0,
+			chip: "3xc",
+			projectedTotal: 44,
+			captain: { element: 13, webName: "Player 13", projection: 8 },
+			grossDelta: 8,
+			hitCost: 0,
+			netDelta: 8,
+			nextFreeTransfers: 3,
+			warnings: [],
+		});
+	});
+
+	test("applies normal transfer hits alongside Bench Boost and Triple Captain", () => {
+		const squad = makeSquad();
+		const transfers = [8, 9].map((element) =>
+			plan(squad, element, makeRow(element + 100, { points: 6 })),
+		);
+
+		const bb = compareTransferScenarios({
+			...base,
+			freeTransfers: 1,
+			squadRows: squad,
+			transfers,
+			chip: "bboost",
+		}).planned;
+		// Roll: 24. Planned BB: (13 x 2 + 2 x 6) + 6 = 44 -> gross +20, hit -4, net +16.
+		expect(bb).toMatchObject({
+			projectedTotal: 44,
+			grossDelta: 20,
+			hitCost: 4,
+			netDelta: 16,
+			nextFreeTransfers: 1,
+		});
+
+		const tc = compareTransferScenarios({
+			...base,
+			freeTransfers: 1,
+			squadRows: squad,
+			transfers,
+			chip: "3xc",
+		}).planned;
+		// Roll: 24. Planned TC: (9 x 2 + 2 x 6) + 2 x 6 = 42 -> gross +18, hit -4, net +14.
+		expect(tc).toMatchObject({
+			projectedTotal: 42,
+			grossDelta: 18,
+			hitCost: 4,
+			netDelta: 14,
+			nextFreeTransfers: 1,
+		});
+	});
+
+	test("validates chip availability against chipsRemaining", () => {
+		const squad = makeSquad();
+		const chipsRemaining: FplChipAvailability[] = [
+			{
+				name: "wildcard",
+				label: "Wildcard",
+				expires_gw: 19,
+				available_from_gw: null,
+			},
+			{
+				name: "freehit",
+				label: "Free Hit",
+				expires_gw: 19,
+				available_from_gw: 21,
+			},
+		];
+
+		const usedBenchBoost = compareTransferScenarios({
+			...base,
+			squadRows: squad,
+			transfers: [],
+			chip: "bboost",
+			chipsRemaining,
+		}).planned;
+		expect(usedBenchBoost?.warnings).toContain(
+			"Bench Boost has already been used for this half of the season.",
+		);
+
+		const deferredFreeHit = compareTransferScenarios({
+			...base,
+			nextGw: 18,
+			squadRows: squad,
+			transfers: [],
+			chip: "freehit",
+			chipsRemaining,
+		}).planned;
+		expect(deferredFreeHit?.warnings).toContain(
+			"Free Hit is unavailable until GW21.",
+		);
+
+		const availableFreeHit = compareTransferScenarios({
+			...base,
+			nextGw: 21,
+			squadRows: squad,
+			transfers: [],
+			chip: "freehit",
+			chipsRemaining,
+		}).planned;
+		expect(availableFreeHit?.warnings).toEqual([]);
+
+		const availableWildcard = compareTransferScenarios({
+			...base,
+			squadRows: squad,
+			transfers: [],
+			chip: "wildcard",
+			chipsRemaining,
+		}).planned;
+		expect(availableWildcard?.warnings).toEqual([]);
 	});
 
 	test("caps rolled transfers at five and stops after the final gameweek", () => {
@@ -273,8 +591,6 @@ describe("compareTransferScenarios", () => {
 			10: { price: null },
 		});
 
-		// Overriding an estimated selling price recomputes budget and clears the
-		// estimated-budget flag and note.
 		const overridden = compareTransferScenarios({
 			...base,
 			squadRows: squad,
@@ -287,7 +603,6 @@ describe("compareTransferScenarios", () => {
 			notes: [],
 		});
 
-		// Clamping bounds [0, 100] and rounding apply before bank calculation.
 		const clampedLow = compareTransferScenarios({
 			...base,
 			squadRows: squad,
@@ -310,7 +625,6 @@ describe("compareTransferScenarios", () => {
 			warnings: [],
 		});
 
-		// An override supplies a selling price even when market price is unknown.
 		const unknownResolved = compareTransferScenarios({
 			...base,
 			squadRows: squad,
@@ -323,8 +637,6 @@ describe("compareTransferScenarios", () => {
 			notes: [],
 		});
 
-		// When one transfer is overridden and another still relies on a market
-		// estimate, estimatedBudget stays true until every estimate is overridden.
 		const mixed = compareTransferScenarios({
 			...base,
 			freeTransfers: 2,
@@ -342,7 +654,6 @@ describe("compareTransferScenarios", () => {
 			],
 		});
 
-		// Non-finite overrides are ignored and fall back to the default price.
 		const invalid = compareTransferScenarios({
 			...base,
 			squadRows: squad,
@@ -369,7 +680,6 @@ describe("compareTransferScenarios", () => {
 			}).planned?.warnings;
 
 		expect(compare(9)).toEqual(["Arsenal would have 4 players (limit 3)."]);
-		// Selling an Arsenal player makes room for another.
 		expect(compare(8)).toEqual([]);
 	});
 
@@ -415,7 +725,7 @@ describe("compareTransferScenarios", () => {
 		expect(compare(8)).toEqual([]);
 	});
 
-	test("falls back to projected xGI for both scenarios", () => {
+	test("falls back to projected xGI for both scenarios with outfield captaincy", () => {
 		const squad = makeSquad();
 		const transfers = [
 			plan(squad, 8, makeRow(100, { points: null, xgi: 0.7 })),
@@ -429,14 +739,21 @@ describe("compareTransferScenarios", () => {
 				transfers,
 			});
 
+		// Roll: 11 x 0.2 + 0.2 (Player 3, first outfielder) = 2.4.
+		// Planned: (9 x 0.2 + 2 x 0.7) + 0.7 (Player 100) = 3.9 -> delta 1.5.
 		const free = compare(2);
 		expect(free.metric).toBe("xgi");
-		expect(free.roll.projectedTotal).toBeCloseTo(2.2);
-		expect(free.planned?.netDelta).toBeCloseTo(1);
+		expect(free.roll.projectedTotal).toBeCloseTo(2.4);
+		expect(free.roll.captain).toEqual({
+			element: 3,
+			webName: "Player 3",
+			projection: 0.2,
+		});
+		expect(free.planned?.netDelta).toBeCloseTo(1.5);
 
 		// Points cannot be taken off an xGI gain.
 		const hit = compare(1);
-		expect(hit.planned?.grossDelta).toBeCloseTo(1);
+		expect(hit.planned?.grossDelta).toBeCloseTo(1.5);
 		expect(hit.planned?.hitCost).toBe(4);
 		expect(hit.planned?.netDelta).toBeNull();
 	});
@@ -514,6 +831,150 @@ describe("resolveTransfers", () => {
 		);
 		expect(resolved[0]?.sellingPriceOverride).toBe(7.3);
 		expect(resolved[1]?.sellingPriceOverride).toBeUndefined();
+	});
+});
+
+function mockLocalStorage() {
+	const storage = new Map<string, string>();
+	const localStorageMock: Storage = {
+		get length() {
+			return storage.size;
+		},
+		clear: () => storage.clear(),
+		getItem: (key) => storage.get(key) ?? null,
+		key: (index) => Array.from(storage.keys())[index] ?? null,
+		removeItem: (key) => {
+			storage.delete(key);
+		},
+		setItem: (key, value) => {
+			storage.set(key, value);
+		},
+	};
+	Object.defineProperty(window, "localStorage", {
+		configurable: true,
+		value: localStorageMock,
+	});
+	return localStorageMock;
+}
+
+describe("transfer plan persistence", () => {
+	const KEY = "test-transfer-plan";
+
+	beforeEach(() => {
+		mockLocalStorage();
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	test("saves, loads, and clears plans with normalised sellingPriceOverride", () => {
+		expect(loadTransferPlan(KEY)).toBeNull();
+
+		saveTransferPlan(KEY, {
+			chip: "wildcard",
+			drafts: [
+				{ outElement: 8, inElement: 100, sellingPriceOverride: 7.26 },
+				{ outElement: 9, inElement: null, sellingPriceOverride: Number.NaN },
+			],
+		});
+
+		expect(loadTransferPlan(KEY)).toEqual({
+			chip: "wildcard",
+			drafts: [
+				{ outElement: 8, inElement: 100, sellingPriceOverride: 7.3 },
+				{ outElement: 9, inElement: null },
+			],
+		});
+
+		clearTransferPlan(KEY);
+		expect(loadTransferPlan(KEY)).toBeNull();
+	});
+
+	test("sanitises corrupted, malformed, or oversized stored payloads", () => {
+		window.localStorage.setItem(KEY, "{not valid json");
+		expect(loadTransferPlan(KEY)).toBeNull();
+
+		window.localStorage.setItem(KEY, JSON.stringify("string"));
+		expect(loadTransferPlan(KEY)).toBeNull();
+
+		window.localStorage.setItem(
+			KEY,
+			JSON.stringify({ drafts: "nope", chip: "bboost" }),
+		);
+		expect(loadTransferPlan(KEY)).toBeNull();
+
+		window.localStorage.setItem(
+			KEY,
+			JSON.stringify({
+				chip: "unknown_chip",
+				drafts: [
+					null,
+					42,
+					{ outElement: -1, inElement: 3.5, sellingPriceOverride: "bad" },
+					{ outElement: 8, inElement: 20, sellingPriceOverride: 150 },
+				],
+			}),
+		);
+		expect(loadTransferPlan(KEY)).toEqual({
+			chip: "none",
+			drafts: [
+				{ outElement: null, inElement: null },
+				{ outElement: 8, inElement: 20, sellingPriceOverride: 100 },
+			],
+		});
+
+		const oversized = Array.from({ length: 20 }, (_, i) => ({
+			outElement: i + 1,
+			inElement: i + 100,
+		}));
+		saveTransferPlan(KEY, { chip: "freehit", drafts: oversized });
+		expect(loadTransferPlan(KEY)?.drafts).toHaveLength(MAX_CHIP_TRANSFERS);
+	});
+
+	test("swallows localStorage security and quota errors safely", () => {
+		Object.defineProperty(window, "localStorage", {
+			configurable: true,
+			value: {
+				getItem: () => {
+					throw new DOMException("Denied", "SecurityError");
+				},
+				setItem: () => {
+					throw new DOMException("Full", "QuotaExceededError");
+				},
+				removeItem: () => {
+					throw new DOMException("Denied", "SecurityError");
+				},
+			},
+		});
+
+		expect(loadTransferPlan(KEY)).toBeNull();
+		expect(() =>
+			saveTransferPlan(KEY, { chip: "bboost", drafts: [] }),
+		).not.toThrow();
+		expect(() => clearTransferPlan(KEY)).not.toThrow();
+	});
+
+	test("detects default empty plans accurately", () => {
+		expect(
+			isDefaultTransferPlan([{ outElement: null, inElement: null }], "none"),
+		).toBe(true);
+		expect(isDefaultTransferPlan([], "none")).toBe(true);
+		expect(
+			isDefaultTransferPlan([{ outElement: null, inElement: null }], "bboost"),
+		).toBe(false);
+		expect(
+			isDefaultTransferPlan([{ outElement: 8, inElement: null }], "none"),
+		).toBe(false);
+		expect(
+			isDefaultTransferPlan(
+				[
+					{ outElement: null, inElement: null },
+					{ outElement: null, inElement: null },
+				],
+				"none",
+			),
+		).toBe(false);
 	});
 });
 
