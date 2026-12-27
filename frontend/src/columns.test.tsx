@@ -801,6 +801,39 @@ describe("heatReferenceRows", () => {
 		expect(heatReferenceRows([...rows, rotation], 270, 20)).toEqual(regulars);
 	});
 
+	test("protects GW1 heat scales from one-minute cameos when default min minutes is zero", () => {
+		const gw1Regulars = [
+			makeFormPlayer({
+				element: 1,
+				web_name: "Saka",
+				window_minutes: 90,
+				window_xgi90: 0.8,
+			}),
+			makeFormPlayer({
+				element: 2,
+				web_name: "Rice",
+				window_minutes: 45,
+				window_xgi90: 0.2,
+			}),
+		];
+		const gw1Rows = [...gw1Regulars, cameo, unused];
+		expect(heatReferenceRows(gw1Rows, 0, 1)).toEqual(gw1Regulars);
+		const { window_xgi90 } = computeRanges(
+			heatReferenceRows(gw1Rows, 0, 1),
+			FORM_HEAT_KEYS,
+		);
+		expect(window_xgi90).toEqual({ min: 0.2, max: 0.8 });
+	});
+
+	test("falls back to the regular floor before all rows when an explicit floor is unreachable", () => {
+		expect(heatReferenceRows(rows, 500, 20)).toEqual(regulars);
+		const { window_xgi90 } = computeRanges(
+			heatReferenceRows(rows, 500, 20),
+			FORM_HEAT_KEYS,
+		);
+		expect(window_xgi90).toEqual({ min: 0.2, max: 0.8 });
+	});
+
 	test("falls back to the chosen floor, then to every row", () => {
 		const substitute = makeFormPlayer({
 			element: 6,

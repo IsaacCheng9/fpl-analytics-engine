@@ -29,6 +29,7 @@ import {
 	type ClubColumnGroup,
 	type ClubColumnVisibility,
 	defaultMinMinutes,
+	MIN_MINUTES_PER_GAMEWEEK,
 	type TransferFilterRow,
 } from "./state";
 
@@ -135,18 +136,21 @@ export function computeRanges(
 }
 
 // Pick the league-wide rows that set the heat ranges. Per-90 rates from a
-// one-minute cameo can dwarf every regular starter's, so never let an explicit
-// low minutes floor pull the cohort below the automatic one. Fall back to the
-// chosen floor, then to every row, when too few minutes have been played.
+// one-minute cameo can dwarf every regular starter's, so require at least one
+// half of football (45 minutes at GW1, scaling with the automatic floor up to
+// 180 by GW5) unless the user raised the floor higher. If a stricter floor
+// matches nobody, fall back to the regular floor, then the chosen floor, then
+// every row.
 export function heatReferenceRows<T extends { window_minutes: number | null }>(
 	rows: T[],
 	minMinutes: number,
 	gameweeksPlayed: number,
 ): T[] {
-	const floors = [
-		Math.max(minMinutes, defaultMinMinutes(gameweeksPlayed)),
-		minMinutes,
-	];
+	const regularFloor = Math.max(
+		defaultMinMinutes(gameweeksPlayed),
+		MIN_MINUTES_PER_GAMEWEEK,
+	);
+	const floors = [Math.max(minMinutes, regularFloor), regularFloor, minMinutes];
 	for (const floor of floors) {
 		const cohort = rows.filter((row) => (row.window_minutes ?? 0) >= floor);
 		if (cohort.length > 0) {

@@ -3178,6 +3178,106 @@ test("shows every player by default at GW1", async () => {
 	expect(screen.getByLabelText("Min Minutes")).toHaveValue(0);
 });
 
+test.each([
+	["form", "Window xGI Per 90"],
+	["defcon", "Avg DefCon"],
+] as const)("keeps a regular player's heat shade fixed across min-minutes and client filters on %s", async (tab, columnHeader) => {
+	const formRowsWithCameo = [
+		{ ...broadFormRows[0], window_xgi90: 0.97 },
+		{ ...broadFormRows[1], window_xgi90: 0.6 },
+		{ ...broadFormRows[2], window_xgi90: 0.3 },
+		{
+			...broadFormRows[2],
+			element: 99,
+			web_name: "Cameo",
+			position: "FWD",
+			team_name: "Chelsea",
+			window_minutes: 1,
+			window_xgi90: 5.29,
+			projected_xgi: 4.5,
+		},
+	];
+	const defconRowsWithCameo = [
+		...defconRows,
+		{
+			...defconRows[2],
+			element: 99,
+			web_name: "Cameo",
+			position: "FWD",
+			team_name: "Chelsea",
+			window_minutes: 1,
+			window_defcon_hit_rate: 1.0,
+			window_defcon: 25.0,
+		},
+	];
+	vi.mocked(fetch).mockImplementation((input) => {
+		const url = String(input);
+		if (url.includes("/players/form?")) {
+			return Promise.resolve(
+				new Response(JSON.stringify(formRowsWithCameo), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+		}
+		if (url.includes("/players/defcon?")) {
+			return Promise.resolve(
+				new Response(JSON.stringify(defconRowsWithCameo), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+		}
+		return mockApiFetch(input);
+	});
+
+	window.history.replaceState(null, "", `/?tab=${tab}`);
+	render(withProviders(<App />));
+	const table = await screen.findByRole("table");
+	expect(within(table).getByText("Saka")).toBeInTheDocument();
+	expect(within(table).queryByText("Cameo")).not.toBeInTheDocument();
+
+	const shadeOfSaka = () => {
+		const currentTable = screen.getByRole("table");
+		const colIndex = within(currentTable)
+			.getAllByRole("columnheader")
+			.findIndex((header) => header.textContent?.startsWith(columnHeader));
+		expect(colIndex).toBeGreaterThanOrEqual(0);
+		const sakaRow = within(currentTable).getByRole("row", { name: /Saka/ });
+		return within(sakaRow).getAllByRole("cell")[colIndex]?.style
+			.backgroundColor;
+	};
+
+	const baselineShade = shadeOfSaka();
+	expect(baselineShade).toMatch(/^rgb/);
+
+	// Lowering Min Minutes to 0 reveals the 1-minute cameo without shifting the scale.
+	openMoreFilters();
+	fireEvent.change(screen.getByLabelText("Min Minutes"), {
+		target: { value: "0" },
+	});
+	expect(within(screen.getByRole("table")).getByText("Cameo")).toBeVisible();
+	expect(shadeOfSaka()).toBe(baselineShade);
+
+	// Player search, team, and position filters keep the league-wide regular scale.
+	const search = screen.getByPlaceholderText("e.g. Saka");
+	fireEvent.change(search, { target: { value: "Saka" } });
+	expect(within(screen.getByRole("table")).queryByText("Mbeumo")).toBeNull();
+	expect(shadeOfSaka()).toBe(baselineShade);
+	fireEvent.change(search, { target: { value: "" } });
+
+	const team = screen.getByLabelText("Team");
+	fireEvent.change(team, { target: { value: "Arsenal" } });
+	expect(within(screen.getByRole("table")).queryByText("Mbeumo")).toBeNull();
+	expect(shadeOfSaka()).toBe(baselineShade);
+	fireEvent.change(team, { target: { value: "" } });
+
+	const position = screen.getByLabelText("Position");
+	fireEvent.change(position, { target: { value: "MID" } });
+	expect(within(screen.getByRole("table")).queryByText("Haaland")).toBeNull();
+	expect(shadeOfSaka()).toBe(baselineShade);
+});
+
 test("restores dashboard state and the team ID draft on back navigation", async () => {
 	render(withProviders(<App />));
 	await waitFor(() => {
