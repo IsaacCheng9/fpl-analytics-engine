@@ -10,6 +10,7 @@ import {
 	DEFCON_HEAT_KEYS,
 	DEFCON_PROB_HEAT_KEYS,
 	FORM_HEAT_KEYS,
+	heatReferenceRows,
 } from "./columns";
 import { ActiveFilterChips } from "./components/ActiveFilterChips";
 import { DashboardFilterBar } from "./components/DashboardFilterBar";
@@ -35,6 +36,7 @@ import {
 	computeBlockedClubs,
 	filterAttackingThreatCandidates,
 	filterBlockedClubPlayers,
+	filterMinMinutes,
 	filterOwnedPlayers,
 	filterPlayers,
 	filterShortlistedPlayers,
@@ -51,7 +53,6 @@ import {
 	DEFAULT_CLUB_COLUMNS,
 	DEFAULT_FPL_TEAM_ID,
 	DEFAULT_MIN_HIT_RATE,
-	DEFAULT_MIN_MINUTES,
 	DEFAULT_OWNERSHIP_FILTER,
 	DEFAULT_PLAYER_SEARCH,
 	DEFAULT_PLAYER_SEASON,
@@ -127,7 +128,7 @@ export default function App() {
 		playerSearch,
 		teamFilter,
 		position,
-		minMinutes,
+		minMinutes: minMinutesChoice,
 		minHitRate,
 		asOfGw,
 		selectedElement,
@@ -195,6 +196,7 @@ export default function App() {
 		maxWindow,
 		windowSize,
 		effectiveCompareWindow,
+		minMinutes,
 		minGames,
 		isSquadViewActive,
 		fplTeamQuery,
@@ -352,7 +354,7 @@ export default function App() {
 	}
 
 	function resetTransferFilters() {
-		setMinMinutes(DEFAULT_MIN_MINUTES);
+		setMinMinutes(null);
 		setTransferFilters(defaultTransferFilters());
 	}
 
@@ -376,7 +378,7 @@ export default function App() {
 		setTeamFilter(DEFAULT_TEAM_FILTER);
 		setWindowSize(null);
 		setPosition(DEFAULT_POSITION);
-		setMinMinutes(DEFAULT_MIN_MINUTES);
+		setMinMinutes(null);
 		setMinHitRate(DEFAULT_MIN_HIT_RATE);
 		setMinGames(null);
 		setAsOfGw(DEFAULT_AS_OF_GW);
@@ -670,22 +672,31 @@ export default function App() {
 	const historicalReplacementPriceByElement =
 		asOfGw !== null ? replacementPriceByElement : undefined;
 
+	const formHeatRows = useMemo(
+		() => heatReferenceRows(formQuery.data ?? [], minMinutes, gameweeksPlayed),
+		[formQuery.data, minMinutes, gameweeksPlayed],
+	);
+	const defconHeatRows = useMemo(
+		() =>
+			heatReferenceRows(defconQuery.data ?? [], minMinutes, gameweeksPlayed),
+		[defconQuery.data, minMinutes, gameweeksPlayed],
+	);
 	const formColumns = useMemo(
 		() =>
 			buildFormColumns(
-				computeRanges(formQuery.data ?? [], FORM_HEAT_KEYS),
+				computeRanges(formHeatRows, FORM_HEAT_KEYS),
 				attackingMetrics,
 				historicalReplacementPriceByElement,
 			),
-		[formQuery.data, attackingMetrics, historicalReplacementPriceByElement],
+		[formHeatRows, attackingMetrics, historicalReplacementPriceByElement],
 	);
 	const defconColumns = useMemo(
 		() =>
 			buildDefconColumns(
-				computeRanges(defconQuery.data ?? [], DEFCON_HEAT_KEYS),
+				computeRanges(defconHeatRows, DEFCON_HEAT_KEYS),
 				historicalReplacementPriceByElement,
 			),
-		[defconQuery.data, historicalReplacementPriceByElement],
+		[defconHeatRows, historicalReplacementPriceByElement],
 	);
 	const defconProbColumns = useMemo(
 		() =>
@@ -726,7 +737,7 @@ export default function App() {
 	);
 	const visibleFormRows = useMemo(() => {
 		const players = filterPlayers(
-			formQuery.data ?? [],
+			filterMinMinutes(formQuery.data ?? [], minMinutes, playerSearch),
 			playerSearch,
 			teamFilter,
 			position,
@@ -756,6 +767,7 @@ export default function App() {
 		);
 	}, [
 		formQuery.data,
+		minMinutes,
 		playerSearch,
 		teamFilter,
 		position,
@@ -770,9 +782,10 @@ export default function App() {
 		shortlistFilter,
 	]);
 	const visibleDefconRows = useMemo(() => {
-		// Searching for a player ignores the hit-rate floor so they always appear.
+		// Searching for a player ignores the minutes and hit-rate floors so they
+		// always appear.
 		const players = filterPlayers(
-			defconQuery.data ?? [],
+			filterMinMinutes(defconQuery.data ?? [], minMinutes, playerSearch),
 			playerSearch,
 			teamFilter,
 			position,
@@ -800,6 +813,7 @@ export default function App() {
 		);
 	}, [
 		defconQuery.data,
+		minMinutes,
 		playerSearch,
 		teamFilter,
 		position,
@@ -874,7 +888,7 @@ export default function App() {
 		isPlayerTab(tab) && !isSquadViewActive && !isShortlistViewActive;
 	const hasActiveTransferFilters =
 		isPlayerTab(tab) &&
-		(minMinutes !== DEFAULT_MIN_MINUTES ||
+		((tab !== "defconProb" && minMinutesChoice !== null) ||
 			!transferFiltersMatchDefault(transferFilters));
 	const hasActiveAttackingThreatFilters =
 		tab === "form" &&
@@ -893,7 +907,7 @@ export default function App() {
 		attackingMetrics,
 		attackingThreatFilters,
 		transferFilters,
-		minMinutes,
+		minMinutes: minMinutesChoice,
 	});
 	const visiblePlayerRowCount =
 		tab === "form"
@@ -908,8 +922,9 @@ export default function App() {
 			? `Showing ${visiblePlayerRowCount} shortlisted ${visiblePlayerRowCount === 1 ? "player" : "players"}`
 			: `Showing ${visiblePlayerRowCount} of ${formatPlayerCount(shortlist.length)} shortlisted`;
 
+	const shortlistSet = useMemo(() => new Set(shortlist), [shortlist]);
 	const playerRowClassName = (row: ShortlistablePlayer) => {
-		const isShortlisted = shortlist.includes(row.element);
+		const isShortlisted = shortlistSet.has(row.element);
 		const isOwned = ownedElements.has(row.element);
 		if (isShortlisted && isOwned) {
 			return "bg-teal-50/60 dark:bg-teal-950/40";
@@ -920,7 +935,7 @@ export default function App() {
 		return isOwned ? "bg-sky-50/50 dark:bg-sky-950/35" : "";
 	};
 	const playerStickyClassName = (row: ShortlistablePlayer) => {
-		const isShortlisted = shortlist.includes(row.element);
+		const isShortlisted = shortlistSet.has(row.element);
 		const isOwned = ownedElements.has(row.element);
 		if (isShortlisted && isOwned) {
 			return "bg-teal-50 group-hover:bg-teal-100/70 dark:bg-teal-950 dark:group-hover:bg-teal-900";
@@ -933,7 +948,7 @@ export default function App() {
 			: "bg-white group-hover:bg-zinc-50 dark:bg-zinc-900 dark:group-hover:bg-zinc-800";
 	};
 	const renderShortlistAction = (row: ShortlistablePlayer) => {
-		const isShortlisted = shortlist.includes(row.element);
+		const isShortlisted = shortlistSet.has(row.element);
 		return (
 			<button
 				type="button"

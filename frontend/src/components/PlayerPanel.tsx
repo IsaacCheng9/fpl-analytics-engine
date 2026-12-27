@@ -10,8 +10,9 @@ import {
 	XAxis,
 	YAxis,
 } from "recharts";
-import { fetchMeta, fetchPlayerDetail, type PlayerGameweek } from "../api";
+import { fetchMeta, type PlayerGameweek } from "../api";
 import { fmtNum, fmtPct, fmtPctPoints, fmtPrice } from "../lib/format";
+import { playerDetailQuery } from "../lib/playerDetailQuery";
 import {
 	isCardRisk,
 	isUnavailableStatus,
@@ -22,7 +23,6 @@ import {
 	meanDefensiveContribution,
 	rollingChartRows,
 } from "../lib/playerTrends";
-import { SNAPSHOT_QUERY_OPTIONS } from "../queryClient";
 import { FixtureStrip } from "./FixtureStrip";
 import { PlayerStatusBadges } from "./PlayerStatusBadges";
 
@@ -175,37 +175,16 @@ export function PlayerPanel({
 	const waitingForMetadata = needsMetadata || meta.isPending;
 	const requestAsOfGw =
 		season === null || season === meta.data?.season ? asOfGw : null;
-	// Past seasons omit live bootstrap overlays and stay immutable per deploy.
-	const isArchivedSeason =
-		season !== null && meta.data !== undefined && season !== meta.data.season;
-	// Include snapshot identity on live-season detail queries so an open tab
-	// never serves mixed gameweek details after a deployment advances latest_gw.
-	// Archived seasons need only the live season, since the API resolves element
-	// IDs through it and a rollover can reassign them.
-	const queryKey = isArchivedSeason
-		? ([
-				"player",
-				element,
-				rollingWindow,
-				season,
-				requestAsOfGw,
-				meta.data?.season ?? null,
-			] as const)
-		: ([
-				"player",
-				element,
-				rollingWindow,
-				season,
-				requestAsOfGw,
-				meta.data?.season ?? null,
-				meta.data?.latest_gw ?? null,
-			] as const);
 	const query = useQuery({
-		queryKey,
-		queryFn: ({ signal }) =>
-			fetchPlayerDetail(element, rollingWindow, season, requestAsOfGw, signal),
+		...playerDetailQuery({
+			element,
+			window: rollingWindow,
+			season,
+			asOfGw: requestAsOfGw,
+			liveSeason: meta.data?.season ?? null,
+			latestGw: meta.data?.latest_gw ?? null,
+		}),
 		enabled: !waitingForMetadata,
-		...(isArchivedSeason ? SNAPSHOT_QUERY_OPTIONS : undefined),
 	});
 	const detail = query.data;
 	const [availableSeasons, setAvailableSeasons] = useState<string[]>([]);

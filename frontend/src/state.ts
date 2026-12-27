@@ -98,11 +98,13 @@ export const WINDOW_MAX = 20;
 export const DEFAULT_TAB: Tab = "form";
 export const DEFAULT_PLAYER_SEARCH = "";
 export const DEFAULT_TEAM_FILTER = "";
-// Upper bounds for the automatic window and min-games defaults, which shrink
-// early in the season so recent form never covers every gameweek played.
+// Upper bounds for the automatic window, min-minutes and min-games defaults,
+// which shrink early in the season so recent form never covers every gameweek
+// played and the tables are never empty.
 const DEFAULT_WINDOW_SIZE = 5;
 export const DEFAULT_POSITION: Position | "" = "";
-export const DEFAULT_MIN_MINUTES = 180;
+const DEFAULT_MIN_MINUTES = 180;
+export const MIN_MINUTES_PER_GAMEWEEK = 45;
 export const DEFAULT_MIN_HIT_RATE = 0;
 const DEFAULT_MIN_GAMES = 5;
 export const DEFAULT_AS_OF_GW: number | null = null;
@@ -337,6 +339,18 @@ export function defaultWindowSize(gameweeksPlayed: number): number {
 		return DEFAULT_WINDOW_SIZE;
 	}
 	return clampWindowSize(Math.min(DEFAULT_WINDOW_SIZE, gameweeksPlayed - 1));
+}
+
+// Default to a minutes floor that ramps up by half a match per gameweek from
+// zero at GW1, so regular starters always clear it.
+export function defaultMinMinutes(gameweeksPlayed: number): number {
+	if (gameweeksPlayed <= 0) {
+		return DEFAULT_MIN_MINUTES;
+	}
+	return Math.min(
+		DEFAULT_MIN_MINUTES,
+		(gameweeksPlayed - 1) * MIN_MINUTES_PER_GAMEWEEK,
+	);
 }
 
 // Default to a games floor that some players can meet so far this season.

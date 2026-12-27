@@ -2178,6 +2178,7 @@ test("initialises the player compare panel from the URL", async () => {
 });
 
 test("sorts players without window minutes last on a signed column", async () => {
+	window.history.replaceState(null, "", "/?min_minutes=0");
 	const benched = {
 		...broadFormRows[2],
 		element: 4,
@@ -2861,6 +2862,42 @@ function mockEarlySeasonFetch(
 	});
 }
 
+test("scales the default min minutes and restores it after explicit overrides", async () => {
+	window.history.replaceState(null, "", "/?min_minutes=0");
+	mockEarlySeasonFetch();
+	render(withProviders(<App />));
+
+	const minMinutesParam = () =>
+		new URLSearchParams(window.location.search).get("min_minutes");
+	const clearChip = await screen.findByRole("button", {
+		name: /Clear Minutes >= 0/,
+	});
+	expect(minMinutesParam()).toBe("0");
+	openMoreFilters();
+	expect(screen.getByLabelText("Min Minutes")).toHaveValue(0);
+
+	// Clearing the chip returns to the automatic GW4 floor.
+	fireEvent.click(clearChip);
+	expect(screen.getByLabelText("Min Minutes")).toHaveValue(135);
+	expect(minMinutesParam()).toBeNull();
+	expect(
+		screen.getByRole("button", { name: "Fewer Filters" }),
+	).toBeInTheDocument();
+
+	fireEvent.change(screen.getByLabelText("Min Minutes"), {
+		target: { value: "200" },
+	});
+	expect(minMinutesParam()).toBe("200");
+	expect(
+		screen.getByRole("button", { name: "Fewer Filters (1)" }),
+	).toBeInTheDocument();
+	fireEvent.click(
+		screen.getByRole("button", { name: "Reset Transfer Filters" }),
+	);
+	expect(screen.getByLabelText("Min Minutes")).toHaveValue(135);
+	expect(minMinutesParam()).toBeNull();
+});
+
 test("limits the default window and min games to gameweeks played", async () => {
 	mockEarlySeasonFetch((url) =>
 		url.includes("/players/defcon-probability?")
@@ -2959,7 +2996,7 @@ test("caps the window slider to gameweeks played and clamps when As Of GW shrink
 			.mocked(fetch)
 			.mock.calls.some(([input]) =>
 				String(input).includes(
-					"/players/form?window=3&min_minutes=180&as_of_gw=3",
+					"/players/form?window=3&min_minutes=0&as_of_gw=3",
 				),
 			),
 	).toBe(true);
@@ -3041,6 +3078,227 @@ test("fetches each player table once and filters position in the browser", async
 	});
 	expect(within(table).getByText("Haaland")).toBeInTheDocument();
 	expect(formCalls()).toHaveLength(1);
+});
+
+// Pair a full-minutes starter with players below the default 180-minute floor.
+function mockLowMinutesFetch(latestGw = 38) {
+	const lowMinutes = [
+		{ element: 11, web_name: "Calafiori", window_minutes: 175 },
+		{ element: 12, web_name: "João Pedro", window_minutes: 28 },
+	];
+	vi.mocked(fetch).mockImplementation((input) => {
+		const url = String(input);
+		let body: unknown;
+		if (url === "/api/") {
+			body = { ...meta, latest_gw: latestGw };
+		} else if (url.includes("/players/form?")) {
+			body = [
+				broadFormRows[0],
+				...lowMinutes.map((row) => ({
+					...broadFormRows[1],
+					...row,
+					team_name: "Chelsea",
+				})),
+			];
+		} else if (url.includes("/players/defcon?")) {
+			body = [
+				defconRows[0],
+				...lowMinutes.map((row) => ({
+					...defconRows[1],
+					...row,
+					team_name: "Chelsea",
+				})),
+			];
+		} else {
+			return mockApiFetch(input);
+		}
+		return Promise.resolve(
+			new Response(JSON.stringify(body), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			}),
+		);
+	});
+}
+
+test.each([
+	["form", "/players/form?"],
+	["defcon", "/players/defcon?"],
+])("filters min minutes in the browser on the %s tab and lets player search bypass it", async (tab, path) => {
+	window.history.replaceState(null, "", `/?tab=${tab}`);
+	mockLowMinutesFetch();
+	render(withProviders(<App />));
+	const table = await screen.findByRole("table");
+	expect(within(table).getByText("Mbeumo")).toBeInTheDocument();
+	expect(within(table).queryByText("Calafiori")).not.toBeInTheDocument();
+	expect(within(table).queryByText("João Pedro")).not.toBeInTheDocument();
+	// Clubs whose only players sit below the floor stay selectable.
+	expect(screen.getByRole("option", { name: "Chelsea" })).toBeInTheDocument();
+
+	const search = screen.getByPlaceholderText("e.g. Saka");
+	for (const name of ["Calafiori", "João Pedro"]) {
+		fireEvent.change(search, { target: { value: name } });
+		expect(within(screen.getByRole("table")).getByText(name)).toBeVisible();
+	}
+	fireEvent.change(search, { target: { value: "" } });
+
+	openMoreFilters();
+	const minMinutes = screen.getByLabelText("Min Minutes");
+	expect(minMinutes).toHaveValue(180);
+	fireEvent.change(minMinutes, { target: { value: "100" } });
+	expect(
+		within(screen.getByRole("table")).getByText("Calafiori"),
+	).toBeVisible();
+	expect(
+		within(screen.getByRole("table")).queryByText("João Pedro"),
+	).not.toBeInTheDocument();
+	fireEvent.change(minMinutes, { target: { value: "0" } });
+	expect(
+		within(screen.getByRole("table")).getByText("João Pedro"),
+	).toBeVisible();
+
+	const tableCalls = vi
+		.mocked(fetch)
+		.mock.calls.map(([input]) => String(input))
+		.filter((url) => url.includes(path));
+	expect(tableCalls).toHaveLength(1);
+	expect(tableCalls[0]).toContain("min_minutes=0");
+});
+
+test("shows every player by default at GW1", async () => {
+	mockLowMinutesFetch(1);
+	render(withProviders(<App />));
+	const table = await screen.findByRole("table");
+	expect(within(table).getByText("João Pedro")).toBeInTheDocument();
+	expect(within(table).getByText("Calafiori")).toBeInTheDocument();
+	expect(
+		screen.queryByRole("button", { name: /Clear Minutes/ }),
+	).not.toBeInTheDocument();
+	openMoreFilters();
+	expect(screen.getByLabelText("Min Minutes")).toHaveValue(0);
+});
+
+test.each([
+	["form", "Window xGI Per 90"],
+	["defcon", "Avg DefCon"],
+] as const)("keeps a regular player's heat shade fixed across min-minutes and client filters on %s", async (tab, columnHeader) => {
+	const formRowsWithCameo = [
+		{ ...broadFormRows[0], window_xgi90: 0.97 },
+		{ ...broadFormRows[1], window_xgi90: 0.6 },
+		{ ...broadFormRows[2], window_xgi90: 0.3 },
+		{
+			...broadFormRows[2],
+			element: 99,
+			web_name: "Cameo",
+			position: "FWD",
+			team_name: "Chelsea",
+			window_minutes: 1,
+			window_xgi90: 5.29,
+			projected_xgi: 4.5,
+		},
+	];
+	const defconRowsWithCameo = [
+		...defconRows,
+		{
+			...defconRows[2],
+			element: 99,
+			web_name: "Cameo",
+			position: "FWD",
+			team_name: "Chelsea",
+			window_minutes: 1,
+			window_defcon_hit_rate: 1.0,
+			window_defcon: 25.0,
+		},
+	];
+	vi.mocked(fetch).mockImplementation((input) => {
+		const url = String(input);
+		if (url.includes("/players/form?")) {
+			return Promise.resolve(
+				new Response(JSON.stringify(formRowsWithCameo), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+		}
+		if (url.includes("/players/defcon?")) {
+			return Promise.resolve(
+				new Response(JSON.stringify(defconRowsWithCameo), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+		}
+		return mockApiFetch(input);
+	});
+
+	window.history.replaceState(null, "", `/?tab=${tab}`);
+	render(withProviders(<App />));
+	const table = await screen.findByRole("table");
+	expect(within(table).getByText("Saka")).toBeInTheDocument();
+	expect(within(table).queryByText("Cameo")).not.toBeInTheDocument();
+
+	const shadeOfSaka = () => {
+		const currentTable = screen.getByRole("table");
+		const colIndex = within(currentTable)
+			.getAllByRole("columnheader")
+			.findIndex((header) => header.textContent?.startsWith(columnHeader));
+		expect(colIndex).toBeGreaterThanOrEqual(0);
+		const sakaRow = within(currentTable).getByRole("row", { name: /Saka/ });
+		return within(sakaRow).getAllByRole("cell")[colIndex]?.style
+			.backgroundColor;
+	};
+
+	const baselineShade = shadeOfSaka();
+	expect(baselineShade).toMatch(/^rgb/);
+
+	// Lowering Min Minutes to 0 reveals the 1-minute cameo without shifting the scale.
+	openMoreFilters();
+	fireEvent.change(screen.getByLabelText("Min Minutes"), {
+		target: { value: "0" },
+	});
+	expect(within(screen.getByRole("table")).getByText("Cameo")).toBeVisible();
+	expect(shadeOfSaka()).toBe(baselineShade);
+
+	// Player search, team, and position filters keep the league-wide regular scale.
+	const search = screen.getByPlaceholderText("e.g. Saka");
+	fireEvent.change(search, { target: { value: "Saka" } });
+	expect(within(screen.getByRole("table")).queryByText("Mbeumo")).toBeNull();
+	expect(shadeOfSaka()).toBe(baselineShade);
+	fireEvent.change(search, { target: { value: "" } });
+
+	const team = screen.getByLabelText("Team");
+	fireEvent.change(team, { target: { value: "Arsenal" } });
+	expect(within(screen.getByRole("table")).queryByText("Mbeumo")).toBeNull();
+	expect(shadeOfSaka()).toBe(baselineShade);
+	fireEvent.change(team, { target: { value: "" } });
+
+	const position = screen.getByLabelText("Position");
+	fireEvent.change(position, { target: { value: "MID" } });
+	expect(within(screen.getByRole("table")).queryByText("Haaland")).toBeNull();
+	expect(shadeOfSaka()).toBe(baselineShade);
+});
+
+test("hides Reset Transfer Filters on DefCon Probability when only Min Minutes is set", async () => {
+	window.history.replaceState(null, "", "/?min_minutes=90");
+	render(withProviders(<App />));
+	await screen.findByRole("table");
+
+	openMoreFilters();
+	expect(
+		screen.getByRole("button", { name: "Reset Transfer Filters" }),
+	).toBeInTheDocument();
+
+	fireEvent.click(screen.getByRole("button", { name: "DefCon Probability" }));
+	await screen.findByRole("table");
+	expect(
+		screen.queryByRole("button", { name: "Reset Transfer Filters" }),
+	).not.toBeInTheDocument();
+
+	fireEvent.click(screen.getByRole("button", { name: "Attacking Form" }));
+	await screen.findByRole("table");
+	expect(
+		screen.getByRole("button", { name: "Reset Transfer Filters" }),
+	).toBeInTheDocument();
 });
 
 test("restores dashboard state and the team ID draft on back navigation", async () => {

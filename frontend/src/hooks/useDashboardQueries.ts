@@ -25,14 +25,15 @@ import {
 import {
 	clampWindowSize,
 	defaultMinGames,
+	defaultMinMinutes,
 	defaultWindowSize,
 	isPlayerTab,
 	maxWindowSize,
 } from "../state";
 import type { UrlState } from "../urlState";
 
-// Preserve previous table rows while only the window or minutes filter changes,
-// but clear them whenever the snapshot or asOfGw changes so rows never mix.
+// Preserve previous table rows while only the window changes, but clear them
+// whenever the snapshot or asOfGw changes so rows never mix.
 function keepSameAsOfGwData(
 	asOfGw: number | null,
 	snapshot: { season: string; latestGw?: number },
@@ -77,7 +78,7 @@ export function useDashboardQueries(
 	const {
 		tab,
 		windowSize: windowSizeChoice,
-		minMinutes,
+		minMinutes: minMinutesChoice,
 		minGames: minGamesChoice,
 		asOfGw,
 		fplTeamId,
@@ -104,6 +105,7 @@ export function useDashboardQueries(
 		windowSizeChoice === null
 			? defaultWindowSize(gameweeksPlayed)
 			: clampWindowSize(windowSizeChoice, maxWindow);
+	const minMinutes = minMinutesChoice ?? defaultMinMinutes(gameweeksPlayed);
 	const minGames = minGamesChoice ?? defaultMinGames(gameweeksPlayed);
 	const resolvedCompareAsOfGw = compareAsOfGw ?? latestGw;
 	const compareGameweeksPlayed = resolvedCompareAsOfGw;
@@ -168,14 +170,10 @@ export function useDashboardQueries(
 	const squadPicks: FplTeamPick[] = importedTeam?.picks ?? [];
 
 	// Fetch each table league-wide so heat ranges stay fixed as filters change;
-	// position, hit-rate and games filters then apply client-side.
+	// position, minutes, hit-rate and games filters then apply client-side. The
+	// tables, Squad View and Compare share query keys, so matching windows and
+	// cutoffs reuse one response.
 	const base = {
-		window: windowSize,
-		position: "" as const,
-		minMinutes,
-		asOfGw,
-	};
-	const squadBase = {
 		window: windowSize,
 		position: "" as const,
 		minMinutes: 0,
@@ -183,13 +181,13 @@ export function useDashboardQueries(
 	};
 	const liveSnapshot = { season: liveSeason, latestGw };
 	const formQuery = useQuery({
-		queryKey: ["form", liveSeason, latestGw, windowSize, minMinutes, asOfGw],
+		queryKey: ["form", liveSeason, latestGw, windowSize, asOfGw],
 		queryFn: ({ signal }) => fetchForm(base, signal),
 		enabled: analyticsReady && tab === "form",
 		placeholderData: keepSameAsOfGwData(asOfGw, liveSnapshot),
 	});
 	const defconQuery = useQuery({
-		queryKey: ["defcon", liveSeason, latestGw, windowSize, minMinutes, asOfGw],
+		queryKey: ["defcon", liveSeason, latestGw, windowSize, asOfGw],
 		queryFn: ({ signal }) => fetchDefcon({ ...base, minHitRate: 0 }, signal),
 		enabled: analyticsReady && tab === "defcon",
 		placeholderData: keepSameAsOfGwData(asOfGw, liveSnapshot),
@@ -254,8 +252,8 @@ export function useDashboardQueries(
 	});
 
 	const squadFormQuery = useQuery({
-		queryKey: ["form", liveSeason, latestGw, windowSize, 0, asOfGw],
-		queryFn: ({ signal }) => fetchForm(squadBase, signal),
+		queryKey: ["form", liveSeason, latestGw, windowSize, asOfGw],
+		queryFn: ({ signal }) => fetchForm(base, signal),
 		enabled: analyticsReady && isSquadViewActive,
 		placeholderData: keepSameAsOfGwData(asOfGw, liveSnapshot),
 	});
@@ -290,7 +288,6 @@ export function useDashboardQueries(
 			liveSeason,
 			latestGw,
 			effectiveCompareWindow,
-			0,
 			compareAsOfGw,
 		],
 		queryFn: ({ signal }) =>
@@ -311,7 +308,6 @@ export function useDashboardQueries(
 			liveSeason,
 			latestGw,
 			effectiveCompareWindow,
-			0,
 			compareAsOfGw,
 		],
 		queryFn: ({ signal }) =>
@@ -412,6 +408,7 @@ export function useDashboardQueries(
 		maxWindow,
 		windowSize,
 		effectiveCompareWindow,
+		minMinutes,
 		minGames,
 		isSquadViewActive,
 		fplTeamQuery,

@@ -16,6 +16,7 @@ import {
 	DEFCON_HEAT_KEYS,
 	DEFCON_PROB_HEAT_KEYS,
 	FORM_HEAT_KEYS,
+	heatReferenceRows,
 } from "./columns";
 import { DataTable } from "./components/DataTable";
 import { DEFAULT_ATTACKING_METRICS, DEFAULT_CLUB_COLUMNS } from "./state";
@@ -739,5 +740,112 @@ describe("player Next 5 fixture strip column", () => {
 		const emptyCell = within(emptyRow).getAllByRole("cell")[next5Index];
 		expect(emptyCell).toHaveTextContent("-");
 		expect(within(emptyCell).queryByRole("list")).not.toBeInTheDocument();
+	});
+});
+
+describe("heatReferenceRows", () => {
+	const regulars = [
+		makeFormPlayer({ element: 1, web_name: "Saka", window_xgi90: 0.8 }),
+		makeFormPlayer({ element: 2, web_name: "Rice", window_xgi90: 0.2 }),
+	];
+	const cameo = makeFormPlayer({
+		element: 3,
+		web_name: "Cameo",
+		window_minutes: 1,
+		window_xgi90: 5.29,
+	});
+	const unused = makeFormPlayer({
+		element: 4,
+		web_name: "Unused",
+		window_minutes: 0,
+		window_xgi90: null,
+	});
+	const rows = [...regulars, cameo, unused];
+
+	test("keeps a one-minute cameo from stretching the scale at any minutes floor", () => {
+		for (const minMinutes of [180, 90, 0]) {
+			const { window_xgi90 } = computeRanges(
+				heatReferenceRows(rows, minMinutes, 20),
+				FORM_HEAT_KEYS,
+			);
+			expect(window_xgi90).toEqual({ min: 0.2, max: 0.8 });
+		}
+
+		// The scale matches a table that never contained the cameo.
+		const shadeOf = (players: FormPlayer[], name: string) => {
+			const view = render(
+				<DataTable
+					data={players}
+					columns={buildFormColumns(
+						computeRanges(heatReferenceRows(players, 0, 20), FORM_HEAT_KEYS),
+						DEFAULT_ATTACKING_METRICS,
+					)}
+				/>,
+			);
+			const row = screen.getByText(name).closest("tr") as HTMLElement;
+			const shade = within(row).getByText("0.80").closest("td")
+				?.style.backgroundColor;
+			view.unmount();
+			return shade;
+		};
+		expect(shadeOf(regulars, "Saka")).toBeTruthy();
+		expect(shadeOf(rows, "Saka")).toBe(shadeOf(regulars, "Saka"));
+	});
+
+	test("raises the cohort with a stricter explicit floor", () => {
+		const rotation = makeFormPlayer({
+			element: 5,
+			web_name: "Rotation",
+			window_minutes: 200,
+		});
+		expect(heatReferenceRows([...rows, rotation], 270, 20)).toEqual(regulars);
+	});
+
+	test("protects GW1 heat scales from one-minute cameos when default min minutes is zero", () => {
+		const gw1Regulars = [
+			makeFormPlayer({
+				element: 1,
+				web_name: "Saka",
+				window_minutes: 90,
+				window_xgi90: 0.8,
+			}),
+			makeFormPlayer({
+				element: 2,
+				web_name: "Rice",
+				window_minutes: 45,
+				window_xgi90: 0.2,
+			}),
+		];
+		const gw1Rows = [...gw1Regulars, cameo, unused];
+		expect(heatReferenceRows(gw1Rows, 0, 1)).toEqual(gw1Regulars);
+		const { window_xgi90 } = computeRanges(
+			heatReferenceRows(gw1Rows, 0, 1),
+			FORM_HEAT_KEYS,
+		);
+		expect(window_xgi90).toEqual({ min: 0.2, max: 0.8 });
+	});
+
+	test("falls back to the regular floor before all rows when an explicit floor is unreachable", () => {
+		expect(heatReferenceRows(rows, 500, 20)).toEqual(regulars);
+		const { window_xgi90 } = computeRanges(
+			heatReferenceRows(rows, 500, 20),
+			FORM_HEAT_KEYS,
+		);
+		expect(window_xgi90).toEqual({ min: 0.2, max: 0.8 });
+	});
+
+	test("falls back to the chosen floor, then to every row", () => {
+		const substitute = makeFormPlayer({
+			element: 6,
+			web_name: "Substitute",
+			window_minutes: 60,
+		});
+		expect(heatReferenceRows([substitute, cameo], 30, 20)).toEqual([
+			substitute,
+		]);
+		expect(heatReferenceRows([substitute, cameo], 90, 20)).toEqual([
+			substitute,
+			cameo,
+		]);
 	});
 });

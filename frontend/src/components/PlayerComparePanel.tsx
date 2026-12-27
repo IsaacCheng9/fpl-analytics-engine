@@ -7,7 +7,6 @@ import {
 	type DefconPlayer,
 	type DefconProbabilityPlayer,
 	type FormPlayer,
-	fetchPlayerDetail,
 } from "../api";
 import {
 	buildCompareRows,
@@ -15,6 +14,7 @@ import {
 	type CompareSide,
 	winningSide,
 } from "../lib/compareRows";
+import { playerDetailQuery } from "../lib/playerDetailQuery";
 import { clampWindowSize, maxWindowSize, WINDOW_MIN } from "../state";
 import {
 	COMPARE_LEFT_COLOR,
@@ -91,43 +91,19 @@ export function PlayerComparePanel({
 			),
 		[maxWindow],
 	);
-	const snapshotSeason = liveSeason ?? "";
+	const detailRequest = {
+		window: effectiveWindow,
+		season: null,
+		asOfGw,
+		liveSeason: liveSeason ?? null,
+		latestGw,
+	};
 	const leftQuery = useQuery({
-		queryKey: [
-			"comparePlayer",
-			snapshotSeason,
-			latestGw,
-			leftElement,
-			effectiveWindow,
-			asOfGw,
-		],
-		queryFn: ({ signal }) =>
-			fetchPlayerDetail(
-				leftElement as number,
-				effectiveWindow,
-				null,
-				asOfGw,
-				signal,
-			),
+		...playerDetailQuery({ ...detailRequest, element: leftElement as number }),
 		enabled: leftElement !== null,
 	});
 	const rightQuery = useQuery({
-		queryKey: [
-			"comparePlayer",
-			snapshotSeason,
-			latestGw,
-			rightElement,
-			effectiveWindow,
-			asOfGw,
-		],
-		queryFn: ({ signal }) =>
-			fetchPlayerDetail(
-				rightElement as number,
-				effectiveWindow,
-				null,
-				asOfGw,
-				signal,
-			),
+		...playerDetailQuery({ ...detailRequest, element: rightElement as number }),
 		enabled: rightElement !== null,
 	});
 	const leftNotFound = leftQuery.isError && isNotFoundError(leftQuery.error);

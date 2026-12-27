@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+	act,
 	fireEvent,
 	render,
 	screen,
@@ -15,8 +16,10 @@ import type {
 	PlayerGameweek,
 	UpcomingFixture,
 } from "../api";
+import { createQueryClient } from "../queryClient";
 import type { PlayerOption } from "./PlayerCombobox";
 import { PlayerComparePanel } from "./PlayerComparePanel";
+import { PlayerPanel } from "./PlayerPanel";
 
 vi.mock("recharts", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("recharts")>();
@@ -861,6 +864,103 @@ test("refetches compared player details when latestGw or liveSeason advances", a
 	await waitFor(() => {
 		expect(fetchSpy).toHaveBeenCalledTimes(6);
 	});
+
+	client.clear();
+});
+
+test("shares cached player details with Player Detail in both directions", async () => {
+	const meta = { season: "2026-27", latest_gw: 16, data_status: "ready" };
+	const fetchSpy = vi.fn((input: RequestInfo | URL) => {
+		const url = String(input);
+		const body =
+			url === "/api/"
+				? meta
+				: url.includes("/api/players/1?")
+					? makeDetail(1, "Mbeumo", "Man Utd", [makeGameweek(16)])
+					: makeDetail(2, "Saka", "Arsenal", [makeGameweek(16)]);
+		return Promise.resolve(
+			new Response(JSON.stringify(body), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			}),
+		);
+	});
+	vi.stubGlobal("fetch", fetchSpy);
+	const detailRequests = () =>
+		fetchSpy.mock.calls
+			.map(([input]) => String(input))
+			.filter((url) => url.includes("/api/players/"));
+
+	const client = createQueryClient();
+	const renderDetail = (
+		element: number,
+		asOfGw: number | null,
+		season: string | null = null,
+	) => (
+		<QueryClientProvider client={client}>
+			<PlayerPanel
+				element={element}
+				window={5}
+				season={season}
+				asOfGw={asOfGw}
+				onWindowChange={() => {}}
+				onSeasonChange={() => {}}
+				onClose={() => {}}
+			/>
+		</QueryClientProvider>
+	);
+	const renderComparison = (asOfGw: number | null) => (
+		<QueryClientProvider client={client}>
+			<PlayerComparePanel
+				playerOptions={options}
+				formPlayers={[]}
+				defconPlayers={[]}
+				defconProbabilityPlayers={[]}
+				clubForms={[]}
+				contextLoading={false}
+				contextError={false}
+				leftElement={1}
+				rightElement={2}
+				window={5}
+				asOfGw={asOfGw}
+				latestGw={meta.latest_gw}
+				liveSeason={meta.season}
+				onWindowChange={() => {}}
+				onAsOfGwChange={() => {}}
+				onLeftChange={() => {}}
+				onRightChange={() => {}}
+				onSwap={() => {}}
+				onOpenPlayer={() => {}}
+				onClose={() => {}}
+			/>
+		</QueryClientProvider>
+	);
+
+	for (const [asOfGw, suffix] of [
+		[null, ""],
+		[10, "&as_of_gw=10"],
+	] as const) {
+		fetchSpy.mockClear();
+		// Viewing a player first leaves only the other side for Compare to fetch.
+		const view = render(renderDetail(1, asOfGw));
+		await screen.findByRole("heading", { name: "Mbeumo" });
+		view.rerender(renderComparison(asOfGw));
+		await screen.findByRole("region", { name: "Rolling Trend Comparison" });
+		expect(detailRequests()).toEqual([
+			`/api/players/1?window=5${suffix}`,
+			`/api/players/2?window=5${suffix}`,
+		]);
+
+		// Opening the other player from Compare renders at once from the cache,
+		// including when Player Detail holds the explicit live season string.
+		view.rerender(renderDetail(2, asOfGw));
+		expect(screen.getByRole("heading", { name: "Saka" })).toBeInTheDocument();
+		view.rerender(renderDetail(2, asOfGw, meta.season));
+		expect(screen.getByRole("heading", { name: "Saka" })).toBeInTheDocument();
+		await act(async () => {});
+		expect(detailRequests()).toHaveLength(2);
+		view.unmount();
+	}
 
 	client.clear();
 });

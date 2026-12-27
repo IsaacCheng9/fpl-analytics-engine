@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from "vitest";
-import { DEFAULT_MIN_MINUTES, DEFAULT_PLAYER_WINDOW } from "./state";
+import { DEFAULT_PLAYER_WINDOW } from "./state";
 import { DEFAULT_URL_STATE, readUrlState, writeUrlState } from "./urlState";
 
 beforeEach(() => {
@@ -24,7 +24,7 @@ describe("urlState integer parsing and evidence season sync", () => {
 		expect(state.compareAsOfGw).toBeNull();
 		expect(state.minGames).toBeNull();
 		expect(state.windowSize).toBeNull();
-		expect(state.minMinutes).toBe(DEFAULT_MIN_MINUTES);
+		expect(state.minMinutes).toBeNull();
 		expect(state.playerWindow).toBe(DEFAULT_PLAYER_WINDOW);
 	});
 
@@ -40,6 +40,21 @@ describe("urlState integer parsing and evidence season sync", () => {
 		expect(state.transferFilters.maxFdr).toBe(2.5);
 		expect(state.minHitRate).toBe(0.4);
 		expect(state.attackingThreatFilters.xgi.window).toBe(0.35);
+	});
+
+	test("omits the automatic min_minutes and round-trips explicit values including zero", () => {
+		expect(readUrlState().minMinutes).toBeNull();
+		writeUrlState(DEFAULT_URL_STATE);
+		expect(window.location.search).toBe("");
+
+		for (const minMinutes of [0, 180, 270]) {
+			writeUrlState({ ...DEFAULT_URL_STATE, minMinutes });
+			expect(window.location.search).toBe(`?min_minutes=${minMinutes}`);
+			expect(readUrlState().minMinutes).toBe(minMinutes);
+		}
+
+		window.history.replaceState(null, "", "/?min_minutes=-1");
+		expect(readUrlState().minMinutes).toBeNull();
 	});
 
 	test("round-trips valid evidence_season only on the evidence tab and rejects non-consecutive or pre-2025 seasons", () => {

@@ -148,7 +148,7 @@ describe("useDashboardQueries freshness", () => {
 
 		await waitFor(() => {
 			expect(countRequests(fetchSpy, "/api/")).toBe(1);
-			expect(countRequests(fetchSpy, "/api/players/form")).toBe(2);
+			expect(countRequests(fetchSpy, "/api/players/form")).toBe(1);
 			expect(countRequests(fetchSpy, "/api/players/current-context")).toBe(1);
 			expect(countRequests(fetchSpy, "/api/players/defcon-probability")).toBe(
 				1,
@@ -162,7 +162,7 @@ describe("useDashboardQueries freshness", () => {
 		focusManager.setFocused(true);
 		await flushFocusQueue();
 		expect(countRequests(fetchSpy, "/api/fpl-team/123")).toBe(1);
-		expect(countRequests(fetchSpy, "/api/players/form")).toBe(2);
+		expect(countRequests(fetchSpy, "/api/players/form")).toBe(1);
 		expect(countRequests(fetchSpy, "/api/players/current-context")).toBe(1);
 		expect(countRequests(fetchSpy, "/api/")).toBe(1);
 
@@ -174,7 +174,7 @@ describe("useDashboardQueries freshness", () => {
 			expect(countRequests(fetchSpy, "/api/fpl-team/123")).toBe(2);
 		});
 		await flushFocusQueue();
-		expect(countRequests(fetchSpy, "/api/players/form")).toBe(2);
+		expect(countRequests(fetchSpy, "/api/players/form")).toBe(1);
 		expect(countRequests(fetchSpy, "/api/players/current-context")).toBe(1);
 		expect(countRequests(fetchSpy, "/api/")).toBe(1);
 
@@ -184,7 +184,7 @@ describe("useDashboardQueries freshness", () => {
 		focusManager.setFocused(true);
 		await waitFor(() => {
 			expect(countRequests(fetchSpy, "/api/")).toBe(2);
-			expect(countRequests(fetchSpy, "/api/players/form")).toBe(4);
+			expect(countRequests(fetchSpy, "/api/players/form")).toBe(2);
 			expect(countRequests(fetchSpy, "/api/players/current-context")).toBe(2);
 			expect(countRequests(fetchSpy, "/api/players/defcon-probability")).toBe(
 				2,
@@ -531,8 +531,9 @@ describe("useDashboardQueries freshness", () => {
 			</QueryClientProvider>
 		);
 
-		// Start on form tab so meta is fetched at t=0.
-		const view = render(renderState({ tab: "form" }));
+		// Start on form tab so meta is fetched at t=0, with a window that later
+		// steps never reuse so this entry's staleness cannot add refetches.
+		const view = render(renderState({ tab: "form", windowSize: 7 }));
 		await waitFor(() => {
 			expect(countRequests(fetchSpy, "/api/")).toBe(1);
 			expect(countRequests(fetchSpy, "/api/players/form")).toBe(1);
@@ -554,9 +555,8 @@ describe("useDashboardQueries freshness", () => {
 			}),
 		);
 		await waitFor(() => {
-			// Initial form (w=5) + form (w=6, minMinutes=90) + squadForm (w=6, minMinutes=0)
-			// + compareForm (w=5, minMinutes=0).
-			expect(countRequests(fetchSpy, "/api/players/form")).toBe(4);
+			// Initial form (w=7) + form and squadForm (w=6) + compareForm (w=5).
+			expect(countRequests(fetchSpy, "/api/players/form")).toBe(3);
 			expect(countRequests(fetchSpy, "/api/players/defcon")).toBe(1);
 			expect(countRequests(fetchSpy, "/api/players/defcon-probability")).toBe(
 				1,
@@ -600,9 +600,9 @@ describe("useDashboardQueries freshness", () => {
 
 		await waitFor(() => {
 			expect(countRequests(fetchSpy, "/api/")).toBe(2);
-			// form (w=6, min=90) + squadForm (w=6, min=0) + compareForm (w=5, min=0)
-			expect(countRequests(fetchSpy, "/api/players/form")).toBe(7);
-			// compareDefcon (w=5, min=0)
+			// form and squadForm (w=6) + compareForm (w=5)
+			expect(countRequests(fetchSpy, "/api/players/form")).toBe(5);
+			// compareDefcon (w=5)
 			expect(countRequests(fetchSpy, "/api/players/defcon")).toBe(3);
 			// squadDefconProbability + compareDefconProbability share ["defconProb", season, 17, null]
 			expect(countRequests(fetchSpy, "/api/players/defcon-probability")).toBe(
@@ -646,7 +646,7 @@ describe("useDashboardQueries freshness", () => {
 
 		await waitFor(() => {
 			expect(countRequests(fetchSpy, "/api/")).toBe(3);
-			expect(countRequests(fetchSpy, "/api/players/form")).toBe(10);
+			expect(countRequests(fetchSpy, "/api/players/form")).toBe(7);
 			expect(countRequests(fetchSpy, "/api/players/defcon")).toBe(5);
 			expect(countRequests(fetchSpy, "/api/players/defcon-probability")).toBe(
 				3,
@@ -919,6 +919,106 @@ describe("useDashboardQueries freshness", () => {
 			expect(pendingSignal?.aborted).toBe(true);
 		});
 		expect(signalsByWindow.get("7")?.aborted).toBe(false);
+
+		client.clear();
+	});
+});
+
+describe("useDashboardQueries shared payloads", () => {
+	const playerDataPaths = [
+		"/api/players/form",
+		"/api/players/defcon",
+		"/api/players/defcon-probability",
+		"/api/clubs/form",
+	];
+
+	function renderHarness(initial: Partial<UrlState>) {
+		const fetchSpy = vi.fn(mockDashboardFetch);
+		vi.stubGlobal("fetch", fetchSpy);
+		const client = createQueryClient();
+		const baseState = readUrlState();
+		const harness = renderHook(
+			(overrides: Partial<UrlState>) =>
+				useDashboardQueries({ ...baseState, ...overrides }),
+			{
+				initialProps: initial,
+				wrapper: ({ children }: { children: ReactNode }) => (
+					<QueryClientProvider client={client}>{children}</QueryClientProvider>
+				),
+			},
+		);
+		return { ...harness, client, fetchSpy };
+	}
+
+	test.each([
+		["form", "/api/players/form"],
+		["defcon", "/api/players/defcon"],
+	] as const)("fetches the %s table once with min_minutes=0 as Min Minutes changes", async (tab, path) => {
+		const { result, rerender, client, fetchSpy } = renderHarness({ tab });
+		await waitFor(() => {
+			expect(result.current.active?.isSuccess).toBe(true);
+		});
+		expect(result.current.minMinutes).toBe(180);
+		const requests = fetchSpy.mock.calls.length;
+
+		for (const minMinutes of [0, 90, 270]) {
+			rerender({ tab, minMinutes });
+			expect(result.current.minMinutes).toBe(minMinutes);
+			expect(result.current.active?.isPlaceholderData).toBe(false);
+			await flushFocusQueue();
+		}
+
+		expect(fetchSpy).toHaveBeenCalledTimes(requests);
+		expect(countRequests(fetchSpy, path)).toBe(1);
+		const url = fetchSpy.mock.calls
+			.map(([input]) => new URL(String(input), "http://test"))
+			.find((candidate) => candidate.pathname === path);
+		expect(url?.searchParams.get("min_minutes")).toBe("0");
+
+		client.clear();
+	});
+
+	test.each([
+		["the latest gameweek", null],
+		["a historical gameweek", 20],
+	])("opens Squad View and Compare from cached tables at %s", async (_label, asOfGw) => {
+		const shared = { asOfGw, windowSize: 6, fplTeamId: 123 };
+		const { result, rerender, client, fetchSpy } = renderHarness({
+			...shared,
+			tab: "form",
+		});
+		for (const tab of ["form", "defcon", "defconProb", "clubs"] as const) {
+			rerender({ ...shared, tab });
+			await waitFor(() => {
+				expect(result.current.active?.isSuccess).toBe(true);
+			});
+		}
+		for (const path of playerDataPaths) {
+			expect(countRequests(fetchSpy, path)).toBe(1);
+		}
+
+		rerender({
+			...shared,
+			tab: "form",
+			showSquadView: true,
+			compareOpen: true,
+			compareWindow: 6,
+			compareAsOfGw: asOfGw,
+		});
+		// Cached rows are available on the first render, with no loading state.
+		expect(result.current.squadFormQuery.isSuccess).toBe(true);
+		expect(result.current.squadDefconProbabilityQuery.isSuccess).toBe(true);
+		expect(result.current.compareFormQuery.isSuccess).toBe(true);
+		expect(result.current.compareDefconQuery.isSuccess).toBe(true);
+		expect(result.current.compareDefconProbabilityQuery.isSuccess).toBe(true);
+		expect(result.current.compareClubQuery.isSuccess).toBe(true);
+		await waitFor(() => {
+			expect(countRequests(fetchSpy, "/api/players/current-context")).toBe(1);
+		});
+		await flushFocusQueue();
+		for (const path of playerDataPaths) {
+			expect(countRequests(fetchSpy, path)).toBe(1);
+		}
 
 		client.clear();
 	});
