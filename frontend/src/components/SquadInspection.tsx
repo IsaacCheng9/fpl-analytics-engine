@@ -5,7 +5,13 @@ import type {
 	FormPlayer,
 	FplTeamPick,
 } from "../api";
-import { fmtNum, fmtPct, fmtPctPoints, fmtPrice } from "../lib/format";
+import {
+	fmtNum,
+	fmtPct,
+	fmtPctPoints,
+	fmtPrice,
+	fmtTransferPrices,
+} from "../lib/format";
 import { formatChipLabel, normaliseActiveChip } from "../lib/fplChip";
 import { describePicksProvenance } from "../lib/picksProvenance";
 import {
@@ -14,6 +20,7 @@ import {
 	isUnavailableStatus,
 	statusLabel,
 } from "../lib/playerStatus";
+import { defaultSellingPrice } from "../lib/replacement";
 import {
 	type CaptainCandidate,
 	effectiveProjection,
@@ -42,13 +49,16 @@ import {
 import { PlayerStatusBadges } from "./PlayerStatusBadges";
 
 // Carry player identity alongside position, club, and budget inputs so callers
-// can enforce the 3-club limit and let users refine the estimated selling price.
+// can enforce the 3-club limit and let users refine the selling price. Set
+// exactSellingPrice only when it is known; sellingPrice is the applied one.
 export type ReplacementRequest = {
 	element: number;
 	webName: string;
 	position: string | null;
 	teamName: string | null;
 	marketPrice?: number;
+	purchasePrice?: number;
+	exactSellingPrice?: number;
 	sellingPrice?: number;
 	bank: number;
 	maxPrice?: number;
@@ -151,10 +161,16 @@ function buildReplacementRequest(
 	};
 	const price = row.current?.price;
 	if (typeof price === "number" && Number.isFinite(price) && price >= 0) {
-		const marketPrice = roundTo1Decimal(price);
-		request.marketPrice = marketPrice;
-		request.sellingPrice = marketPrice;
-		request.maxPrice = roundTo1Decimal(marketPrice + normalizedBank);
+		request.marketPrice = roundTo1Decimal(price);
+	}
+	if (row.pick.purchase_price != null && row.pick.selling_price != null) {
+		request.purchasePrice = row.pick.purchase_price;
+		request.exactSellingPrice = row.pick.selling_price;
+	}
+	const sellingPrice = defaultSellingPrice(request);
+	if (sellingPrice !== undefined) {
+		request.sellingPrice = sellingPrice;
+		request.maxPrice = roundTo1Decimal(sellingPrice + normalizedBank);
 	}
 	return request;
 }
@@ -475,8 +491,8 @@ function SquadSummaryBar({
 					htmlFor="squad-bank-itb"
 					title={
 						picksGw !== null
-							? `Money in the bank from the GW${picksGw} deadline snapshot, added to the outgoing player's selling price (defaults to current market price)`
-							: "Money in the bank from the imported deadline snapshot, added to the outgoing player's selling price (defaults to current market price)"
+							? `Money in the bank from the GW${picksGw} deadline snapshot, added to the outgoing player's selling price (estimated from the market price when unknown)`
+							: "Money in the bank from the imported deadline snapshot, added to the outgoing player's selling price (estimated from the market price when unknown)"
 					}
 					className="font-medium text-xs text-zinc-600 dark:text-zinc-300"
 				>
@@ -788,6 +804,10 @@ function SquadSectionBody({
 				const { form, current, flags } = row;
 				const name = playerName(row);
 				const nextFdr = actionableNextFdr(current, nextGw);
+				const transferPrices = fmtTransferPrices(
+					row.pick.purchase_price,
+					row.pick.selling_price,
+				);
 				// Derive bench slot from FPL's 12-15 squad_position so partial benches
 				// preserve true auto-sub slots; fall back to display index otherwise.
 				const benchSlot =
@@ -856,7 +876,14 @@ function SquadSectionBody({
 						</td>
 						<td className="px-3 py-2">{playerPosition(row) ?? "-"}</td>
 						<td className="px-3 py-2">{playerTeam(row) ?? "-"}</td>
-						<td className="px-3 py-2">{fmtPrice(current?.price ?? null)}</td>
+						<td className="px-3 py-2">
+							{fmtPrice(current?.price ?? null)}
+							{transferPrices !== null ? (
+								<div className="whitespace-nowrap text-[11px] text-zinc-500 dark:text-zinc-400">
+									{transferPrices}
+								</div>
+							) : null}
+						</td>
 						<td className="px-3 py-2">
 							<FixtureStrip
 								fixtures={current?.next_fixtures ?? []}

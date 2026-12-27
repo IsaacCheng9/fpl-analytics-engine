@@ -4893,6 +4893,57 @@ test("keeps cached dashboard, table, and team badge visible when a focus refetch
 	}
 });
 
+test("defaults replacement mode to the exact selling price and allows overrides", async () => {
+	vi.mocked(fetch).mockImplementation((input) => {
+		if (String(input).includes("/fpl-team/123")) {
+			return Promise.resolve(
+				new Response(
+					JSON.stringify({
+						...importedTeam,
+						bank: 0.2,
+						picks: importedTeam.picks.map((pick) =>
+							pick.element === 2
+								? { ...pick, purchase_price: 7.4, selling_price: 7.6 }
+								: pick,
+						),
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				),
+			);
+		}
+		return mockApiFetch(input);
+	});
+
+	window.history.replaceState(null, "", "/?fpl_team=123&squad_view=1");
+	render(withProviders(<App />));
+
+	const replace = await screen.findByRole("button", {
+		name: "Find replacement for Saka",
+	});
+	expect(replace.closest("tr")).toHaveTextContent(
+		"Purchase \u00a37.4m \u00b7 Sell \u00a37.6m",
+	);
+	fireEvent.click(replace);
+
+	const banner = await screen.findByRole("status");
+	const sellingPrice = within(banner).getByLabelText(/Selling Price/);
+	expect(sellingPrice).toHaveDisplayValue("7.6");
+	expect(banner).toHaveTextContent("up to \u00a37.8m");
+	expect(banner).toHaveTextContent(
+		"Purchase \u00a37.4m \u00b7 Sell \u00a37.6m + \u00a30.2m bank",
+	);
+	expect(banner).not.toHaveTextContent("est.");
+	expect(new URLSearchParams(window.location.search).has("sell")).toBe(false);
+
+	fireEvent.change(sellingPrice, { target: { value: "8.0" } });
+	expect(banner).toHaveTextContent("up to \u00a38.2m");
+	expect(new URLSearchParams(window.location.search).get("sell")).toBe("8");
+
+	fireEvent.click(within(banner).getByRole("button", { name: "Reset" }));
+	expect(sellingPrice).toHaveDisplayValue("7.6");
+	expect(new URLSearchParams(window.location.search).has("sell")).toBe(false);
+});
+
 test("labels default replacement budget as an estimate and recalculates ceiling when editing selling price", async () => {
 	// Scenario: bought at 7.5m, current market price 8.1m, 0.2m ITB.
 	// Market-price estimate is 8.3m, while actual FPL selling price is 7.8m -> 8.0m ceiling.

@@ -22,6 +22,16 @@ export function fmtPrice(value: Maybe): string {
 	return `£${value.toFixed(1)}m`;
 }
 
+// Show what a manager paid and would receive, or null when either is unknown.
+export function fmtTransferPrices(
+	purchase: Maybe,
+	selling: Maybe,
+): string | null {
+	return purchase == null || selling == null
+		? null
+		: `Purchase ${fmtPrice(purchase)} \u00b7 Sell ${fmtPrice(selling)}`;
+}
+
 export function fmtPct(value: Maybe): string {
 	return value == null ? "-" : `${Math.round(value * 100)}%`;
 }

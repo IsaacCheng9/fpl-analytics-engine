@@ -50,6 +50,7 @@ import {
 	presentDayFilterLabels,
 } from "./lib/filters";
 import {
+	defaultSellingPrice,
 	matchesReplacementPosition,
 	resolveReplacement,
 } from "./lib/replacement";
@@ -561,7 +562,9 @@ export default function App() {
 		}
 		const nextMaxPrice = roundTo1Decimal(sellingPrice + replacingPlayer.bank);
 		setSellPrice(
-			sellingPrice === replacingPlayer.marketPrice ? null : sellingPrice,
+			sellingPrice === defaultSellingPrice(replacingPlayer)
+				? null
+				: sellingPrice,
 		);
 		setTransferFilters((current) => ({ ...current, maxPrice: nextMaxPrice }));
 	}
@@ -573,7 +576,7 @@ export default function App() {
 		}
 		const trimmed = value.trim();
 		if (trimmed === "") {
-			if (replacingPlayer.marketPrice === undefined) {
+			if (defaultSellingPrice(replacingPlayer) === undefined) {
 				setSellPrice(null);
 				setTransferFilters((current) => ({ ...current, maxPrice: null }));
 			}
@@ -600,18 +603,24 @@ export default function App() {
 			max: SELLING_PRICE_MAX,
 		});
 		const next =
-			parsed === null ? replacingPlayer.marketPrice : roundTo1Decimal(parsed);
+			parsed === null
+				? defaultSellingPrice(replacingPlayer)
+				: roundTo1Decimal(parsed);
 		if (next !== undefined && next !== replacingPlayer.sellingPrice) {
 			applySellingPrice(next);
 		}
 	}
 
 	function handleResetSellingPrice() {
-		if (replacingPlayer?.marketPrice === undefined) {
+		const sellingPrice =
+			replacingPlayer === null
+				? undefined
+				: defaultSellingPrice(replacingPlayer);
+		if (sellingPrice === undefined) {
 			return;
 		}
 		setSellingPriceDraft(null);
-		applySellingPrice(replacingPlayer.marketPrice);
+		applySellingPrice(sellingPrice);
 	}
 
 	function returnToSquadView() {

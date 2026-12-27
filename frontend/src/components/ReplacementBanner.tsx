@@ -1,3 +1,5 @@
+import { fmtTransferPrices } from "../lib/format";
+import { defaultSellingPrice } from "../lib/replacement";
 import { SELLING_PRICE_MAX, SELLING_PRICE_MIN } from "../state";
 import { fieldClass } from "../styles";
 import type { ReplacementRequest } from "./SquadInspection";
@@ -30,12 +32,23 @@ export function ReplacementBanner({
 	onDismiss: () => void;
 }) {
 	const computedMaxPrice = replacingPlayer.maxPrice;
+	const { exactSellingPrice, marketPrice, purchasePrice, sellingPrice } =
+		replacingPlayer;
+	const defaultPrice = defaultSellingPrice(replacingPlayer);
 	const isEstimated =
-		replacingPlayer.marketPrice !== undefined &&
-		replacingPlayer.sellingPrice === replacingPlayer.marketPrice;
+		exactSellingPrice === undefined &&
+		marketPrice !== undefined &&
+		sellingPrice === marketPrice;
+	const transferPrices =
+		sellingPrice === exactSellingPrice
+			? fmtTransferPrices(purchasePrice, exactSellingPrice)
+			: null;
+	const marketSuffix =
+		marketPrice !== undefined
+			? ` (market \u00a3${marketPrice.toFixed(1)}m)`
+			: "";
 	const showResetSellingPrice =
-		replacingPlayer.marketPrice !== undefined &&
-		replacingPlayer.sellingPrice !== replacingPlayer.marketPrice;
+		defaultPrice !== undefined && sellingPrice !== defaultPrice;
 	const isMaxPriceOverridden =
 		computedMaxPrice !== undefined
 			? activeMaxPrice !== computedMaxPrice
@@ -98,21 +111,16 @@ export function ReplacementBanner({
 						step="0.1"
 						min={SELLING_PRICE_MIN}
 						max={SELLING_PRICE_MAX}
-						placeholder={
-							replacingPlayer.marketPrice !== undefined
-								? replacingPlayer.marketPrice.toFixed(1)
-								: "Any"
-						}
+						placeholder={defaultPrice?.toFixed(1) ?? "Any"}
 						className={`${fieldClass} w-20`}
 						value={sellingPriceInput}
 						onChange={(event) => onSellingPriceChange(event.target.value)}
 						onBlur={onSellingPriceBlur}
 					/>
-					{showResetSellingPrice &&
-					replacingPlayer.marketPrice !== undefined ? (
+					{showResetSellingPrice ? (
 						<button
 							type="button"
-							title={`Reset selling price to market price \u00a3${replacingPlayer.marketPrice.toFixed(1)}m`}
+							title={`Reset selling price to ${exactSellingPrice === undefined ? "market price " : ""}\u00a3${defaultPrice.toFixed(1)}m`}
 							className="cursor-pointer rounded-md border border-sky-300 bg-white px-2 py-1 font-medium text-xs text-sky-900 hover:bg-sky-100 focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-sky-700 dark:bg-zinc-900 dark:text-sky-200 dark:hover:bg-sky-950"
 							onClick={onResetSellingPrice}
 						>
@@ -120,11 +128,11 @@ export function ReplacementBanner({
 						</button>
 					) : null}
 				</div>
-				{replacingPlayer.marketPrice !== undefined ? (
+				{defaultPrice !== undefined ? (
 					<span className="text-sky-800 dark:text-sky-300">
 						{isEstimated
-							? `Estimated from market price (\u00a3${replacingPlayer.marketPrice.toFixed(1)}m) + \u00a3${replacingPlayer.bank.toFixed(1)}m bank. You keep half of any price rise, rounded down to \u00a30.1m, so your actual selling price may be lower.`
-							: `Selling \u00a3${(replacingPlayer.sellingPrice ?? replacingPlayer.marketPrice).toFixed(1)}m + \u00a3${replacingPlayer.bank.toFixed(1)}m bank (market \u00a3${replacingPlayer.marketPrice.toFixed(1)}m).`}
+							? `Estimated from market price (\u00a3${defaultPrice.toFixed(1)}m) + \u00a3${replacingPlayer.bank.toFixed(1)}m bank. You keep half of any price rise, rounded down to \u00a30.1m, so your actual selling price may be lower.`
+							: `${transferPrices ?? `Selling \u00a3${(sellingPrice ?? defaultPrice).toFixed(1)}m`} + \u00a3${replacingPlayer.bank.toFixed(1)}m bank${marketSuffix}.`}
 					</span>
 				) : (
 					<span className="text-sky-800 dark:text-sky-300">
