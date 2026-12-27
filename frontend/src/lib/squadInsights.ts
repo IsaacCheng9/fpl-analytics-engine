@@ -16,7 +16,7 @@ export const DEFAULT_START_SIT_LIMIT = 3;
 
 type OutfieldPosition = "DEF" | "MID" | "FWD";
 
-const MIN_FORMATION_COUNT: Record<OutfieldPosition, number> = {
+export const MIN_FORMATION_COUNT: Record<OutfieldPosition, number> = {
 	DEF: 3,
 	MID: 2,
 	FWD: 1,
@@ -30,6 +30,9 @@ export type SquadInsightRow = {
 	form?: FormPlayer;
 	current?: CurrentPlayerContext;
 };
+
+// Projections depend on the player alone, not on whether anyone owns them.
+export type ProjectionRow = Omit<SquadInsightRow, "pick">;
 
 export type CaptainCandidate = {
 	element: number;
@@ -86,20 +89,20 @@ function isOutfieldPosition(
 	return position === "DEF" || position === "MID" || position === "FWD";
 }
 
-function playerName(row: SquadInsightRow): string {
+export function playerName(row: SquadInsightRow): string {
 	const name = row.current ? row.current.web_name : row.pick.web_name;
 	return name ?? `#${row.pick.element}`;
 }
 
-function playerPosition(row: SquadInsightRow): string | null {
+export function playerPosition(row: SquadInsightRow): string | null {
 	return row.current ? row.current.position : row.pick.position;
 }
 
-function playerTeam(row: SquadInsightRow): string | null {
+export function playerTeam(row: SquadInsightRow): string | null {
 	return row.current ? row.current.team_name : row.pick.team_name;
 }
 
-function liveStatus(row: SquadInsightRow): string | null {
+function liveStatus(row: ProjectionRow): string | null {
 	return (row.current ?? row.form)?.status ?? null;
 }
 
@@ -211,7 +214,7 @@ export function findSquadNextGw(
 // Return true when nextGw is known and this player has current fixture context
 // with no fixture scheduled in nextGw. Every player blanks after the season.
 export function hasBlankNextGw(
-	row: SquadInsightRow,
+	row: ProjectionRow,
 	nextGw: number | null,
 ): boolean {
 	if (isSeasonOver(nextGw)) {
@@ -238,7 +241,7 @@ export function hasBlankNextGw(
 // Count the player's fixtures in nextGw: 0 for a blank, 2 for a double. Assume
 // a single fixture when nextGw or the player's fixture context is unknown.
 export function countNextGwFixtures(
-	row: SquadInsightRow,
+	row: ProjectionRow,
 	nextGw: number | null,
 ): number {
 	if (isSeasonOver(nextGw)) {
@@ -266,7 +269,7 @@ export function countNextGwFixtures(
 // Scale the per-match projection to the player's nextGw fixtures. Unavailable
 // and blanking players project 0; return null without a usable projection.
 export function effectiveProjectedXgi(
-	row: SquadInsightRow,
+	row: ProjectionRow,
 	nextGw: number | null,
 ): number | null {
 	const fixtureCount = countNextGwFixtures(row, nextGw);
@@ -278,7 +281,7 @@ export function effectiveProjectedXgi(
 }
 
 function expectedPoints(
-	row: SquadInsightRow,
+	row: ProjectionRow,
 	nextGw: number | null,
 ): number | null {
 	const points = row.form?.expected_points;
@@ -292,7 +295,7 @@ function expectedPoints(
 // Choose one unit for the whole squad so points are never compared with xGI.
 // Use expected points only when they cover nextGw for every player with form.
 export function squadMetric(
-	rows: readonly SquadInsightRow[],
+	rows: readonly ProjectionRow[],
 	nextGw: number | null,
 ): SquadMetric {
 	const withForm = rows.filter((row) => row.form !== undefined);
@@ -305,7 +308,7 @@ export function squadMetric(
 // Project a player over their nextGw fixtures in the squad's unit. Expected
 // points already sum doubles, so only xGI needs scaling by fixture count.
 export function effectiveProjection(
-	row: SquadInsightRow,
+	row: ProjectionRow,
 	nextGw: number | null,
 	metric: SquadMetric,
 ): number | null {

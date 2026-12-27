@@ -50,6 +50,7 @@ import {
 	presentDayFilterLabels,
 } from "./lib/filters";
 import {
+	defaultSellingPrice,
 	matchesReplacementPosition,
 	resolveReplacement,
 } from "./lib/replacement";
@@ -229,8 +230,7 @@ export default function App() {
 		ownedElementList,
 		ownedCount,
 		hasImportedTeam,
-		importedTeamBank,
-		squadPicks,
+		planningSquad,
 		formQuery,
 		defconQuery,
 		defconProbQuery,
@@ -253,6 +253,7 @@ export default function App() {
 		isReplacing: replaceElement !== null,
 		formHorizon,
 	});
+	const { picks: squadPicks, bank: importedTeamBank } = planningSquad;
 	// Earlier seasons only have a form backtest, so ignore the other queries.
 	const evidenceQueries = seasonHasDefconAndClub(evidenceSeason)
 		? [defconValidationQuery, clubValidationQuery, formValidationQuery]
@@ -561,7 +562,9 @@ export default function App() {
 		}
 		const nextMaxPrice = roundTo1Decimal(sellingPrice + replacingPlayer.bank);
 		setSellPrice(
-			sellingPrice === replacingPlayer.marketPrice ? null : sellingPrice,
+			sellingPrice === defaultSellingPrice(replacingPlayer)
+				? null
+				: sellingPrice,
 		);
 		setTransferFilters((current) => ({ ...current, maxPrice: nextMaxPrice }));
 	}
@@ -573,7 +576,7 @@ export default function App() {
 		}
 		const trimmed = value.trim();
 		if (trimmed === "") {
-			if (replacingPlayer.marketPrice === undefined) {
+			if (defaultSellingPrice(replacingPlayer) === undefined) {
 				setSellPrice(null);
 				setTransferFilters((current) => ({ ...current, maxPrice: null }));
 			}
@@ -600,18 +603,24 @@ export default function App() {
 			max: SELLING_PRICE_MAX,
 		});
 		const next =
-			parsed === null ? replacingPlayer.marketPrice : roundTo1Decimal(parsed);
+			parsed === null
+				? defaultSellingPrice(replacingPlayer)
+				: roundTo1Decimal(parsed);
 		if (next !== undefined && next !== replacingPlayer.sellingPrice) {
 			applySellingPrice(next);
 		}
 	}
 
 	function handleResetSellingPrice() {
-		if (replacingPlayer?.marketPrice === undefined) {
+		const sellingPrice =
+			replacingPlayer === null
+				? undefined
+				: defaultSellingPrice(replacingPlayer);
+		if (sellingPrice === undefined) {
 			return;
 		}
 		setSellingPriceDraft(null);
-		applySellingPrice(replacingPlayer.marketPrice);
+		applySellingPrice(sellingPrice);
 	}
 
 	function returnToSquadView() {
@@ -1331,9 +1340,10 @@ export default function App() {
 						}
 						ownedCount={ownedCount}
 						hasImportedTeam={hasImportedTeam}
-						picksGw={importedTeam?.as_of_gw ?? null}
+						picksGw={planningSquad.picksGw}
+						freeHitGw={planningSquad.freeHitGw}
 						activeChip={importedTeam?.active_chip ?? null}
-						autosubsReverted={importedTeam?.autosubs_reverted ?? 0}
+						autosubsReverted={planningSquad.autosubsReverted}
 						ownershipFilter={ownershipFilter}
 						shortlistCount={shortlist.length}
 						isAllPlayersViewActive={isAllPlayersViewActive}
@@ -1426,6 +1436,7 @@ export default function App() {
 						}
 					>
 						<SquadInspection
+							key={fplTeamId}
 							picks={squadPicks}
 							formPlayers={squadFormQuery.data ?? []}
 							currentPlayers={squadCurrentContextQuery.data ?? []}
@@ -1433,9 +1444,12 @@ export default function App() {
 							window={windowSize}
 							asOfGw={asOfGw}
 							latestGw={latestGw}
-							picksGw={importedTeam?.as_of_gw ?? null}
+							picksGw={planningSquad.picksGw}
+							freeHitGw={planningSquad.freeHitGw}
 							activeChip={importedTeam?.active_chip ?? null}
-							autosubsReverted={importedTeam?.autosubs_reverted ?? 0}
+							autosubsReverted={planningSquad.autosubsReverted}
+							freeTransfers={importedTeam?.free_transfers ?? null}
+							chipsRemaining={importedTeam?.chips_remaining ?? null}
 							nextGw={meta.data.next_gw}
 							importedBank={importedTeamBank}
 							bankOverride={squadBank}

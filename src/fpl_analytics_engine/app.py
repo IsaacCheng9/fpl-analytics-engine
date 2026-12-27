@@ -2,7 +2,7 @@
 
 import threading
 import time
-from typing import cast
+from typing import Any, cast
 
 import requests
 
@@ -10,17 +10,19 @@ FPL_BASE_URL = "https://fantasy.premierleague.com/api"
 BOOTSTRAP_ENDPOINT = f"{FPL_BASE_URL}/bootstrap-static/"
 ELEMENT_SUMMARY_ENDPOINT = f"{FPL_BASE_URL}/element-summary/{{element_id}}/"
 ENTRY_EVENT_PICKS_ENDPOINT = f"{FPL_BASE_URL}/entry/{{entry_id}}/event/{{event}}/picks/"
+ENTRY_TRANSFERS_ENDPOINT = f"{FPL_BASE_URL}/entry/{{entry_id}}/transfers/"
+ENTRY_HISTORY_ENDPOINT = f"{FPL_BASE_URL}/entry/{{entry_id}}/history/"
 FIXTURES_ENDPOINT = f"{FPL_BASE_URL}/fixtures/"
 REQUEST_TIMEOUT_SECONDS = 10
 LIVE_BOOTSTRAP_TIMEOUT_SECONDS = 3.0
 MAX_RETRIES = 3
 RETRY_BACKOFF_SECONDS = 2.0
-# Team imports block an interactive request, so bound each stalled gameweek
-# picks fetch to about 8.5 seconds (two attempts and one backoff) instead of a
-# bulk fetch's 36 seconds or more.
-ENTRY_PICKS_TIMEOUT_SECONDS = 4.0
-ENTRY_PICKS_MAX_RETRIES = 2
-ENTRY_PICKS_RETRY_BACKOFF_SECONDS = 0.5
+# Team imports block an interactive request, so bound each stalled entry fetch
+# to about 8.5 seconds (two attempts and one backoff) instead of a bulk
+# fetch's 36 seconds or more.
+ENTRY_TIMEOUT_SECONDS = 4.0
+ENTRY_MAX_RETRIES = 2
+ENTRY_RETRY_BACKOFF_SECONDS = 0.5
 # Identify as a browser; the FPL API rejects some default client user agents.
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; fpl-analytics-engine/0.1)"}
 # Keep one HTTP session per thread: requests.Session is not thread-safe, but
@@ -141,11 +143,22 @@ def get_fixtures() -> list[dict]:
     return cast(list[dict], _get_json(FIXTURES_ENDPOINT))
 
 
-def get_entry_event_picks(entry_id: int, event: int) -> dict:
-    """Fetch the public picks for an FPL entry and completed gameweek.
+def _get_entry_json(url: str) -> Any:
+    """Fetch an FPL entry payload under the interactive retry policy.
 
     Use a tighter timeout and retry budget than bulk fetches, because a user
     is waiting on the response.
+    """
+    return _get_json(
+        url,
+        timeout=ENTRY_TIMEOUT_SECONDS,
+        max_retries=ENTRY_MAX_RETRIES,
+        backoff=ENTRY_RETRY_BACKOFF_SECONDS,
+    )
+
+
+def get_entry_event_picks(entry_id: int, event: int) -> dict:
+    """Fetch the public picks for an FPL entry and completed gameweek.
 
     Args:
         entry_id: Public FPL entry/team identifier.
@@ -154,12 +167,35 @@ def get_entry_event_picks(entry_id: int, event: int) -> dict:
     Returns:
         The decoded picks payload for the requested entry and gameweek.
     """
-    return _get_json(
-        ENTRY_EVENT_PICKS_ENDPOINT.format(entry_id=entry_id, event=event),
-        timeout=ENTRY_PICKS_TIMEOUT_SECONDS,
-        max_retries=ENTRY_PICKS_MAX_RETRIES,
-        backoff=ENTRY_PICKS_RETRY_BACKOFF_SECONDS,
+    return _get_entry_json(
+        ENTRY_EVENT_PICKS_ENDPOINT.format(entry_id=entry_id, event=event)
     )
+
+
+def get_entry_transfers(entry_id: int) -> list[dict[str, Any]]:
+    """Fetch every public transfer an FPL entry has made this season.
+
+    Args:
+        entry_id: Public FPL entry/team identifier.
+
+    Returns:
+        Transfer records, newest first, each carrying the players and prices
+        involved (in tenths of a million) and the gameweek (``event``).
+    """
+    return _get_entry_json(ENTRY_TRANSFERS_ENDPOINT.format(entry_id=entry_id))
+
+
+def get_entry_history(entry_id: int) -> dict[str, Any]:
+    """Fetch an FPL entry's gameweek history and the chips it has played.
+
+    Args:
+        entry_id: Public FPL entry/team identifier.
+
+    Returns:
+        The decoded payload, with one ``current`` row per gameweek this season
+        and the ``chips`` played so far.
+    """
+    return _get_entry_json(ENTRY_HISTORY_ENDPOINT.format(entry_id=entry_id))
 
 
 if __name__ == "__main__":

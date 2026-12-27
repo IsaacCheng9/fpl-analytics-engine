@@ -4811,6 +4811,54 @@ test("surfaces picks GW provenance, Free Hit caveat, and historical GW distincti
 	);
 });
 
+test("plans with the permanent squad and bank after a Free Hit", async () => {
+	const [mbeumo, saka] = importedTeam.picks;
+	vi.mocked(fetch).mockImplementation((input) => {
+		if (String(input).includes("/fpl-team/123")) {
+			return Promise.resolve(
+				new Response(
+					JSON.stringify({
+						...importedTeam,
+						bank: 9.9,
+						active_chip: "freehit",
+						owned_elements: [mbeumo.element],
+						picks: [mbeumo],
+						permanent_picks: [
+							{ ...saka, purchase_price: 7.4, selling_price: 7.6 },
+						],
+						permanent_picks_gw: 37,
+						permanent_bank: 0.4,
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				),
+			);
+		}
+		return mockApiFetch(input);
+	});
+
+	window.history.replaceState(null, "", "/?fpl_team=123&squad_view=1");
+	render(withProviders(<App />));
+
+	const replace = await screen.findByRole("button", {
+		name: "Find replacement for Saka",
+	});
+	expect(screen.getByText("GW37 Picks (1)")).toBeInTheDocument();
+	expect(
+		screen.queryByRole("button", { name: "Find replacement for Mbeumo" }),
+	).not.toBeInTheDocument();
+	expect(screen.getByLabelText(/Bank/)).toHaveDisplayValue("0.4");
+
+	fireEvent.click(replace);
+
+	// The Free Hit's Mbeumo is not owned any more, so he is a valid target.
+	expect(await screen.findByRole("status")).toHaveTextContent(
+		"Finding replacements for Saka up to \u00a38.0m",
+	);
+	expect(
+		await screen.findByRole("button", { name: "Compare Saka with Mbeumo" }),
+	).toBeInTheDocument();
+});
+
 test("keeps cached dashboard, table, and team badge visible when a focus refetch fails", async () => {
 	vi.useFakeTimers({ toFake: ["Date"] });
 	const start = new Date("2026-03-01T12:00:00Z");
@@ -4891,6 +4939,57 @@ test("keeps cached dashboard, table, and team badge visible when a focus refetch
 		focusManager.setFocused(undefined);
 		vi.useRealTimers();
 	}
+});
+
+test("defaults replacement mode to the exact selling price and allows overrides", async () => {
+	vi.mocked(fetch).mockImplementation((input) => {
+		if (String(input).includes("/fpl-team/123")) {
+			return Promise.resolve(
+				new Response(
+					JSON.stringify({
+						...importedTeam,
+						bank: 0.2,
+						picks: importedTeam.picks.map((pick) =>
+							pick.element === 2
+								? { ...pick, purchase_price: 7.4, selling_price: 7.6 }
+								: pick,
+						),
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				),
+			);
+		}
+		return mockApiFetch(input);
+	});
+
+	window.history.replaceState(null, "", "/?fpl_team=123&squad_view=1");
+	render(withProviders(<App />));
+
+	const replace = await screen.findByRole("button", {
+		name: "Find replacement for Saka",
+	});
+	expect(replace.closest("tr")).toHaveTextContent(
+		"Purchase \u00a37.4m \u00b7 Sell \u00a37.6m",
+	);
+	fireEvent.click(replace);
+
+	const banner = await screen.findByRole("status");
+	const sellingPrice = within(banner).getByLabelText(/Selling Price/);
+	expect(sellingPrice).toHaveDisplayValue("7.6");
+	expect(banner).toHaveTextContent("up to \u00a37.8m");
+	expect(banner).toHaveTextContent(
+		"Purchase \u00a37.4m \u00b7 Sell \u00a37.6m + \u00a30.2m bank",
+	);
+	expect(banner).not.toHaveTextContent("est.");
+	expect(new URLSearchParams(window.location.search).has("sell")).toBe(false);
+
+	fireEvent.change(sellingPrice, { target: { value: "8.0" } });
+	expect(banner).toHaveTextContent("up to \u00a38.2m");
+	expect(new URLSearchParams(window.location.search).get("sell")).toBe("8");
+
+	fireEvent.click(within(banner).getByRole("button", { name: "Reset" }));
+	expect(sellingPrice).toHaveDisplayValue("7.6");
+	expect(new URLSearchParams(window.location.search).has("sell")).toBe(false);
 });
 
 test("labels default replacement budget as an estimate and recalculates ceiling when editing selling price", async () => {

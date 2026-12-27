@@ -10,6 +10,7 @@ export function PlayerToolbar({
 	ownedCount,
 	hasImportedTeam,
 	picksGw = null,
+	freeHitGw = null,
 	activeChip = null,
 	autosubsReverted = 0,
 	ownershipFilter,
@@ -32,6 +33,8 @@ export function PlayerToolbar({
 	ownedCount: number;
 	hasImportedTeam: boolean;
 	picksGw?: number | null;
+	// Set when the picks are the permanent squad that returns after a Free Hit.
+	freeHitGw?: number | null;
 	activeChip?: string | null;
 	autosubsReverted?: number;
 	ownershipFilter: OwnershipFilter;
@@ -55,9 +58,11 @@ export function PlayerToolbar({
 			: `Imported Picks (${ownedCount})`;
 	const picksBadgeTitle = describePicksProvenance(
 		picksGw !== null
-			? isFreeHit
-				? `Imported GW${picksGw} Free Hit picks and bank reflect a temporary squad rather than the permanent squad.`
-				: `Imported GW${picksGw} deadline snapshot.`
+			? freeHitGw !== null
+				? `Imported GW${picksGw} permanent squad, which returns after the GW${freeHitGw} Free Hit.`
+				: isFreeHit
+					? `Imported GW${picksGw} Free Hit picks and bank reflect a temporary squad rather than the permanent squad.`
+					: `Imported GW${picksGw} deadline snapshot.`
 			: "Imported deadline snapshot.",
 		autosubsReverted,
 		picksGw,
@@ -100,9 +105,11 @@ export function PlayerToolbar({
 					isFreeHit ? (
 						<span
 							title={
-								picksGw !== null
-									? `GW${picksGw} used a Free Hit chip; these picks and the imported bank reflect a temporary squad rather than the manager's permanent squad.`
-									: "Free Hit chip played; these picks and the imported bank reflect a temporary squad rather than the manager's permanent squad."
+								freeHitGw !== null
+									? `GW${freeHitGw} used a Free Hit chip, so planning uses the permanent squad${picksGw !== null ? ` returning from GW${picksGw}` : ""}.`
+									: picksGw !== null
+										? `GW${picksGw} used a Free Hit chip; these picks and the imported bank reflect a temporary squad rather than the manager's permanent squad.`
+										: "Free Hit chip played; these picks and the imported bank reflect a temporary squad rather than the manager's permanent squad."
 							}
 							className="rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 font-medium text-amber-800 text-xs dark:border-amber-800/70 dark:bg-amber-950/60 dark:text-amber-200"
 						>

@@ -27,8 +27,8 @@ against what happened next, and the backtests below include ideas that failed.
 - **Built-in backtests** – a Research view that scores models on later results
 - **Transfer screening** – filters, presets, a shortlist, a scatter plot, and
   five-gameweek fixture strips with fixture difficulty ratings (FDR)
-- **Squad import** – captaincy options, start or sit swaps, risk flags, and
-  replacements for a public FPL team
+- **Squad import** – captaincy options, start or sit swaps, transfer plans, risk
+  flags, and replacements for a public FPL team
 - **Player detail and comparison** – rolling trends and cross-season history,
   with two players side by side
 - **Automated data pipeline** – validated snapshots, refreshed by pull request
@@ -363,18 +363,22 @@ and recent player xG, xA, and xGI swings stay unshaded.
 
 ### Squad Inspection
 
-Enter a public FPL team ID to import its picks, bank balance, and active chip.
-The view flags risks for each player and suggests:
+Enter a public FPL team ID to import its picks, bank balance, chips, and
+estimated free transfers. The view flags risks for each player and suggests:
 
 - **Captaincy** – the top three eligible outfield starters by projected xGI
 - **Start or sit** – formation-legal bench swaps that replace unavailable or
   blanking starters first, then look for gains of at least 0.5 expected points
 - **Replacements** – players in the same position within the outgoing player's
-  price plus bank, with a direct comparison
+  selling price plus bank, with a direct comparison
+- **Transfer planner** – up to three transfers compared with rolling, showing the
+  best legal XI's projected points, any points hit, bank, and free transfers left,
+  with warnings for breaking the budget or three-per-club limit
 
-The starting XI total also uses expected points. When those do not cover the
-gameweek being planned, such as when viewing an earlier `as_of_gw`, the total
-and swaps fall back to projected xGI, with a 0.10 threshold.
+The starting XI and transfer planner totals also use expected points, before
+captaincy. When those do not cover the gameweek being planned, such as when
+viewing an earlier `as_of_gw`, the totals and swaps fall back to projected xGI,
+with a 0.10 swap threshold.
 
 ## Data
 
@@ -407,7 +411,7 @@ non-commercial use.
 | Ownership, availability, news, yellow cards, and set-piece duties | Live FPL data | No – always present-day |
 | Next gameweek and deadline | Live FPL data | No – always present-day |
 | Squad Inspection fixtures and club match counts | Latest archived fixtures | No |
-| Squad picks, bank, and active chip | FPL deadline snapshot for the live current gameweek, or the latest gameweek in the data until FPL publishes it | No |
+| Squad picks, bank, chips, and free transfers | FPL deadline snapshot for the live current gameweek, or the latest gameweek in the data until FPL publishes it | No |
 
 - **Live data** – FPL's `bootstrap-static` response is cached for 15 minutes. If
   a request fails, the API serves the last good response, or the committed
@@ -420,9 +424,19 @@ non-commercial use.
 - **Archived data** – updates only after a data refresh and redeployment
 - **Squad picks** – transfers made since the deadline do not appear. Automatic
   substitutions are undone, so the starting XI matches the manager's selection
-  at the deadline, and `autosubs_reverted` reports how many. A Free Hit
-  squad and bank are temporary, so the dashboard shows a warning when
-  `active_chip` is `freehit`.
+  at the deadline, and `autosubs_reverted` reports how many.
+- **Free Hit** – the squad and bank last one gameweek, so the dashboard plans with
+  the previous gameweek's squad (`permanent_picks`) instead. If FPL cannot serve
+  it, the dashboard warns that the picks are temporary.
+- **Selling prices** – FPL only shows managers their own, so they are rebuilt from
+  public transfers (including Wildcard transfers, excluding reverted Free Hit
+  transfers) and GW1 prices, keeping half of any rise rounded down to £0.1m. When
+  public data cannot confirm a purchase price – such as for original players in a
+  late-entry squad – the selling price stays null and the dashboard estimates it
+  from the market price.
+- **Chips and free transfers** – chips come in two sets, with the first expiring
+  at the GW19 deadline. Free transfers are estimated from past transfers: up to
+  five roll over, and a Wildcard or Free Hit gameweek leaves the count unchanged.
 - **Expected stats** – available from GW16 of 2022-23. Rates exclude minutes
   without an observation, and stay null when there are none.
 - **DefCon and match details** – DefCon, opponent, venue, goals, assists, and
@@ -448,7 +462,8 @@ flowchart TD
     fixmod --> api
     live[FPL API<br/>live bootstrap] -->|15-min cache| api
     snap -.->|players + events fallback| api
-    picks[FPL API<br/>public entry picks] -->|squad import| api
+    picks[FPL API<br/>public entry picks + transfers + history] -->|squad import| squadmod[squad.py<br/>selling prices + chips + free transfers]
+    squadmod --> api
     api -->|JSON| ui[React dashboard<br/>tables, charts, squad, compare]
 ```
 
@@ -464,7 +479,7 @@ Vercel mounts these routes under `/api`, such as `/api/players/form`.
 | Endpoint | Description | Parameters |
 | --- | --- | --- |
 | `GET /` | Live season, data status, live next deadline, and latest gameweek in the data | – |
-| `GET /fpl-team/{entry_id}` | Deadline-snapshot squad picks, bank balance, `active_chip`, and `autosubs_reverted` for a public FPL entry, defaulting to the live current gameweek | Path: `entry_id`; query: `event` |
+| `GET /fpl-team/{entry_id}` | Deadline-snapshot squad picks with purchase and selling prices, bank balance, chips, estimated free transfers, and the permanent squad behind a Free Hit, for a public FPL entry, defaulting to the live current gameweek | Path: `entry_id`; query: `event` |
 | `GET /players/current-context` | Present-day player metadata, price, availability, set-piece duties, and upcoming fixtures | – |
 | `GET /players/form` | Players ranked by projected xGI per match, with recent-versus-season form | `window`, `position`, `min_minutes`, `min_delta`, `top_k`, `as_of_gw`, `fdr_horizon` |
 | `GET /players/form-validation` | Backtest of the form ranking signals (2023-24 onward) | `window`, `horizon`, `season` |

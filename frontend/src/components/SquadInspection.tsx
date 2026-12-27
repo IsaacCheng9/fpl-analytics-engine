@@ -3,9 +3,16 @@ import type {
 	CurrentPlayerContext,
 	DefconProbabilityPlayer,
 	FormPlayer,
+	FplChipAvailability,
 	FplTeamPick,
 } from "../api";
-import { fmtNum, fmtPct, fmtPctPoints, fmtPrice } from "../lib/format";
+import {
+	fmtNum,
+	fmtPct,
+	fmtPctPoints,
+	fmtPrice,
+	fmtTransferPrices,
+} from "../lib/format";
 import { formatChipLabel, normaliseActiveChip } from "../lib/fplChip";
 import { describePicksProvenance } from "../lib/picksProvenance";
 import {
@@ -14,6 +21,7 @@ import {
 	isUnavailableStatus,
 	statusLabel,
 } from "../lib/playerStatus";
+import { defaultSellingPrice } from "../lib/replacement";
 import {
 	type CaptainCandidate,
 	effectiveProjection,
@@ -40,15 +48,20 @@ import {
 	MAX_GAMEWEEK,
 } from "./FixtureStrip";
 import { PlayerStatusBadges } from "./PlayerStatusBadges";
+import { SquadStateBar } from "./SquadStateBar";
+import { TransferPlanner } from "./TransferPlanner";
 
 // Carry player identity alongside position, club, and budget inputs so callers
-// can enforce the 3-club limit and let users refine the estimated selling price.
+// can enforce the 3-club limit and let users refine the selling price. Set
+// exactSellingPrice only when it is known; sellingPrice is the applied one.
 export type ReplacementRequest = {
 	element: number;
 	webName: string;
 	position: string | null;
 	teamName: string | null;
 	marketPrice?: number;
+	purchasePrice?: number;
+	exactSellingPrice?: number;
 	sellingPrice?: number;
 	bank: number;
 	maxPrice?: number;
@@ -151,10 +164,16 @@ function buildReplacementRequest(
 	};
 	const price = row.current?.price;
 	if (typeof price === "number" && Number.isFinite(price) && price >= 0) {
-		const marketPrice = roundTo1Decimal(price);
-		request.marketPrice = marketPrice;
-		request.sellingPrice = marketPrice;
-		request.maxPrice = roundTo1Decimal(marketPrice + normalizedBank);
+		request.marketPrice = roundTo1Decimal(price);
+	}
+	if (row.pick.purchase_price != null && row.pick.selling_price != null) {
+		request.purchasePrice = row.pick.purchase_price;
+		request.exactSellingPrice = row.pick.selling_price;
+	}
+	const sellingPrice = defaultSellingPrice(request);
+	if (sellingPrice !== undefined) {
+		request.sellingPrice = sellingPrice;
+		request.maxPrice = roundTo1Decimal(sellingPrice + normalizedBank);
 	}
 	return request;
 }
@@ -475,8 +494,8 @@ function SquadSummaryBar({
 					htmlFor="squad-bank-itb"
 					title={
 						picksGw !== null
-							? `Money in the bank from the GW${picksGw} deadline snapshot, added to the outgoing player's selling price (defaults to current market price)`
-							: "Money in the bank from the imported deadline snapshot, added to the outgoing player's selling price (defaults to current market price)"
+							? `Money in the bank from the GW${picksGw} deadline snapshot, added to the outgoing player's selling price (estimated from the market price when unknown)`
+							: "Money in the bank from the imported deadline snapshot, added to the outgoing player's selling price (estimated from the market price when unknown)"
 					}
 					className="font-medium text-xs text-zinc-600 dark:text-zinc-300"
 				>
@@ -788,6 +807,10 @@ function SquadSectionBody({
 				const { form, current, flags } = row;
 				const name = playerName(row);
 				const nextFdr = actionableNextFdr(current, nextGw);
+				const transferPrices = fmtTransferPrices(
+					row.pick.purchase_price,
+					row.pick.selling_price,
+				);
 				// Derive bench slot from FPL's 12-15 squad_position so partial benches
 				// preserve true auto-sub slots; fall back to display index otherwise.
 				const benchSlot =
@@ -856,7 +879,14 @@ function SquadSectionBody({
 						</td>
 						<td className="px-3 py-2">{playerPosition(row) ?? "-"}</td>
 						<td className="px-3 py-2">{playerTeam(row) ?? "-"}</td>
-						<td className="px-3 py-2">{fmtPrice(current?.price ?? null)}</td>
+						<td className="px-3 py-2">
+							{fmtPrice(current?.price ?? null)}
+							{transferPrices !== null ? (
+								<div className="whitespace-nowrap text-[11px] text-zinc-500 dark:text-zinc-400">
+									{transferPrices}
+								</div>
+							) : null}
+						</td>
 						<td className="px-3 py-2">
 							<FixtureStrip
 								fixtures={current?.next_fixtures ?? []}
@@ -1021,8 +1051,11 @@ export function SquadInspection({
 	asOfGw,
 	latestGw,
 	picksGw = null,
+	freeHitGw = null,
 	activeChip = null,
 	autosubsReverted = 0,
+	freeTransfers = null,
+	chipsRemaining = null,
 	nextGw,
 	importedBank = null,
 	bankOverride = null,
@@ -1041,8 +1074,12 @@ export function SquadInspection({
 	asOfGw: number | null;
 	latestGw: number;
 	picksGw?: number | null;
+	// Set when picks are the permanent squad that returns after a Free Hit.
+	freeHitGw?: number | null;
 	activeChip?: string | null;
 	autosubsReverted?: number;
+	freeTransfers?: number | null;
+	chipsRemaining?: FplChipAvailability[] | null;
 	nextGw?: number | null;
 	importedBank?: number | null;
 	bankOverride?: number | null;
@@ -1191,8 +1228,13 @@ export function SquadInspection({
 	}
 
 	const effectiveAsOfGw = asOfGw ?? latestGw;
+	// A recovered permanent squad predates the imported gameweek by design.
+	const importedGw = freeHitGw ?? picksGw;
 	const hasGwMismatch =
-		picksGw !== null && effectiveAsOfGw > 0 && effectiveAsOfGw !== picksGw;
+		picksGw !== null &&
+		effectiveAsOfGw > 0 &&
+		effectiveAsOfGw !== picksGw &&
+		effectiveAsOfGw !== importedGw;
 	const normalisedChip = normaliseActiveChip(activeChip);
 	const isFreeHit = normalisedChip === "freehit";
 	const chipLabel = formatChipLabel(normalisedChip);
@@ -1262,8 +1304,8 @@ export function SquadInspection({
 					{isFreeHit ? (
 						<span
 							title={
-								picksGw !== null
-									? `Free Hit chip played in GW${picksGw}`
+								importedGw !== null
+									? `Free Hit chip played in GW${importedGw}`
 									: "Free Hit chip played"
 							}
 							className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 font-medium text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/60 dark:text-amber-200"
@@ -1285,7 +1327,18 @@ export function SquadInspection({
 				</div>
 			</div>
 
-			{isFreeHit ? (
+			{freeHitGw !== null ? (
+				<div
+					role="status"
+					className="rounded-md border border-sky-200 bg-sky-50 px-3 py-2 text-sky-900 text-xs dark:border-sky-800/70 dark:bg-sky-950/60 dark:text-sky-200"
+				>
+					<strong className="font-semibold">
+						Free Hit played in GW{freeHitGw}:
+					</strong>{" "}
+					that squad lasted one gameweek, so planning uses the permanent squad
+					{picksGw !== null ? ` returning from GW${picksGw}` : ""}.
+				</div>
+			) : isFreeHit ? (
 				<div
 					role="status"
 					className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900 text-xs dark:border-amber-800/80 dark:bg-amber-950/50 dark:text-amber-200"
@@ -1334,6 +1387,12 @@ export function SquadInspection({
 						onBankInputBlur={normaliseBankInput}
 						onResetBank={handleResetBank}
 					/>
+					{isSeasonOver(planningGw) ? null : (
+						<SquadStateBar
+							freeTransfers={freeTransfers}
+							chipsRemaining={chipsRemaining}
+						/>
+					)}
 					<SquadInsightsPanel
 						captainCandidates={captainCandidates}
 						startSitCues={startSitCues}
@@ -1341,6 +1400,16 @@ export function SquadInspection({
 						seasonOver={isSeasonOver(planningGw)}
 						onPlayerClick={onPlayerClick}
 					/>
+					{isSeasonOver(planningGw) ? null : (
+						<TransferPlanner
+							squadRows={allRows}
+							currentPlayers={currentPlayers}
+							formPlayers={formPlayers}
+							bank={bank}
+							freeTransfers={freeTransfers}
+							nextGw={planningGw}
+						/>
+					)}
 					<SquadTable
 						startingRows={startingRows}
 						benchRows={benchRows}

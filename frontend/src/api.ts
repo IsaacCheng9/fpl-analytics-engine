@@ -293,6 +293,20 @@ export interface FplTeamPick {
 	is_captain: boolean;
 	is_vice_captain: boolean;
 	is_starting: boolean;
+	// Null when public data cannot confirm what the manager paid.
+	purchase_price?: number | null;
+	selling_price?: number | null;
+}
+
+export interface FplChipUsage {
+	name: string;
+	event: number;
+}
+
+export interface FplChipAvailability {
+	name: string;
+	label: string;
+	expires_gw: number | null;
 }
 
 export interface FplTeam {
@@ -303,6 +317,15 @@ export interface FplTeam {
 	autosubs_reverted?: number;
 	owned_elements: number[];
 	picks: FplTeamPick[];
+	// The squad that returns after a Free Hit in as_of_gw, from the gameweek
+	// before it; picks and owned_elements keep the Free Hit squad.
+	permanent_picks?: FplTeamPick[] | null;
+	permanent_picks_gw?: number | null;
+	permanent_bank?: number | null;
+	// Null when FPL's entry history is unavailable.
+	chips_used?: FplChipUsage[] | null;
+	chips_remaining?: FplChipAvailability[] | null;
+	free_transfers?: number | null;
 }
 
 interface BaseParams {

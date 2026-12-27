@@ -2,8 +2,16 @@ import type { CurrentPlayerContext, FplTeamPick } from "../api";
 import type { ReplacementRequest } from "../components/SquadInspection";
 import { POSITIONS, roundTo1Decimal } from "../state";
 
+// Budget from the exact selling price when it is known, or otherwise estimate it
+// from the market price.
+export function defaultSellingPrice(
+	request: ReplacementRequest,
+): number | undefined {
+	return request.exactSellingPrice ?? request.marketPrice;
+}
+
 // Rebuild the replacement request from the squad, so the URL only needs the
-// outgoing player and any selling price that differs from the market price.
+// outgoing player and any selling price that differs from the default.
 export function resolveReplacement({
 	pick,
 	current,
@@ -21,7 +29,8 @@ export function resolveReplacement({
 		typeof price === "number" && Number.isFinite(price) && price >= 0
 			? roundTo1Decimal(price)
 			: undefined;
-	const sellingPrice = sellPrice ?? marketPrice;
+	const exactSellingPrice = pick.selling_price ?? undefined;
+	const sellingPrice = sellPrice ?? exactSellingPrice ?? marketPrice;
 	return {
 		element: pick.element,
 		webName: (current ?? pick).web_name ?? `#${pick.element}`,
@@ -29,6 +38,8 @@ export function resolveReplacement({
 		teamName: (current ?? pick).team_name,
 		bank: normalisedBank,
 		marketPrice,
+		purchasePrice: pick.purchase_price ?? undefined,
+		exactSellingPrice,
 		sellingPrice,
 		maxPrice:
 			sellingPrice === undefined
