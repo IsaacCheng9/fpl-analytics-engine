@@ -122,6 +122,13 @@ test("sorts disjoint gameweeks onto a unified timeline with nulls for missing ro
 			rightDefcon: null,
 		},
 		{
+			round: 3,
+			leftXgi90: null,
+			rightXgi90: null,
+			leftDefcon: null,
+			rightDefcon: null,
+		},
+		{
 			round: 4,
 			leftXgi90: null,
 			rightXgi90: 0.8,
@@ -162,8 +169,8 @@ test("preserves blank gameweek gaps and deduplicates double gameweeks", () => {
 		],
 	);
 
-	// GW3 is absent for both players so it remains a gap on a numeric axis.
-	expect(points.map((point) => point.round)).toEqual([1, 2, 4, 5]);
+	// GW3 is absent for both players, so an empty point breaks both lines.
+	expect(points.map((point) => point.round)).toEqual([1, 2, 3, 4, 5]);
 	expect(points[1]).toEqual({
 		round: 2,
 		leftXgi90: 0.5,
@@ -172,12 +179,37 @@ test("preserves blank gameweek gaps and deduplicates double gameweeks", () => {
 		rightDefcon: 6.5,
 	});
 	expect(points[2]).toEqual({
+		round: 3,
+		leftXgi90: null,
+		rightXgi90: null,
+		leftDefcon: null,
+		rightDefcon: null,
+	});
+	expect(points[3]).toEqual({
 		round: 4,
 		leftXgi90: null,
 		rightXgi90: 0.4,
 		leftDefcon: null,
 		rightDefcon: 7,
 	});
+});
+
+test("leaves gaps for benched rounds but keeps a double gameweek with one appearance", () => {
+	const points = alignCompareTrends(
+		[
+			gameweek(1, { rolling_xgi90: 0.4 }),
+			gameweek(2, { minutes: 0, rolling_xgi90: 0.4 }),
+			gameweek(3, { minutes: 90, rolling_xgi90: 0.6 }),
+			gameweek(3, { minutes: 0, rolling_xgi90: 0.6 }),
+			gameweek(4, { minutes: 0, rolling_xgi90: 0.6 }),
+		],
+		[],
+	);
+	expect(points.map((point) => [point.round, point.leftXgi90])).toEqual([
+		[1, 0.4],
+		[2, null],
+		[3, 0.6],
+	]);
 });
 
 test("handles empty gameweek arrays cleanly", () => {

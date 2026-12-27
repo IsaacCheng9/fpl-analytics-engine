@@ -357,6 +357,37 @@ test("shows an empty note when neither player has rolling data and plots only th
 	).toHaveLength(0);
 });
 
+test("breaks a trend line across gameweeks the player missed", async () => {
+	vi.stubGlobal(
+		"fetch",
+		vi.fn((input: RequestInfo | URL) => {
+			const isLeft = String(input).includes("/api/players/1?");
+			const rounds = isLeft ? [1, 2, 4, 5] : [1, 2, 3, 4, 5];
+			return Promise.resolve(
+				Response.json(
+					makeDetail(
+						isLeft ? 1 : 2,
+						isLeft ? "Mbeumo" : "Saka",
+						"Arsenal",
+						rounds.map((round) =>
+							makeGameweek(round, { rolling_xgi90: 0.4, rolling_defcon: 7 }),
+						),
+					),
+				),
+			);
+		}),
+	);
+	renderCompare();
+
+	const heading = await screen.findByRole("heading", {
+		name: "Rolling xGI Per 90",
+	});
+	const segments = Array.from(
+		heading.parentElement?.querySelectorAll("path.recharts-line-curve") ?? [],
+	).map((path) => path.getAttribute("d")?.match(/M/g)?.length);
+	expect(segments).toEqual([2, 1]);
+});
+
 test("swaps left and right players", async () => {
 	const onSwap = vi.fn();
 	renderCompare({ onSwap });
