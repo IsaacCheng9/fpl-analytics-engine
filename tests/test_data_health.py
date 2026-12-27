@@ -869,6 +869,7 @@ def _write_complete_live_archive(
             ],
             "finished": [True, True, False],
             "data_checked": [True, True, False],
+            "is_next": [False, False, True],
         }
     ).write_parquet(season_dir / "events.parquet")
     pl.DataFrame(
@@ -961,11 +962,13 @@ def _write_complete_live_archive(
             {
                 "as_of_gw": gw,
                 "observed_at": f"2026-08-{7 * gw:02d}T12:00:00+00:00",
+                "ep_next_gw": gw + 1,
                 "element": player["id"],
                 "code": player["id"],
                 "team": player["team"],
                 "now_cost": 50,
                 "selected_by_percent": 1.5,
+                "ep_next": 3.5,
             }
             for gw in (1, 2)
             for player in players_rows
@@ -1038,23 +1041,48 @@ def test_validate_fixture_snapshot_coverage(
         ), failures
 
 
-_OWNERSHIP_MESSAGE = "finite, non-negative selected_by_percent"
+_OWNERSHIP_MESSAGE = "finite selected_by_percent in [0, 100]"
 
 
 @pytest.mark.parametrize(
     ("changes", "message"),
     [
         ({"selected_by_percent": pl.lit(None, pl.Float64)}, None),
+        # Late-refresh offsets like GW1 -> ep_next_gw 3 remain legal.
+        ({"ep_next_gw": pl.col("as_of_gw") + 2}, None),
         ({"as_of_gw": pl.col("as_of_gw").replace(1, 0)}, "Invalid as_of_gw: 0"),
         ({"as_of_gw": pl.col("as_of_gw").replace(1, 3)}, "Invalid as_of_gw: 3"),
         ({"as_of_gw": pl.lit(2)}, "96 rows share an as_of_gw and element"),
         ({"element": pl.lit(None, pl.Int64)}, "non-null integers in element"),
         ({"element": -pl.col("element")}, "Expected positive element"),
+        ({"code": pl.lit(None, pl.Int64)}, "non-null integers in code"),
+        ({"code": pl.lit(0)}, "Expected positive code"),
+        ({"team": pl.lit(None, pl.Int64)}, "non-null integers in team"),
+        ({"team": pl.lit(0)}, "Expected positive team"),
         ({"now_cost": pl.lit(None, pl.Int64)}, "non-null integers in now_cost"),
         ({"now_cost": pl.lit(0)}, "Expected positive now_cost"),
+        ({"now_cost": pl.lit(50.0)}, "Unexpected column dtypes: now_cost"),
+        ({"ep_next_gw": pl.lit(0)}, "Expected positive ep_next_gw"),
+        ({"ep_next_gw": pl.lit(3.0)}, "Unexpected column dtypes: ep_next_gw"),
+        (
+            {
+                "ep_next_gw": pl.when(pl.col("element") == 101)
+                .then(pl.lit(4, pl.Int64))
+                .otherwise(pl.col("ep_next_gw"))
+            },
+            "single ep_next_gw value",
+        ),
+        ({"ep_next": pl.lit("3.5")}, "Unexpected column dtypes: ep_next"),
+        ({"ep_next": pl.lit(4)}, "Unexpected column dtypes: ep_next"),
+        ({"ep_next": pl.lit(None, pl.Float64)}, "has all-null ep_next"),
+        ({"ep_next": pl.lit(float("nan"))}, "Expected finite ep_next"),
         ({"selected_by_percent": pl.lit(-0.1)}, _OWNERSHIP_MESSAGE),
+        ({"selected_by_percent": pl.lit(100.1)}, _OWNERSHIP_MESSAGE),
         ({"selected_by_percent": pl.lit(float("nan"))}, _OWNERSHIP_MESSAGE),
-        ({"selected_by_percent": pl.lit("1.5")}, _OWNERSHIP_MESSAGE),
+        (
+            {"selected_by_percent": pl.lit("1.5")},
+            "Unexpected column dtypes: selected_by_percent",
+        ),
         ({"observed_at": pl.lit(None, pl.String)}, "single UTC observed_at"),
         ({"observed_at": pl.lit("2026-08-07T12:00:00")}, "single UTC observed_at"),
         (
@@ -1070,6 +1098,64 @@ def test_validate_player_snapshot_values(
     pl.read_parquet(path).with_columns(**changes).write_parquet(path)
 
     _assert_player_snapshot_failure(tmp_path, message)
+
+
+def test_validate_player_snapshot_reconciles_latest_gw_players(
+    tmp_path: Path,
+) -> None:
+    season = _write_live_archive(tmp_path)
+    path = season / "player_snapshots.parquet"
+    snapshots = pl.read_parquet(path)
+
+    # Earlier gameweeks legitimately have fewer players than players.parquet.
+    snapshots.filter(
+        ~((pl.col("as_of_gw") == 1) & (pl.col("element") == 412))
+    ).write_parquet(path)
+    _assert_player_snapshot_failure(tmp_path, None)
+
+    # A truncated latest gameweek snapshot must fail against players.parquet.
+    snapshots.filter(
+        (pl.col("as_of_gw") != 2) | (pl.col("element") == 101)
+    ).write_parquet(path)
+    _assert_player_snapshot_failure(
+        tmp_path, "GW2 must contain each of the 48 player IDs from players.parquet"
+    )
+
+
+def test_validate_player_snapshot_allows_post_gw38_null_ep_next(
+    tmp_path: Path,
+) -> None:
+    season = _write_live_archive(tmp_path)
+    events_path = season / "events.parquet"
+    pl.DataFrame(
+        {
+            "id": [38],
+            "deadline_time": ["2027-05-23T13:30:00Z"],
+            "finished": [True],
+            "data_checked": [True],
+            "is_next": [False],
+        }
+    ).write_parquet(events_path)
+    players = pl.read_parquet(season / "players.parquet")
+    pl.DataFrame(
+        [
+            {
+                "as_of_gw": 38,
+                "observed_at": "2027-05-24T12:00:00+00:00",
+                "ep_next_gw": None,
+                "element": row["id"],
+                "code": row["id"],
+                "team": row["team"],
+                "now_cost": 50,
+                "selected_by_percent": 1.5,
+                "ep_next": None,
+            }
+            for row in players.to_dicts()
+        ],
+        schema=data.PLAYER_SNAPSHOT_SCHEMA,
+    ).write_parquet(season / "player_snapshots.parquet")
+
+    assert data_health._check_player_snapshots(season) == []
 
 
 @pytest.mark.parametrize(

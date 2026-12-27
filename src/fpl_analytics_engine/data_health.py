@@ -235,6 +235,15 @@ def _is_int_or_null(dtype: pl.DataType) -> bool:
     return dtype == pl.Null or dtype.is_integer()
 
 
+def _matches_expected_dtype(actual: pl.DataType, expected: type[pl.DataType]) -> bool:
+    """Return whether ``actual`` matches the dtype family of ``expected``."""
+    if expected == pl.Int64:
+        return actual.is_integer()
+    if expected == pl.Float64:
+        return actual.is_float()
+    return actual == expected
+
+
 def _format_sample(items: Sequence[object], limit: int = 10) -> str:
     """Format a bounded comma-separated list of offending IDs or labels."""
     rendered = ", ".join(str(item) for item in items[:limit])
@@ -1126,7 +1135,9 @@ def _check_fixture_snapshots(
 
 
 def _check_player_snapshots(
-    data_dir: Path, events: pl.DataFrame | None = None
+    data_dir: Path,
+    players: pl.DataFrame | None = None,
+    events: pl.DataFrame | None = None,
 ) -> list[HealthCheck]:
     """Require the latest cutoff and validate each captured player context.
 
@@ -1143,6 +1154,8 @@ def _check_player_snapshots(
         return [_fail(subject, "Snapshot is missing.")]
     try:
         snapshots = data.load_player_snapshots(data_dir)
+        if players is None:
+            players = data.load_players(data_dir)
         if events is None:
             events = data.load_events(data_dir)
         completed = archive.completed_gameweek_ids(
@@ -1154,17 +1167,35 @@ def _check_player_snapshots(
     missing = sorted(set(data.PLAYER_SNAPSHOT_SCHEMA) - set(snapshots.columns))
     if missing:
         return [_fail(subject, f"Missing required columns: {', '.join(missing)}.")]
-    invalid = [
-        col
-        for col in ("as_of_gw", "element", "now_cost")
-        if not snapshots.schema[col].is_integer() or snapshots[col].null_count()
+    invalid_types = [
+        f"{col} ({snapshots.schema[col]}, expected {dtype})"
+        for col, dtype in data.PLAYER_SNAPSHOT_SCHEMA.items()
+        if not _matches_expected_dtype(snapshots.schema[col], dtype)
     ]
-    if invalid:
-        return [_fail(subject, f"Expected non-null integers in {', '.join(invalid)}.")]
+    if invalid_types:
+        return [
+            _fail(subject, f"Unexpected column dtypes: {', '.join(invalid_types)}.")
+        ]
+    null_required = [
+        col
+        for col in ("as_of_gw", "element", "code", "team", "now_cost")
+        if snapshots[col].null_count()
+    ]
+    if null_required:
+        return [
+            _fail(subject, f"Expected non-null integers in {', '.join(null_required)}.")
+        ]
+    if (
+        "id" not in players.columns
+        or not players.schema["id"].is_integer()
+        or players["id"].null_count()
+    ):
+        return [_fail(subject, "Cannot reconcile player IDs.")]
     if not completed:
         return [_fail(subject, "No completed gameweek for archived history.")]
 
     checks = []
+    expected_ids = set(players["id"].to_list())
     latest = max(completed)
     if latest not in snapshots["as_of_gw"]:
         checks.append(
@@ -1172,27 +1203,45 @@ def _check_player_snapshots(
                 subject, f"Missing observation for latest completed gameweek: {latest}."
             )
         )
-    for column in ("element", "now_cost"):
+    for column in ("element", "code", "team", "now_cost"):
         if not (snapshots[column] > 0).all():
             checks.append(_fail(subject, f"Expected positive {column}."))
+    ep_next_gws = snapshots["ep_next_gw"].drop_nulls()
+    if not (ep_next_gws > 0).all():
+        checks.append(_fail(subject, "Expected positive ep_next_gw when present."))
     duplicates = snapshots.select("as_of_gw", "element").is_duplicated().sum()
     if duplicates:
         checks.append(
             _fail(subject, f"{duplicates} rows share an as_of_gw and element.")
         )
-    ownership = snapshots["selected_by_percent"]
-    if (
-        not ownership.dtype.is_numeric()
-        or not ownership.is_finite().all()
-        or not (ownership >= 0).all()
-    ):
+    ownership = snapshots["selected_by_percent"].drop_nulls()
+    if not ownership.is_finite().all() or not ownership.is_between(0, 100).all():
         checks.append(
-            _fail(subject, "Expected finite, non-negative selected_by_percent.")
+            _fail(subject, "Expected finite selected_by_percent in [0, 100].")
         )
+    if not snapshots["ep_next"].drop_nulls().is_finite().all():
+        checks.append(_fail(subject, "Expected finite ep_next."))
 
     for (gw,), observed in snapshots.group_by("as_of_gw"):
         if not 1 <= gw <= 38 or gw not in completed:
             checks.append(_fail(subject, f"Invalid as_of_gw: {gw}."))
+        if gw == latest and set(observed["element"].to_list()) != expected_ids:
+            checks.append(
+                _fail(
+                    subject,
+                    f"GW{gw} must contain each of the {len(expected_ids)} "
+                    "player IDs from players.parquet.",
+                )
+            )
+        if observed["ep_next_gw"].n_unique() != 1:
+            checks.append(
+                _fail(subject, f"GW{gw} must have a single ep_next_gw value.")
+            )
+        has_next_gw = observed["ep_next_gw"].null_count() < observed.height
+        if (has_next_gw or gw < 38) and observed[
+            "ep_next"
+        ].null_count() == observed.height:
+            checks.append(_fail(subject, f"GW{gw} has all-null ep_next."))
         if not _is_single_utc_timestamp(observed["observed_at"].unique()):
             checks.append(
                 _fail(subject, f"GW{gw} must have a single UTC observed_at timestamp.")
@@ -1257,7 +1306,7 @@ def _check_live_archive(data_root: Path, season: str) -> list[HealthCheck]:
             checks.extend(_check_history_keys(history, enriched, season))
             if not enriched.is_empty():
                 checks.extend(_check_fixture_snapshots(data_dir, fixtures, events))
-                checks.extend(_check_player_snapshots(data_dir, events))
+                checks.extend(_check_player_snapshots(data_dir, players, events))
     elif not history.is_empty():
         checks.append(_fail(enriched_subject, "Snapshot is missing."))
 
