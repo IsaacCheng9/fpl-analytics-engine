@@ -13,6 +13,7 @@ FINAL_GW = 38
 # Unused chips from the first set expire at the GW19 deadline.
 FIRST_CHIP_SET_FINAL_GW = 19
 MAX_FREE_TRANSFERS = 5
+MAX_COST_TENTHS = 10_000
 FREE_HIT = "freehit"
 WILDCARD = "wildcard"
 # One of each chip per half of the season, keyed by FPL's chip code.
@@ -40,10 +41,17 @@ class Transfer(NamedTuple):
     cost: int
 
 
-def _require_int(record: object, field: str, minimum: int) -> int:
+def _require_int(
+    record: object, field: str, minimum: int, maximum: int | None = None
+) -> int:
     """Return an integer field, rejecting booleans and out-of-range values."""
     value = record.get(field) if isinstance(record, dict) else None
-    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or value < minimum
+        or (maximum is not None and value > maximum)
+    ):
         raise ValueError(f"{field} must be an integer of at least {minimum}")
     return value
 
@@ -74,10 +82,10 @@ def parse_transfers(payload: object, gw: int) -> list[Transfer] | None:
     try:
         transfers = [
             Transfer(
-                event=_require_int(record, "event", 1),
+                event=_require_int(record, "event", 1, FINAL_GW),
                 time=datetime.fromisoformat(_require_str(record, "time")),
                 element_in=_require_int(record, "element_in", 1),
-                cost=_require_int(record, "element_in_cost", 1),
+                cost=_require_int(record, "element_in_cost", 1, MAX_COST_TENTHS),
             )
             for record in payload
         ]
@@ -105,7 +113,7 @@ def parse_chips(payload: object, gw: int) -> list[ChipPlay] | None:
         chips = [
             ChipPlay(
                 name=_require_str(record, "name").lower(),
-                event=_require_int(record, "event", 1),
+                event=_require_int(record, "event", 1, FINAL_GW),
             )
             for record in records
         ]
@@ -133,7 +141,7 @@ def parse_event_transfers(payload: object, gw: int) -> dict[int, int] | None:
     counts: dict[int, int] = {}
     try:
         for record in records:
-            event = _require_int(record, "event", 1)
+            event = _require_int(record, "event", 1, FINAL_GW)
             transfers = _require_int(record, "event_transfers", 0)
             if event in counts:
                 return None

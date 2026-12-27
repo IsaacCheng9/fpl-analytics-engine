@@ -99,6 +99,9 @@ def test_purchase_costs_need_a_gw1_start_for_original_players(
         {},
         ["invalid"],
         [_transfer(1, 2, 50), _transfer(1, 3, 0)],
+        [_transfer(1, 2, 50), _transfer(1, 3, 10_001)],
+        [_transfer(1, 2, 50), _transfer(1, 3, 10**400)],
+        [_transfer(1, 2, 50), _transfer(1, 39, 50, time="2026-09-20T10:00:00Z")],
         [_transfer(1, 2, 50, element_in_cost="50")],
         [_transfer(1, 2, 50, element_in=True)],
         [{**_transfer(1, 2, 50), "event": None}],
@@ -125,7 +128,15 @@ def test_parsers_exclude_gameweeks_after_the_squad() -> None:
 
 
 @pytest.mark.parametrize(
-    "chips", [None, "invalid", [None], [{"name": "3xc"}], [{"name": "", "event": 1}]]
+    "chips",
+    [
+        None,
+        "invalid",
+        [None],
+        [{"name": "3xc"}],
+        [{"name": "", "event": 1}],
+        [{"name": "3xc", "event": 39}],
+    ],
 )
 def test_parse_chips_rejects_malformed_history(chips: object) -> None:
     assert squad.parse_chips({"chips": chips}, 38) is None
@@ -140,6 +151,7 @@ def test_parse_chips_rejects_malformed_history(chips: object) -> None:
         ["invalid"],
         [{"event": 1}],
         [{"event": 1, "event_transfers": -1}],
+        [{"event": 1, "event_transfers": 0}, {"event": 39, "event_transfers": 0}],
         # A gap or a missing latest gameweek would miscount the rollover.
         [{"event": gw, "event_transfers": 0} for gw in (1, 3)],
         [{"event": gw, "event_transfers": 0} for gw in (1, 2)],
