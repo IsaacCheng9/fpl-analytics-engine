@@ -18,6 +18,8 @@ against what happened next, and the backtests below include ideas that failed.
 ## Key Features
 
 - **Projected xGI rankings** – estimated xGI per 90 times expected minutes
+- **Expected points (xPts)** – next-gameweek points across all scoring routes,
+  adjusted for venue and opponent
 - **DefCon probabilities** – a calibrated model of clearing the defensive
   threshold, given 60+ minutes
 - **Club form** – recent attacking and defensive expected output against each
@@ -147,7 +149,8 @@ same outfield players' xGI over the next four gameweeks. Players need 450+
 season minutes and some minutes in the window. Persistence is the share of a
 recent swing that carried forward, so 0% means players reverted to their season
 rate. For xGI, it counts only players with 270+ window minutes and 180+ later
-minutes. The 95% intervals use a moving-block bootstrap with four-gameweek
+minutes. The Research view can also score a single gameweek ahead, which needs
+45+ later minutes instead. The 95% intervals use a moving-block bootstrap with four-gameweek
 blocks, because neighbouring outcomes overlap.
 
 | Season | xGI90 Swing Persists (95% Interval) | Minutes Swing Persists | Rank Correlation – Projected / Season / Delta | Top 20 Next-4 Points – Projected / Season / Delta |
@@ -178,13 +181,75 @@ absolute error (MAE) in minutes per club match over the next four gameweeks:
 | 2024-25 | 21.6 | 19.7 | 20.0 |
 | 2025-26 | 22.5 | 21.1 | 21.9 |
 
+### Expected Points (xPts)
+
+Projected xGI ignores clean sheets, DefCon, bonus, and saves, so it undervalues
+defenders. Expected points add up every main scoring route for each of a
+player's fixtures in the gameweek, so doubles count twice and blanks score zero:
+
+- **Goals and assists** – estimated xG and xA over projected minutes, scaled by
+  a venue factor and the opponent's defence, then by position points
+- **Appearances** – the chances of playing and of reaching 60 minutes, blending
+  the recent window and the season evenly
+- **Clean sheets and goals conceded** – a Poisson model of the club's expected
+  xGC, from its own defence, the opponent's attack, and the venue
+- **DefCon** – 2 points times the DefCon probability at that venue
+- **Bonus and saves** – season rates shrunk towards the position average
+
+Venue and club factors compare past xG with the league mean and shrink towards
+1.0 on small samples. Cards, own goals, and penalties saved or missed are left
+out. The live view scores unavailable players zero and covers the next gameweek
+managers can still plan for.
+
+#### Expected Points Backtest Results
+
+Each gameweek from GW6 is replayed for players with 450+ season minutes,
+including goalkeepers, and scored on their points in the next gameweek. Pair
+accuracy is how often a signal orders a defender and an attacker correctly.
+
+| Season | Signal | Rank Correlation | Top 11 Points | Defender-Attacker Pairs |
+| --- | --- | ---: | ---: | ---: |
+| 2023-24 | Est. xGI/90 | 0.168 | 3.85 | 63.5% |
+| | Projected xGI | 0.324 | 5.14 | 69.7% |
+| | **xPts** | **0.472** | **5.25** | **72.3%** |
+| 2024-25 | Est. xGI/90 | 0.171 | 3.96 | 60.6% |
+| | Projected xGI | 0.322 | 5.15 | 67.4% |
+| | **xPts** | **0.470** | **5.62** | **71.2%** |
+| 2025-26 | Est. xGI/90 | 0.082 | 3.32 | 54.9% |
+| | Projected xGI | 0.250 | 4.26 | 62.9% |
+| | **xPts** | **0.400** | **4.91** | **67.7%** |
+
+The 2026-27 archive also holds FPL's own `ep_next` forecast. This comparison
+covers as-of GW6–15, the gameweeks where it was captured before the deadline.
+`ep_next` already reflects injury news, so the fair rival is xPts with
+unavailable players set to zero from the same snapshot:
+
+| Signal | Rank Correlation | Top 11 Points | Defender-Attacker Pairs |
+| --- | ---: | ---: | ---: |
+| Projected xGI | 0.092 | 4.09 | 56.3% |
+| `ep_next` | 0.285 | 4.32 | 62.9% |
+| xPts, without availability | 0.269 | 5.15 | 61.5% |
+| **xPts, with availability** | **0.327** | **5.15** | **64.3%** |
+
+- **xPts beats `ep_next` on this sample** – by 0.83 points per top 11 pick (95%
+  interval +0.06 to +1.53) and 0.042 in rank correlation (+0.014 to +0.076),
+  though ten gameweeks is a small sample
+- **Availability matters** – without it, xPts ranks the full list slightly
+  worse than `ep_next`
+- **Venue and opponent add a little** – they raise projected xGI's rank
+  correlation with next-gameweek xGI by 0.005–0.011 in every season, and with
+  next-four-gameweek xGI by 0.002–0.004
+
+The committed 2023-24 and 2024-25 archives lack venues, opponents, bonus, and
+saves, so their xPts results use those columns from the upstream vaastav files.
+
 ### Defensive Contribution (DefCon)
 
 FPL awards 2 points for reaching a threshold of defensive actions in a match.
 Defenders need 10+ clearances, blocks, interceptions, and tackles (CBIT), while
 midfielders and forwards need 12+ of the same actions plus recoveries (CBIRT).
 
-The model estimates `P(Hit | 60+ Mins)` in three steps:
+The model estimates `P(Hit | 60+ Mins)` in four steps:
 
 1. A Gamma-Poisson model uses the size of each contribution count, so a player
    who often falls just short rates above one who never gets close
@@ -192,7 +257,11 @@ The model estimates `P(Hit | 60+ Mins)` in three steps:
    eligible appearances. They are capped at 10 games and fade as this season's
    appearances accumulate. Players whose threshold changed, such as a defender
    reclassified as a midfielder, use the positional prior instead.
-3. Calibration shrinks each probability towards the observed hit rate of similar
+3. A home or away multiplier per position scales the count for the player's next
+   fixture. Defenders hit more often away than at home: 29.8% against 23.9% in
+   2025-26, and 33.0% against 25.5% in 2026-27 to GW16. It starts at 1.0 and
+   shrinks towards it by 300 appearances.
+4. Calibration shrinks each probability towards the observed hit rate of similar
    earlier predictions
 
 #### DefCon Backtest Results
@@ -205,16 +274,25 @@ error (ECE) measures whether a predicted 40% happens around 40% of the time.
 
 | Method | Brier | ECE | Verdict |
 | --- | ---: | ---: | --- |
-| Calibrated count model | 0.1382 | 0.0075 | Used in the dashboard – keeps the count signal with trustworthy probabilities |
-| Raw count model | 0.1380 | 0.0320 | Sharpest Brier score, but overconfident |
+| Calibrated count model | 0.1381 | 0.0070 | Used in the dashboard – keeps the count signal with trustworthy probabilities |
+| Raw count model | 0.1376 | 0.0328 | Sharpest Brier score, but overconfident |
 | Binary empirical-Bayes model | 0.1400 | 0.0120 | Well calibrated, but ignores the size of each count |
 | Raw player hit rate | 0.1505 | 0.0630 | Too noisy and overconfident on small samples |
 | Constant base rate | 0.1625 | 0.0211 | All players share the hit rate from all eligible appearances before the target gameweek |
 
 Cross-season priors helped early in 2026-27. Over GW1–10 (1,529 scored
-appearances), they lowered the calibrated Brier score from 0.1304 to 0.1275
-(-2.2%) and ECE from 0.0230 to 0.0194. That Brier score is 4.5% better than the
+appearances), they lowered the calibrated Brier score from 0.1301 to 0.1279
+(-1.7%) and ECE from 0.0195 to 0.0189. That Brier score is 4.1% better than the
 binary model's 0.1334.
+
+The venue adjustment sharpens the raw count model in both seasons, but most of
+the gain is lost in calibration, where the change is within noise:
+
+| Replay | Raw Count Brier | Calibrated Brier | Calibrated ECE |
+| --- | ---: | ---: | ---: |
+| 2025-26, GW2–38 | 0.1380 → 0.1376 | 0.1382 → 0.1381 | 0.0075 → 0.0070 |
+| 2025-26, GW2–16 | 0.1420 → 0.1419 | 0.1413 → 0.1418 (worse) | 0.0198 → 0.0194 |
+| 2026-27, GW2–16 | 0.1307 → 0.1303 | 0.1309 → 0.1306 | 0.0184 → 0.0167 |
 
 <details>
 <summary>Reproduce the 2025-26 Metrics</summary>
@@ -289,9 +367,13 @@ The view flags risks for each player and suggests:
 
 - **Captaincy** – the top three eligible outfield starters by projected xGI
 - **Start or sit** – formation-legal bench swaps that replace unavailable or
-  blanking starters first, then look for gains of at least 0.10 projected xGI
+  blanking starters first, then look for gains of at least 0.5 expected points
 - **Replacements** – players in the same position within the outgoing player's
   price plus bank, with a direct comparison
+
+The starting XI total also uses expected points. When those do not cover the
+gameweek being planned, such as when viewing an earlier `as_of_gw`, the total
+and swaps fall back to projected xGI, with a 0.10 threshold.
 
 ## Data
 
