@@ -1216,9 +1216,14 @@ def _check_player_snapshots(
     for column in ("element", "code", "team", "now_cost"):
         if not (snapshots[column] > 0).all():
             checks.append(_fail(subject, f"Expected positive {column}."))
-    ep_next_gws = snapshots["ep_next_gw"].drop_nulls()
-    if not (ep_next_gws > 0).all():
-        checks.append(_fail(subject, "Expected positive ep_next_gw when present."))
+    # A late refresh can skip gameweeks, so allow any later one in the season.
+    tagged = snapshots.drop_nulls("ep_next_gw")
+    if not tagged.filter(
+        (pl.col("ep_next_gw") <= pl.col("as_of_gw")) | (pl.col("ep_next_gw") > 38)
+    ).is_empty():
+        checks.append(
+            _fail(subject, "Expected as_of_gw < ep_next_gw <= 38 when present.")
+        )
     duplicates = snapshots.select("as_of_gw", "element").is_duplicated().sum()
     if duplicates:
         checks.append(
@@ -1229,8 +1234,9 @@ def _check_player_snapshots(
         checks.append(
             _fail(subject, "Expected finite selected_by_percent in [0, 100].")
         )
-    if not snapshots["ep_next"].drop_nulls().is_finite().all():
-        checks.append(_fail(subject, "Expected finite ep_next."))
+    for column in ("ep_next", "ep_this"):
+        if not snapshots[column].drop_nulls().is_finite().all():
+            checks.append(_fail(subject, f"Expected finite {column}."))
 
     for (gw,), observed in snapshots.group_by("as_of_gw"):
         if not 1 <= gw <= 38 or gw not in completed:

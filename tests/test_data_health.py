@@ -1041,6 +1041,7 @@ def test_validate_fixture_snapshot_coverage(
         ), failures
 
 
+_EP_NEXT_GW_MESSAGE = "Expected as_of_gw < ep_next_gw <= 38"
 _OWNERSHIP_MESSAGE = "finite selected_by_percent in [0, 100]"
 
 
@@ -1062,7 +1063,10 @@ _OWNERSHIP_MESSAGE = "finite selected_by_percent in [0, 100]"
         ({"now_cost": pl.lit(None, pl.Int64)}, "non-null integers in now_cost"),
         ({"now_cost": pl.lit(0)}, "Expected positive now_cost"),
         ({"now_cost": pl.lit(50.0)}, "Unexpected column dtypes: now_cost"),
-        ({"ep_next_gw": pl.lit(0)}, "Expected positive ep_next_gw"),
+        ({"ep_next_gw": pl.lit(38)}, None),
+        ({"ep_next_gw": pl.lit(0)}, _EP_NEXT_GW_MESSAGE),
+        ({"ep_next_gw": pl.col("as_of_gw")}, _EP_NEXT_GW_MESSAGE),
+        ({"ep_next_gw": pl.lit(39)}, _EP_NEXT_GW_MESSAGE),
         ({"ep_next_gw": pl.lit(3.0)}, "Unexpected column dtypes: ep_next_gw"),
         (
             {
@@ -1076,6 +1080,8 @@ _OWNERSHIP_MESSAGE = "finite selected_by_percent in [0, 100]"
         ({"ep_next": pl.lit(4)}, "Unexpected column dtypes: ep_next"),
         ({"ep_next": pl.lit(None, pl.Float64)}, "has all-null ep_next"),
         ({"ep_next": pl.lit(float("nan"))}, "Expected finite ep_next"),
+        ({"ep_this": pl.lit(3.0)}, None),
+        ({"ep_this": pl.lit(float("inf"))}, "Expected finite ep_this"),
         ({"selected_by_percent": pl.lit(-0.1)}, _OWNERSHIP_MESSAGE),
         ({"selected_by_percent": pl.lit(100.1)}, _OWNERSHIP_MESSAGE),
         ({"selected_by_percent": pl.lit(float("nan"))}, _OWNERSHIP_MESSAGE),
