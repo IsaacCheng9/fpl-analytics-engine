@@ -4031,6 +4031,38 @@ test("compares replacement candidates directly against the outgoing squad player
 	expect(screen.queryByRole("status")).not.toBeInTheDocument();
 });
 
+test("flags present-day filters only while viewing a historical gameweek", async () => {
+	window.history.replaceState(
+		null,
+		"",
+		"/?as_of_gw=30&fpl_team=123&squad=owned&max_owned=30&exclude_unavailable=1&penalties_only=1&max_price=9",
+	);
+	render(withProviders(<App />));
+
+	const notice = await screen.findByRole("note");
+	expect(notice).toHaveTextContent(
+		"Ownership %, Exclude Unavailable, Penalties Only, In Picks use present-day FPL data, not the state at GW 30.",
+	);
+
+	// Research and Club Form ignore these filters, so they need no notice.
+	fireEvent.click(screen.getByRole("button", { name: "Club Form" }));
+	expect(screen.queryByRole("note")).not.toBeInTheDocument();
+	fireEvent.click(screen.getByRole("button", { name: "DefCon Form" }));
+	expect(screen.getByRole("note")).toBeInTheDocument();
+
+	fireEvent.change(screen.getByLabelText("As Of GW"), {
+		target: { value: "" },
+	});
+	expect(screen.queryByRole("note")).not.toBeInTheDocument();
+});
+
+test("does not flag point-in-time filters on a historical gameweek", async () => {
+	window.history.replaceState(null, "", "/?as_of_gw=30&max_price=9&max_fdr=3");
+	render(withProviders(<App />));
+	await screen.findByRole("button", { name: /FDR <= 3/ });
+	expect(screen.queryByRole("note")).not.toBeInTheDocument();
+});
+
 test("restores replacement mode and its selling price from the URL", async () => {
 	window.history.replaceState(
 		null,

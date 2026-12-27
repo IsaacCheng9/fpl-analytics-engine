@@ -18,6 +18,7 @@ import { DataTable } from "./components/DataTable";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { FormScatter } from "./components/FormScatter";
 import { PlayerToolbar } from "./components/PlayerToolbar";
+import { PresentDayFilterNotice } from "./components/PresentDayFilterNotice";
 import { ReplacementBanner } from "./components/ReplacementBanner";
 import { SeasonStatus } from "./components/SeasonStatus";
 import {
@@ -46,6 +47,7 @@ import {
 	filterShortlistedPlayers,
 	filterTransferCandidates,
 	formatPlayerCount,
+	presentDayFilterLabels,
 } from "./lib/filters";
 import {
 	matchesReplacementPosition,
@@ -1083,6 +1085,11 @@ export default function App() {
 			: hasActiveFilters
 				? "Try clearing active filters or lowering the strongest thresholds"
 				: undefined;
+	// Squad View lists every pick, so these filters only matter in the tables.
+	const presentDayFilters =
+		isPlayerTab(tab) && !isSquadViewActive
+			? presentDayFilterLabels(transferFilters, ownershipFilter)
+			: [];
 	// A window spanning every gameweek played makes recent form identical to the
 	// season baseline, so every delta is zero.
 	const windowCoversSeason =
@@ -1270,6 +1277,10 @@ export default function App() {
 						chips={activeFilterChips}
 						clearAllButton={clearActiveFiltersButton}
 					/>
+				) : null}
+
+				{asOfGw !== null && presentDayFilters.length > 0 ? (
+					<PresentDayFilterNotice labels={presentDayFilters} asOfGw={asOfGw} />
 				) : null}
 
 				{windowCoversSeason ? (
