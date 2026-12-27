@@ -44,6 +44,8 @@ import {
 	type SquadSortState,
 	sortSquadOverviewSections,
 	squadAriaSort,
+	squadRowExpectedPoints,
+	squadRowExpectedPointsPerMillion,
 } from "../lib/squadOverviewSort";
 import {
 	parseOptionalInputNumber,
@@ -108,6 +110,20 @@ const SQUAD_TABLE_COLUMNS: readonly SquadTableColumnDef[] = [
 		title: "Upcoming fixture run, sorted by average FDR",
 	},
 	{ key: "fdr", label: "FDR", align: "right" },
+	{
+		key: "expected_points",
+		label: "xPts",
+		align: "right",
+		title:
+			"Expected FPL points for the next gameweek across scheduled fixtures, modelling goals, assists, appearance, clean sheets, goals conceded, DefCon, bonus, and saves (0 for blanks or ruled-out players)",
+	},
+	{
+		key: "expected_points_per_million",
+		label: "xPts/\u00a3m",
+		align: "right",
+		title:
+			"Next-gameweek expected FPL points divided by price. Higher indicates stronger short-term value per million",
+	},
 	{
 		key: "projected_xgi",
 		label: "Projected xGI",
@@ -562,12 +578,14 @@ function formatFdrValue(fdr: number): string {
 
 function SquadInsightsPanel({
 	captainCandidates,
+	captainMetric,
 	startSitCues,
 	metric,
 	seasonOver,
 	onPlayerClick,
 }: {
 	captainCandidates: CaptainCandidate[];
+	captainMetric: SquadMetric;
 	startSitCues: StartSitCue[];
 	metric: SquadMetric;
 	seasonOver: boolean;
@@ -575,6 +593,7 @@ function SquadInsightsPanel({
 }) {
 	const captaincyHeadingId = useId();
 	const startSitHeadingId = useId();
+	const captainUsesPoints = captainMetric === "points";
 
 	return (
 		<div className="grid gap-3 md:grid-cols-2">
@@ -589,15 +608,26 @@ function SquadInsightsPanel({
 					>
 						Captaincy Shortlist
 					</h3>
-					<span className="text-[11px] text-zinc-500 dark:text-zinc-400">
-						Starting XI by Next-GW Projected xGI
+					<span
+						title={
+							captainUsesPoints
+								? "Expected FPL points for the next gameweek, accounting for double gameweeks, opponent and venue adjustments, appearance, clean sheets, DefCon, and bonus"
+								: "Projected xGI across next-gameweek fixtures. Shown because expected points do not cover this gameweek"
+						}
+						className="text-[11px] text-zinc-500 dark:text-zinc-400"
+					>
+						{captainUsesPoints
+							? "Starting XI by Next-GW Expected Points"
+							: "Starting XI by Next-GW Projected xGI"}
 					</span>
 				</div>
 				{captainCandidates.length === 0 ? (
 					<p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
 						{seasonOver
 							? "No gameweeks remain to pick a captain for this season."
-							: "No eligible Starting XI captaincy candidates with projected xGI."}
+							: captainUsesPoints
+								? "No eligible Starting XI captaincy candidates with expected points."
+								: "No eligible Starting XI captaincy candidates with projected xGI."}
 					</p>
 				) : (
 					<ol className="mt-2 space-y-1.5 text-sm">
@@ -645,7 +675,9 @@ function SquadInsightsPanel({
 										</span>
 									) : null}
 									<span className="font-semibold text-zinc-900 dark:text-zinc-100">
-										{fmtNum(candidate.projectedXgi)} xGI
+										{candidate.metric === "points"
+											? `${fmtNum(candidate.projection, 1)} xPts`
+											: `${fmtNum(candidate.projection)} xGI`}
 									</span>
 								</span>
 							</li>
@@ -773,6 +805,7 @@ function SquadSectionBody({
 	benchSlots,
 	bank,
 	nextGw,
+	projectionGw,
 	stripStartGw,
 	stripEndGw,
 	onPlayerClick,
@@ -784,6 +817,7 @@ function SquadSectionBody({
 	benchSlots?: ReadonlyMap<number, number>;
 	bank: number;
 	nextGw: number | null;
+	projectionGw: number | null;
 	stripStartGw: number | undefined;
 	stripEndGw: number | undefined;
 	onPlayerClick: (element: number) => void;
@@ -819,6 +853,11 @@ function SquadSectionBody({
 				const { form, current, flags } = row;
 				const name = playerName(row);
 				const nextFdr = actionableNextFdr(current, nextGw);
+				const rowExpectedPoints = squadRowExpectedPoints(row, projectionGw);
+				const rowExpectedPointsPerMillion = squadRowExpectedPointsPerMillion(
+					row,
+					projectionGw,
+				);
 				const transferPrices = fmtTransferPrices(
 					row.pick.purchase_price,
 					row.pick.selling_price,
@@ -926,6 +965,12 @@ function SquadSectionBody({
 						>
 							{nextFdr == null ? "-" : formatFdrValue(nextFdr)}
 						</td>
+						<td className="px-3 py-2 text-right tabular-nums">
+							{fmtNum(rowExpectedPoints, 1)}
+						</td>
+						<td className="px-3 py-2 text-right tabular-nums">
+							{fmtNum(rowExpectedPointsPerMillion, 2)}
+						</td>
 						<td className="px-3 py-2">{fmtNum(form?.projected_xgi ?? null)}</td>
 						<td className="px-3 py-2">{fmtNum(form?.est_xgi90 ?? null)}</td>
 						<td className="px-3 py-2">{fmtNum(form?.window_xgi90 ?? null)}</td>
@@ -980,6 +1025,7 @@ function SquadTable({
 	benchRows,
 	bank,
 	nextGw,
+	projectionGw,
 	stripStartGw,
 	stripEndGw,
 	onPlayerClick,
@@ -989,6 +1035,7 @@ function SquadTable({
 	benchRows: SquadInspectionRow[];
 	bank: number;
 	nextGw: number | null;
+	projectionGw: number | null;
 	stripStartGw: number | undefined;
 	stripEndGw: number | undefined;
 	onPlayerClick: (element: number) => void;
@@ -1009,6 +1056,7 @@ function SquadTable({
 	const { startingRows: displayedStartingRows, benchRows: displayedBenchRows } =
 		sortSquadOverviewSections(startingRows, benchRows, sort, {
 			nextGw,
+			projectionGw,
 			stripStartGw,
 			stripEndGw,
 		});
@@ -1097,6 +1145,7 @@ function SquadTable({
 						isBench={false}
 						bank={bank}
 						nextGw={nextGw}
+						projectionGw={projectionGw}
 						stripStartGw={stripStartGw}
 						stripEndGw={stripEndGw}
 						onPlayerClick={onPlayerClick}
@@ -1109,6 +1158,7 @@ function SquadTable({
 						benchSlots={benchSlots}
 						bank={bank}
 						nextGw={nextGw}
+						projectionGw={projectionGw}
 						stripStartGw={stripStartGw}
 						stripEndGw={stripEndGw}
 						onPlayerClick={onPlayerClick}
@@ -1237,6 +1287,7 @@ export function SquadInspection({
 		.filter((row) => !row.pick.is_starting)
 		.sort(compareBenchRows);
 	const summary = summarizeSquad(startingRows, benchRows, anchorGw, planningGw);
+	const captainMetric = squadMetric(startingRows, planningGw);
 	const captainCandidates = rankCaptainCandidates(startingRows, 3, {
 		nextGw: planningGw,
 	});
@@ -1473,6 +1524,7 @@ export function SquadInspection({
 					)}
 					<SquadInsightsPanel
 						captainCandidates={captainCandidates}
+						captainMetric={captainMetric}
 						startSitCues={startSitCues}
 						metric={summary.metric}
 						seasonOver={isSeasonOver(planningGw)}
@@ -1493,6 +1545,7 @@ export function SquadInspection({
 						benchRows={benchRows}
 						bank={bank}
 						nextGw={anchorGw}
+						projectionGw={planningGw}
 						stripStartGw={stripStartGw}
 						stripEndGw={stripEndGw}
 						onPlayerClick={onPlayerClick}

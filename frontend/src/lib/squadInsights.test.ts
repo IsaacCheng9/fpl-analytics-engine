@@ -1428,29 +1428,196 @@ describe("expected points", () => {
 		expect(effectiveProjection(row({ status: "i" }), 11, "points")).toBe(0);
 	});
 
-	test("keeps ranking captains by projected xGI", () => {
-		const candidates = rankCaptainCandidates(
-			[
-				makeRow({
-					element: 1,
-					webName: "Points",
-					projectedXgi: 0.3,
-					expectedPoints: 9,
-				}),
-				makeRow({
-					element: 2,
-					webName: "Threat",
-					projectedXgi: 0.8,
-					expectedPoints: 5,
-				}),
-			],
-			2,
-			{ nextGw: 11 },
-		);
+	test("ranks captains by expected points when expected points cover nextGw, with deterministic tie-breaks", () => {
+		const dgwFixtures = [
+			{
+				gw: 11,
+				opponent_name: "Everton",
+				opponent_short_name: "EVE",
+				was_home: true,
+				fdr: 2,
+			},
+			{
+				gw: 11,
+				opponent_name: "Fulham",
+				opponent_short_name: "FUL",
+				was_home: false,
+				fdr: 2,
+			},
+		];
+		const rows: SquadInsightRow[] = [
+			makeRow({
+				element: 1,
+				webName: "DoublePoints",
+				projectedXgi: 0.45,
+				expectedPoints: 9.2,
+				nextFixtures: dgwFixtures,
+			}),
+			makeRow({
+				element: 2,
+				webName: "SingleThreat",
+				projectedXgi: 0.95,
+				expectedPoints: 6.4,
+				nextFdr: 2,
+				estXgi90: 0.9,
+			}),
+			makeRow({
+				element: 3,
+				webName: "TieEasierFdr",
+				projectedXgi: 0.4,
+				expectedPoints: 6.4,
+				nextFdr: 1,
+				estXgi90: 0.4,
+			}),
+			makeRow({
+				element: 4,
+				webName: "TieLowerXgi",
+				projectedXgi: 0.5,
+				expectedPoints: 6.4,
+				nextFdr: 2,
+				estXgi90: 0.95,
+			}),
+			makeRow({
+				element: 5,
+				webName: "TieLowerEst",
+				projectedXgi: 0.95,
+				expectedPoints: 6.4,
+				nextFdr: 2,
+				estXgi90: 0.7,
+			}),
+			makeRow({
+				element: 6,
+				webName: "AlphaTie",
+				projectedXgi: 0.95,
+				expectedPoints: 6.4,
+				nextFdr: 2,
+				estXgi90: 0.9,
+			}),
+		];
 
+		const candidates = rankCaptainCandidates(rows, 10, { nextGw: 11 });
 		expect(candidates.map((candidate) => candidate.webName)).toEqual([
-			"Threat",
+			"DoublePoints",
+			"TieEasierFdr",
+			"AlphaTie",
+			"SingleThreat",
+			"TieLowerEst",
+			"TieLowerXgi",
+		]);
+		expect(candidates[0]).toMatchObject({
+			metric: "points",
+			projection: 9.2,
+			expectedPoints: 9.2,
+			nextFixtureLabel: "EVE (H) / FUL (A)",
+		});
+	});
+
+	test("excludes GK, MNG, unavailable, blanking, and non-positive xPts while keeping doubtful starters", () => {
+		const rows: SquadInsightRow[] = [
+			makeRow({
+				element: 1,
+				webName: "Keeper",
+				position: "GK",
+				expectedPoints: 8.5,
+			}),
+			makeRow({
+				element: 2,
+				webName: "Manager",
+				position: "MNG",
+				expectedPoints: 9.0,
+			}),
+			makeRow({
+				element: 3,
+				webName: "InjuredStar",
+				expectedPoints: 8.0,
+				status: "i",
+			}),
+			makeRow({
+				element: 4,
+				webName: "BlankingStar",
+				expectedPoints: 8.0,
+				nextFixtures: [
+					{
+						gw: 12,
+						opponent_name: "Chelsea",
+						opponent_short_name: "CHE",
+						was_home: true,
+						fdr: 3,
+					},
+				],
+			}),
+			makeRow({
+				element: 5,
+				webName: "ZeroPoints",
+				expectedPoints: 0,
+			}),
+			makeRow({
+				element: 6,
+				webName: "DoubtfulCap",
+				expectedPoints: 5.8,
+				status: "d",
+			}),
+		];
+
+		const candidates = rankCaptainCandidates(rows, 3, { nextGw: 11 });
+		expect(candidates).toHaveLength(1);
+		expect(candidates[0]).toMatchObject({
+			webName: "DoubtfulCap",
+			metric: "points",
+			projection: 5.8,
+			isDoubtful: true,
+		});
+	});
+
+	test("falls back to projected xGI for captaincy when expected_points_gw mismatches or expected_points is missing", () => {
+		const staleRows = [
+			makeRow({
+				element: 1,
+				webName: "Points",
+				projectedXgi: 0.3,
+				expectedPoints: 9,
+				expectedPointsGw: 12,
+			}),
+			makeRow({
+				element: 2,
+				webName: "Threat",
+				projectedXgi: 0.8,
+				expectedPoints: 5,
+				expectedPointsGw: 12,
+			}),
+		];
+		const staleCandidates = rankCaptainCandidates(staleRows, 2, { nextGw: 11 });
+		expect(staleCandidates.map((c) => c.webName)).toEqual(["Threat", "Points"]);
+		expect(staleCandidates[0]).toMatchObject({
+			metric: "xgi",
+			projection: 0.8,
+			projectedXgi: 0.8,
+			expectedPoints: null,
+		});
+
+		const partialRows = [
+			makeRow({
+				element: 1,
+				webName: "Points",
+				projectedXgi: 0.3,
+				expectedPoints: 9,
+				expectedPointsGw: 11,
+			}),
+			makeRow({
+				element: 2,
+				webName: "MissingPoints",
+				projectedXgi: 0.8,
+				expectedPoints: null,
+				expectedPointsGw: 11,
+			}),
+		];
+		const partialCandidates = rankCaptainCandidates(partialRows, 2, {
+			nextGw: 11,
+		});
+		expect(partialCandidates.map((c) => c.webName)).toEqual([
+			"MissingPoints",
 			"Points",
 		]);
+		expect(partialCandidates[0].metric).toBe("xgi");
 	});
 });

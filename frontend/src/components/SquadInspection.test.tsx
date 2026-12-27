@@ -631,19 +631,249 @@ describe("SquadInspection", () => {
 		expect(startSit).toHaveTextContent(
 			"Start Palmer (4.0 xPts) over Rice (3.0 xPts)",
 		);
-		// Captaincy still ranks and labels by xGI.
-		expect(
-			screen.getByRole("region", { name: "Captaincy Shortlist" }),
-		).toHaveTextContent("1. SakaEverton (H) (FDR 2)0.60 xGI");
+		const captaincy = screen.getByRole("region", {
+			name: "Captaincy Shortlist",
+		});
+		expect(captaincy).toHaveTextContent(
+			"Starting XI by Next-GW Expected Points",
+		);
+		expect(captaincy).toHaveTextContent("1. SakaEverton (H) (FDR 2)5.1 xPts");
+		expect(captaincy).toHaveTextContent("2. RiceEverton (H) (FDR 2)3.0 xPts");
 		unmount();
 
 		// Points for another gameweek fall back to xGI, which finds no swap.
 		renderSquad(12);
 		expect(screen.getByText("Starting XI Projected xGI")).toBeInTheDocument();
+		const fallbackStartSit = screen.getByRole("region", {
+			name: "Start / Sit Watch",
+		});
+		expect(fallbackStartSit).toHaveTextContent(
+			"Bench vs Starting XI by Projected xGI",
+		);
 		expect(
-			screen.getByRole("region", { name: "Start / Sit Watch" }),
-		).toHaveTextContent("Bench vs Starting XI by Projected xGI");
-		expect(screen.queryByText(/xPts/)).not.toBeInTheDocument();
+			within(fallbackStartSit).queryByText(/xPts/),
+		).not.toBeInTheDocument();
+		const fallbackCaptaincy = screen.getByRole("region", {
+			name: "Captaincy Shortlist",
+		});
+		expect(fallbackCaptaincy).toHaveTextContent(
+			"Starting XI by Next-GW Projected xGI",
+		);
+		expect(fallbackCaptaincy).toHaveTextContent(
+			"1. SakaEverton (H) (FDR 2)0.60 xGI",
+		);
+		expect(
+			within(fallbackCaptaincy).queryByText(/xPts/),
+		).not.toBeInTheDocument();
+	});
+
+	test("ranks Captaincy Shortlist by expected points including DGW upside, doubtful badges, and empty-state copy", () => {
+		const dgwFixtures = [
+			{
+				gw: 11,
+				opponent_name: "Everton",
+				opponent_short_name: "EVE",
+				was_home: true,
+				fdr: 2,
+			},
+			{
+				gw: 11,
+				opponent_name: "Fulham",
+				opponent_short_name: "FUL",
+				was_home: false,
+				fdr: 2,
+			},
+		];
+		const { unmount } = render(
+			<SquadInspection
+				picks={[
+					makePick({
+						element: 1,
+						web_name: "Saka",
+						position: "MID",
+						squad_position: 1,
+						is_starting: true,
+						is_captain: true,
+						multiplier: 2,
+					}),
+					makePick({
+						element: 2,
+						web_name: "Salah",
+						position: "MID",
+						squad_position: 2,
+						is_starting: true,
+					}),
+					makePick({
+						element: 3,
+						web_name: "Palmer",
+						position: "MID",
+						squad_position: 3,
+						is_starting: true,
+					}),
+					makePick({
+						element: 4,
+						web_name: "InjuredStar",
+						position: "FWD",
+						squad_position: 4,
+						is_starting: true,
+					}),
+				]}
+				formPlayers={[
+					makeForm({
+						element: 1,
+						web_name: "Saka",
+						projected_xgi: 0.9,
+						expected_points: 6.1,
+						expected_points_gw: 11,
+					}),
+					makeForm({
+						element: 2,
+						web_name: "Salah",
+						projected_xgi: 0.45,
+						expected_points: 8.8,
+						expected_points_gw: 11,
+					}),
+					makeForm({
+						element: 3,
+						web_name: "Palmer",
+						projected_xgi: 0.4,
+						expected_points: 5.2,
+						expected_points_gw: 11,
+						status: "d",
+					}),
+					makeForm({
+						element: 4,
+						web_name: "InjuredStar",
+						position: "FWD",
+						projected_xgi: 1.0,
+						expected_points: 9.5,
+						expected_points_gw: 11,
+						status: "i",
+					}),
+				]}
+				currentPlayers={[
+					makeCurrent({ element: 1, web_name: "Saka" }),
+					makeCurrent({
+						element: 2,
+						web_name: "Salah",
+						next_fixtures: dgwFixtures,
+					}),
+					makeCurrent({ element: 3, web_name: "Palmer", status: "d" }),
+					makeCurrent({
+						element: 4,
+						web_name: "InjuredStar",
+						position: "FWD",
+						status: "i",
+					}),
+				]}
+				defconPlayers={[]}
+				window={5}
+				asOfGw={10}
+				latestGw={10}
+				nextGw={11}
+				loading={false}
+				error={false}
+				onPlayerClick={() => {}}
+				onFindReplacement={() => {}}
+			/>,
+		);
+
+		const captaincy = screen.getByRole("region", {
+			name: "Captaincy Shortlist",
+		});
+		const subtitle = within(captaincy).getByText(
+			"Starting XI by Next-GW Expected Points",
+		);
+		expect(subtitle).toHaveAttribute("title");
+		expect(subtitle.getAttribute("title")).toMatch(/double gameweeks/i);
+		expect(subtitle.getAttribute("title")).toMatch(/clean sheets/i);
+		expect(subtitle.getAttribute("title")).toMatch(/DefCon/i);
+
+		const items = within(captaincy).getAllByRole("listitem");
+		expect(items).toHaveLength(3);
+		expect(items[0]).toHaveTextContent("1. Salah");
+		expect(items[0]).toHaveTextContent("EVE (H) / FUL (A) (FDR 2)");
+		expect(items[0]).toHaveTextContent("8.8 xPts");
+		expect(items[1]).toHaveTextContent("2. Saka");
+		expect(items[1]).toHaveTextContent("6.1 xPts");
+		expect(items[2]).toHaveTextContent("3. Palmer");
+		expect(items[2]).toHaveTextContent("Doubtful");
+		expect(items[2]).toHaveTextContent("5.2 xPts");
+		expect(
+			within(captaincy).queryByText(/InjuredStar/),
+		).not.toBeInTheDocument();
+		unmount();
+
+		// Empty state reflects expected points when no eligible outfield starter has positive xPts.
+		render(
+			<SquadInspection
+				picks={[
+					makePick({
+						element: 1,
+						web_name: "Raya",
+						position: "GK",
+						squad_position: 1,
+						is_starting: true,
+					}),
+					makePick({
+						element: 2,
+						web_name: "BlankMid",
+						position: "MID",
+						squad_position: 2,
+						is_starting: true,
+					}),
+				]}
+				formPlayers={[
+					makeForm({
+						element: 1,
+						web_name: "Raya",
+						position: "GK",
+						expected_points: 4.2,
+						expected_points_gw: 11,
+					}),
+					makeForm({
+						element: 2,
+						web_name: "BlankMid",
+						position: "MID",
+						expected_points: 0,
+						expected_points_gw: 11,
+					}),
+				]}
+				currentPlayers={[
+					makeCurrent({ element: 1, web_name: "Raya", position: "GK" }),
+					makeCurrent({
+						element: 2,
+						web_name: "BlankMid",
+						position: "MID",
+						next_fixture_gw: 12,
+						next_fixtures: [
+							{
+								gw: 12,
+								opponent_name: "Chelsea",
+								opponent_short_name: "CHE",
+								was_home: true,
+								fdr: 3,
+							},
+						],
+					}),
+				]}
+				defconPlayers={[]}
+				window={5}
+				asOfGw={10}
+				latestGw={10}
+				nextGw={11}
+				loading={false}
+				error={false}
+				onPlayerClick={() => {}}
+				onFindReplacement={() => {}}
+			/>,
+		);
+		const emptyCaptaincy = screen.getByRole("region", {
+			name: "Captaincy Shortlist",
+		});
+		expect(emptyCaptaincy).toHaveTextContent(
+			"No eligible Starting XI captaincy candidates with expected points.",
+		);
 	});
 
 	test("counts a double gameweek match that has no FDR yet", () => {
@@ -3288,6 +3518,8 @@ describe("SquadInspection", () => {
 			"Price",
 			"Fixtures",
 			"FDR",
+			"xPts",
+			"xPts/\u00a3m",
 			"Projected xGI",
 			"Est. xGI/90",
 			"Window xGI/90",
@@ -3877,6 +4109,263 @@ describe("SquadInspection", () => {
 			const flagOrder = sectionNames("Starting XI");
 			expect(flagOrder[0]).toBe("Saka");
 			expect(flagOrder[flagOrder.length - 1]).toBe("Raya");
+		});
+
+		test("renders and sorts xPts and xPts per million consistently with availability, blanks, missing data, unanchored nextGw, and season end", () => {
+			const xptsPicks: FplTeamPick[] = [
+				makePick({
+					element: 1,
+					web_name: "Salah",
+					position: "MID",
+					squad_position: 1,
+					is_starting: true,
+				}),
+				makePick({
+					element: 2,
+					web_name: "Rogers",
+					position: "MID",
+					squad_position: 2,
+					is_starting: true,
+				}),
+				makePick({
+					element: 3,
+					web_name: "InjuredStar",
+					position: "FWD",
+					squad_position: 3,
+					is_starting: true,
+				}),
+				makePick({
+					element: 4,
+					web_name: "NoXpts",
+					position: "DEF",
+					squad_position: 4,
+					is_starting: true,
+				}),
+				makePick({
+					element: 12,
+					web_name: "BenchValue",
+					position: "DEF",
+					squad_position: 12,
+					multiplier: 0,
+					is_starting: false,
+				}),
+				makePick({
+					element: 13,
+					web_name: "BenchBlank",
+					position: "MID",
+					squad_position: 13,
+					multiplier: 0,
+					is_starting: false,
+				}),
+			];
+			const xptsCurrent: CurrentPlayerContext[] = [
+				makeCurrent({
+					element: 1,
+					web_name: "Salah",
+					position: "MID",
+					price: 12.5,
+				}),
+				makeCurrent({
+					element: 2,
+					web_name: "Rogers",
+					position: "MID",
+					price: 5.0,
+				}),
+				makeCurrent({
+					element: 3,
+					web_name: "InjuredStar",
+					position: "FWD",
+					price: 9.0,
+					status: "i",
+				}),
+				makeCurrent({
+					element: 4,
+					web_name: "NoXpts",
+					position: "DEF",
+					price: 5.0,
+				}),
+				makeCurrent({
+					element: 12,
+					web_name: "BenchValue",
+					position: "DEF",
+					price: 4.5,
+				}),
+				makeCurrent({
+					element: 13,
+					web_name: "BenchBlank",
+					position: "MID",
+					price: 6.0,
+					next_fixture_gw: 12,
+					next_fixtures: [
+						{
+							gw: 12,
+							opponent_name: "Chelsea",
+							opponent_short_name: "CHE",
+							was_home: true,
+							fdr: 3,
+						},
+					],
+				}),
+			];
+			const xptsForm: FormPlayer[] = [
+				makeForm({
+					element: 1,
+					web_name: "Salah",
+					price: 12.5,
+					expected_points: 7.5,
+					expected_points_gw: 11,
+				}),
+				makeForm({
+					element: 2,
+					web_name: "Rogers",
+					price: 5.0,
+					expected_points: 5.0,
+					expected_points_gw: 11,
+				}),
+				makeForm({
+					element: 3,
+					web_name: "InjuredStar",
+					position: "FWD",
+					price: 9.0,
+					expected_points: 8.5,
+					expected_points_gw: 11,
+					status: "i",
+				}),
+				makeForm({
+					element: 4,
+					web_name: "NoXpts",
+					position: "DEF",
+					price: 5.0,
+					expected_points: null,
+					expected_points_gw: 11,
+				}),
+				makeForm({
+					element: 12,
+					web_name: "BenchValue",
+					position: "DEF",
+					price: 4.5,
+					expected_points: 4.5,
+					expected_points_gw: 11,
+				}),
+				makeForm({
+					element: 13,
+					web_name: "BenchBlank",
+					position: "MID",
+					price: 6.0,
+					expected_points: 4.0,
+					expected_points_gw: 11,
+				}),
+			];
+
+			// Omit nextGw prop so anchorGw is null while planningGw resolves to 11.
+			const { rerender } = render(
+				<SquadInspection
+					picks={xptsPicks}
+					formPlayers={xptsForm}
+					currentPlayers={xptsCurrent}
+					defconPlayers={[]}
+					window={5}
+					asOfGw={10}
+					latestGw={10}
+					loading={false}
+					error={false}
+					onPlayerClick={() => {}}
+					onFindReplacement={() => {}}
+				/>,
+			);
+
+			const squadTable = screen
+				.getByRole("rowgroup", { name: "Starting XI" })
+				.closest("table") as HTMLElement;
+			const headers = within(squadTable).getAllByRole("columnheader");
+			const xptsIdx = headers.findIndex((h) => h.textContent === "xPts");
+			const xptsPerMIdx = headers.findIndex(
+				(h) => h.textContent === "xPts/\u00a3m",
+			);
+			const fdrIdx = headers.findIndex((h) => h.textContent === "FDR");
+			const projXgiIdx = headers.findIndex(
+				(h) => h.textContent === "Projected xGI",
+			);
+			expect(xptsIdx).toBe(fdrIdx + 1);
+			expect(xptsPerMIdx).toBe(xptsIdx + 1);
+			expect(projXgiIdx).toBe(xptsPerMIdx + 1);
+			expect(headers[xptsIdx]).toHaveAttribute("title");
+			expect(headers[xptsPerMIdx]).toHaveAttribute("title");
+
+			const cellText = (name: string, colIdx: number) => {
+				const row = within(squadTable)
+					.getByRole("button", { name })
+					.closest("tr") as HTMLElement;
+				return within(row).getAllByRole("cell")[colIdx].textContent;
+			};
+
+			// Rendered values: Salah 7.5 / 0.60, Rogers 5.0 / 1.00, InjuredStar 0.0 / 0.00, NoXpts - / -, BenchBlank 0.0 / 0.00.
+			expect(cellText("Salah", xptsIdx)).toBe("7.5");
+			expect(cellText("Salah", xptsPerMIdx)).toBe("0.60");
+			expect(cellText("Rogers", xptsIdx)).toBe("5.0");
+			expect(cellText("Rogers", xptsPerMIdx)).toBe("1.00");
+			expect(cellText("InjuredStar", xptsIdx)).toBe("0.0");
+			expect(cellText("InjuredStar", xptsPerMIdx)).toBe("0.00");
+			expect(cellText("NoXpts", xptsIdx)).toBe("-");
+			expect(cellText("NoXpts", xptsPerMIdx)).toBe("-");
+			expect(cellText("BenchValue", xptsIdx)).toBe("4.5");
+			expect(cellText("BenchValue", xptsPerMIdx)).toBe("1.00");
+			expect(cellText("BenchBlank", xptsIdx)).toBe("0.0");
+			expect(cellText("BenchBlank", xptsPerMIdx)).toBe("0.00");
+
+			// Sort by xPts desc then asc: NoXpts always stays last.
+			const xptsButton = within(headers[xptsIdx]).getByRole("button", {
+				name: "xPts",
+			});
+			fireEvent.click(xptsButton);
+			expect(sectionNames("Starting XI")).toEqual([
+				"Salah",
+				"Rogers",
+				"InjuredStar",
+				"NoXpts",
+			]);
+			expect(sectionNames("Bench")).toEqual(["BenchValue", "BenchBlank"]);
+
+			fireEvent.click(xptsButton);
+			expect(sectionNames("Starting XI")).toEqual([
+				"InjuredStar",
+				"Rogers",
+				"Salah",
+				"NoXpts",
+			]);
+
+			// Sort by xPts per million desc: Rogers (1.00) beats Salah (0.60), InjuredStar (0.00), NoXpts (null last).
+			const xptsPerMButton = within(headers[xptsPerMIdx]).getByRole("button", {
+				name: "xPts/\u00a3m",
+			});
+			fireEvent.click(xptsPerMButton);
+			expect(sectionNames("Starting XI")).toEqual([
+				"Rogers",
+				"Salah",
+				"InjuredStar",
+				"NoXpts",
+			]);
+
+			// Post-season (nextGw=null -> seasonOver) renders "-" instead of misleading 0.0.
+			rerender(
+				<SquadInspection
+					picks={xptsPicks}
+					formPlayers={xptsForm}
+					currentPlayers={xptsCurrent}
+					defconPlayers={[]}
+					window={5}
+					asOfGw={38}
+					latestGw={38}
+					nextGw={null}
+					loading={false}
+					error={false}
+					onPlayerClick={() => {}}
+					onFindReplacement={() => {}}
+				/>,
+			);
+			expect(cellText("Salah", xptsIdx)).toBe("-");
+			expect(cellText("Salah", xptsPerMIdx)).toBe("-");
+			expect(cellText("InjuredStar", xptsIdx)).toBe("-");
 		});
 	});
 });

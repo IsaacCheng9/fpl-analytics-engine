@@ -1586,7 +1586,7 @@ test("preserves unknown snapshot labels instead of guessing", async () => {
 	const player = await screen.findByText("#1");
 	const row = within(player.closest("tr") as HTMLElement);
 	const cells = row.getAllByRole("cell");
-	for (const index of [1, 2, 3, 4, 15]) {
+	for (const index of [1, 2, 3, 4, 17]) {
 		expect(cells[index]).toHaveTextContent(/^-$/);
 	}
 });
@@ -1662,9 +1662,9 @@ test("flags low threat on the estimated rate, not recent form", async () => {
 		within((await screen.findByText(name)).closest("tr") as HTMLElement);
 	const mbeumo = await squadRow("Mbeumo");
 	expect(mbeumo.queryByText("Low Threat")).not.toBeInTheDocument();
-	// Projected xGI sits after FDR, then the estimated rate.
-	expect(mbeumo.getAllByRole("cell")[6]).toHaveTextContent(/^0\.57$/);
-	expect(mbeumo.getAllByRole("cell")[7]).toHaveTextContent(/^0\.35$/);
+	// Projected xGI sits after xPts and xPts per million, then the estimated rate.
+	expect(mbeumo.getAllByRole("cell")[8]).toHaveTextContent(/^0\.57$/);
+	expect(mbeumo.getAllByRole("cell")[9]).toHaveTextContent(/^0\.35$/);
 	expect((await squadRow("Saka")).getByText("Low Threat")).toBeInTheDocument();
 });
 

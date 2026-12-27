@@ -1064,3 +1064,84 @@ test("shares cached player details with Player Detail in both directions", async
 
 	client.clear();
 });
+
+test("renders Expected Points and Expected Points per million rows in Projection with higher-is-better highlighting", async () => {
+	vi.stubGlobal(
+		"fetch",
+		vi.fn((input: RequestInfo | URL) => {
+			const url = String(input);
+			const detail = url.includes("/api/players/1?")
+				? makeDetail(1, "Mbeumo", "Man Utd", [makeGameweek(10)], { asOfGw: 10 })
+				: makeDetail(2, "Saka", "Arsenal", [makeGameweek(10)], { asOfGw: 10 });
+			return Promise.resolve(
+				new Response(JSON.stringify(detail), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+		}),
+	);
+
+	const client = new QueryClient({
+		defaultOptions: { queries: { retry: false } },
+	});
+	render(
+		<QueryClientProvider client={client}>
+			<PlayerComparePanel
+				playerOptions={options}
+				formPlayers={[
+					{
+						...makeFormPlayer(1, "Mbeumo", "Man Utd", leftFixtures, 3.0),
+						price: 5.0,
+						expected_points: 5.0,
+						expected_points_gw: 11,
+					},
+					{
+						...makeFormPlayer(2, "Saka", "Arsenal", rightFixtures, 2.0),
+						price: 12.5,
+						expected_points: 7.5,
+						expected_points_gw: 11,
+					},
+				]}
+				defconPlayers={[]}
+				defconProbabilityPlayers={[]}
+				clubForms={[]}
+				contextLoading={false}
+				contextError={false}
+				leftElement={1}
+				rightElement={2}
+				window={5}
+				asOfGw={10}
+				latestGw={10}
+				onWindowChange={() => {}}
+				onAsOfGwChange={() => {}}
+				onLeftChange={() => {}}
+				onRightChange={() => {}}
+				onSwap={() => {}}
+				onOpenPlayer={() => {}}
+				onClose={() => {}}
+			/>
+		</QueryClientProvider>,
+	);
+
+	const dialog = await screen.findByRole("dialog", { name: "Compare Players" });
+	const xptsHeader = await within(dialog).findByText("Expected Points (GW11)");
+	expect(xptsHeader).toHaveAttribute("title");
+	const xptsRow = xptsHeader.closest("tr") as HTMLElement;
+	const xptsCells = within(xptsRow).getAllByRole("cell");
+	expect(xptsCells[0]).toHaveTextContent("5.0");
+	expect(xptsCells[1]).toHaveTextContent("7.5");
+	expect(xptsCells[0]).not.toHaveClass("bg-emerald-50");
+	expect(xptsCells[1]).toHaveClass("bg-emerald-50");
+
+	const xptsPerMHeader = within(dialog).getByText(
+		"Expected Points Per \u00a3m",
+	);
+	expect(xptsPerMHeader).toHaveAttribute("title");
+	const xptsPerMRow = xptsPerMHeader.closest("tr") as HTMLElement;
+	const xptsPerMCells = within(xptsPerMRow).getAllByRole("cell");
+	expect(xptsPerMCells[0]).toHaveTextContent("1.00");
+	expect(xptsPerMCells[1]).toHaveTextContent("0.60");
+	expect(xptsPerMCells[0]).toHaveClass("bg-emerald-50");
+	expect(xptsPerMCells[1]).not.toHaveClass("bg-emerald-50");
+});

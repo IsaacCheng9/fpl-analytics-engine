@@ -8,7 +8,8 @@ import {
 	DEFAULT_FIXTURE_HORIZON,
 	MAX_GAMEWEEK,
 } from "../components/FixtureStrip";
-import { isSeasonOver } from "./squadInsights";
+import { isUnavailableStatus } from "./playerStatus";
+import { hasBlankNextGw, isSeasonOver } from "./squadInsights";
 
 export type SquadFlagTone = "good" | "neutral" | "risk" | "watch";
 
@@ -33,6 +34,8 @@ export type SquadSortColumn =
 	| "price"
 	| "fixtures"
 	| "fdr"
+	| "expected_points"
+	| "expected_points_per_million"
 	| "projected_xgi"
 	| "est_xgi90"
 	| "window_xgi90"
@@ -54,6 +57,7 @@ export type SquadSortState = {
 
 export type SquadOverviewSortContext = {
 	nextGw: number | null;
+	projectionGw?: number | null;
 	stripStartGw?: number;
 	stripEndGw?: number;
 };
@@ -65,6 +69,8 @@ export const SQUAD_SORT_COLUMNS: readonly SquadSortColumn[] = [
 	"price",
 	"fixtures",
 	"fdr",
+	"expected_points",
+	"expected_points_per_million",
 	"projected_xgi",
 	"est_xgi90",
 	"window_xgi90",
@@ -89,6 +95,8 @@ export const SQUAD_SORT_DEFAULT_DIRECTION: Readonly<
 	price: "desc",
 	fixtures: "asc",
 	fdr: "asc",
+	expected_points: "desc",
+	expected_points_per_million: "desc",
 	projected_xgi: "desc",
 	est_xgi90: "desc",
 	window_xgi90: "desc",
@@ -151,6 +159,46 @@ function finiteOrNull(value: number | null | undefined): number | null {
 function nonEmptyText(value: string | null | undefined): string | null {
 	const trimmed = value?.trim();
 	return trimmed ? trimmed : null;
+}
+
+// Compute the next-GW expected points shown and sorted in Squad Overview.
+// Require expected_points to cover projectionGw and return null once the season
+// is over or when projectionGw is unknown; unavailable or blanking players with
+// matching expected_points project 0, matching effectiveProjection.
+export function squadRowExpectedPoints(
+	row: Pick<SquadOverviewRow, "form" | "current">,
+	projectionGw: number | null,
+): number | null {
+	if (projectionGw === null || isSeasonOver(projectionGw)) {
+		return null;
+	}
+	const rawPoints = finiteOrNull(row.form?.expected_points);
+	if (rawPoints === null || row.form?.expected_points_gw !== projectionGw) {
+		return null;
+	}
+	const status = (row.current ?? row.form)?.status ?? null;
+	if (isUnavailableStatus(status) || hasBlankNextGw(row, projectionGw)) {
+		return 0;
+	}
+	return rawPoints;
+}
+
+// Compute next-GW expected points per million from the row's displayed xPts
+// and current (or form fallback) price when positive.
+export function squadRowExpectedPointsPerMillion(
+	row: Pick<SquadOverviewRow, "form" | "current">,
+	projectionGw: number | null,
+): number | null {
+	const points = squadRowExpectedPoints(row, projectionGw);
+	if (points === null) {
+		return null;
+	}
+	const price =
+		finiteOrNull(row.current?.price) ?? finiteOrNull(row.form?.price);
+	if (price === null || price <= 0) {
+		return null;
+	}
+	return points / price;
 }
 
 // Compute the actionable next-GW FDR shown in the Squad Overview FDR cell.
@@ -330,6 +378,8 @@ function extractNumericValue(
 	column: Exclude<SquadSortColumn, "player" | "position" | "team" | "flags">,
 	context: SquadOverviewSortContext,
 ): number | null {
+	const projectionGw =
+		context.projectionGw !== undefined ? context.projectionGw : context.nextGw;
 	switch (column) {
 		case "price":
 			return finiteOrNull(row.current?.price);
@@ -337,6 +387,10 @@ function extractNumericValue(
 			return fixturesStripAvgFdr(row.current, context);
 		case "fdr":
 			return actionableNextFdr(row.current, context.nextGw);
+		case "expected_points":
+			return squadRowExpectedPoints(row, projectionGw);
+		case "expected_points_per_million":
+			return squadRowExpectedPointsPerMillion(row, projectionGw);
 		case "projected_xgi":
 			return finiteOrNull(row.form?.projected_xgi);
 		case "est_xgi90":
