@@ -135,4 +135,29 @@ describe("installPreloadRecovery", () => {
 		expect(reload).not.toHaveBeenCalled();
 		uninstallBroken();
 	});
+
+	test("does not reload when the guard cannot be written", () => {
+		const target = new EventTarget();
+		const reload = vi.fn();
+		const setItem = vi.fn(() => {
+			throw new DOMException("Storage is full", "QuotaExceededError");
+		});
+		const fullStorage = {
+			getItem: () => null,
+			setItem,
+			removeItem: () => {},
+		} as unknown as Storage;
+
+		const uninstall = installPreloadRecovery({
+			target,
+			storage: fullStorage,
+			reload,
+		});
+		const event = dispatchPreloadError(target);
+		expect(setItem).toHaveBeenCalledTimes(1);
+		expect(event.defaultPrevented).toBe(false);
+		expect(reload).not.toHaveBeenCalled();
+
+		uninstall();
+	});
 });

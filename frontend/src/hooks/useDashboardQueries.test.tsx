@@ -101,6 +101,14 @@ function countRequests(
 	}).length;
 }
 
+function deferredResponse() {
+	let resolve!: (response: Response) => void;
+	const promise = new Promise<Response>((settle) => {
+		resolve = settle;
+	});
+	return { promise, resolve };
+}
+
 function flushFocusQueue() {
 	return new Promise((resolve) => setTimeout(resolve, 0));
 }
@@ -727,6 +735,83 @@ describe("useDashboardQueries freshness", () => {
 		focusManager.setFocused(true);
 		await waitFor(() => {
 			expect(result.current.ownedElementList).toEqual([3]);
+		});
+
+		client.clear();
+	});
+
+	test.each([
+		["latest_gw", { season: "2026-27", latest_gw: 17 }],
+		["season", { season: "2027-28", latest_gw: 16 }],
+	])("keeps form rows across window changes but clears them when %s advances", async (_field, advancedSnapshot) => {
+		let snapshot = { season: "2026-27", latest_gw: 16 };
+		let pendingForm: ReturnType<typeof deferredResponse> | null = null;
+		const fetchSpy = vi.fn((input: RequestInfo | URL) => {
+			const url = new URL(String(input), "http://test");
+			if (url.pathname === "/api/") {
+				return Promise.resolve(
+					jsonResponse({
+						name: "fpl-analytics-engine",
+						data_status: "ready",
+						next_deadline: null,
+						next_gw: 17,
+						...snapshot,
+					}),
+				);
+			}
+			if (url.pathname === "/api/players/form") {
+				return (
+					pendingForm?.promise ??
+					Promise.resolve(jsonResponse([{ web_name: "Old" }]))
+				);
+			}
+			return mockDashboardFetch(input);
+		});
+		vi.stubGlobal("fetch", fetchSpy);
+
+		const client = createQueryClient();
+		const baseState = readUrlState();
+		const { result, rerender } = renderHook(
+			({ windowSize }: { windowSize: number }) =>
+				useDashboardQueries({ ...baseState, tab: "form", windowSize }),
+			{
+				initialProps: { windowSize: 5 },
+				wrapper: ({ children }: { children: ReactNode }) => (
+					<QueryClientProvider client={client}>{children}</QueryClientProvider>
+				),
+			},
+		);
+		await waitFor(() => {
+			expect(result.current.formQuery.data).toEqual([{ web_name: "Old" }]);
+		});
+
+		// Keep the old rows as placeholders while a new window loads.
+		pendingForm = deferredResponse();
+		rerender({ windowSize: 6 });
+		await waitFor(() => {
+			expect(countRequests(fetchSpy, "/api/players/form")).toBe(2);
+		});
+		expect(result.current.formQuery.isPlaceholderData).toBe(true);
+		expect(result.current.formQuery.data).toEqual([{ web_name: "Old" }]);
+		pendingForm.resolve(jsonResponse([{ web_name: "Old" }]));
+		await waitFor(() => {
+			expect(result.current.formQuery.isPlaceholderData).toBe(false);
+		});
+
+		// Clear them while the first response for a new snapshot is pending.
+		pendingForm = deferredResponse();
+		snapshot = advancedSnapshot;
+		await client.invalidateQueries({ queryKey: ["meta"] });
+		await waitFor(() => {
+			expect(countRequests(fetchSpy, "/api/players/form")).toBe(3);
+		});
+		expect(result.current.formQuery.isFetching).toBe(true);
+		expect(result.current.formQuery.isPlaceholderData).toBe(false);
+		expect(result.current.formQuery.data).toBeUndefined();
+
+		pendingForm.resolve(jsonResponse([{ web_name: "New" }]));
+		await waitFor(() => {
+			expect(result.current.formQuery.data).toEqual([{ web_name: "New" }]);
 		});
 
 		client.clear();

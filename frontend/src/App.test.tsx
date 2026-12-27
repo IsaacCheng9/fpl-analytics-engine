@@ -10,11 +10,27 @@ import {
 	waitFor,
 	within,
 } from "@testing-library/react";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { beforeEach, expect, test, vi } from "vitest";
 import App from "./App";
 import type { CurrentPlayerContext } from "./api";
 import { LIVE_OVERLAY_STALE_TIME_MS } from "./queryClient";
+
+const playerPanelFailure = vi.hoisted(() => ({ enabled: false }));
+
+vi.mock("./components/PlayerPanel", async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import("./components/PlayerPanel")>();
+	return {
+		...actual,
+		PlayerPanel: (props: ComponentProps<typeof actual.PlayerPanel>) => {
+			if (playerPanelFailure.enabled) {
+				throw new Error("Simulated panel failure");
+			}
+			return <actual.PlayerPanel {...props} />;
+		},
+	};
+});
 
 const meta = {
 	name: "fpl-analytics-engine",
@@ -2656,6 +2672,37 @@ test("clicking a row opens the player detail panel", async () => {
 		name: "2025-26 by Gameweek",
 	}).nextElementSibling as HTMLElement;
 	expect(within(gameweekTable).getByText("11")).toBeInTheDocument();
+});
+
+test("keeps the dashboard mounted when a lazy panel fails and dismisses its fallback", async () => {
+	const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+	playerPanelFailure.enabled = true;
+	try {
+		render(withProviders(<App />));
+		fireEvent.click(await screen.findByText("Mbeumo"));
+
+		const fallback = await screen.findByRole("alertdialog", {
+			name: "Unable to load Player Detail",
+		});
+		expect(screen.getByText("Mbeumo")).toBeInTheDocument();
+
+		fireEvent.click(within(fallback).getByRole("button", { name: "Close" }));
+		expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+		expect(screen.getByText("Mbeumo")).toBeInTheDocument();
+		await waitFor(() => {
+			expect(
+				new URLSearchParams(window.location.search).get("player"),
+			).toBeNull();
+		});
+
+		// The dismissed failure must not block opening a working panel later.
+		playerPanelFailure.enabled = false;
+		fireEvent.click(screen.getByText("Mbeumo"));
+		expect(await screen.findByText("Season History")).toBeInTheDocument();
+	} finally {
+		playerPanelFailure.enabled = false;
+		consoleError.mockRestore();
+	}
 });
 
 test("initialises filters and player panel state from the URL", async () => {
