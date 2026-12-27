@@ -1,8 +1,17 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { describe, expect, test } from "vitest";
-import type { CurrentPlayerContext, FormPlayer, FplTeamPick } from "../api";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type {
+	CurrentPlayerContext,
+	FormPlayer,
+	FplChipAvailability,
+	FplTeamPick,
+} from "../api";
 import type { SquadInsightRow } from "../lib/squadInsights";
-import { TransferPlanner } from "./TransferPlanner";
+import { loadTransferPlan, saveTransferPlan } from "../lib/transferPlanner";
+import {
+	type PendingTransferRequest,
+	TransferPlanner,
+} from "./TransferPlanner";
 
 const NEXT_GW = 18;
 
@@ -67,15 +76,9 @@ function makeRow(spec: PlayerSpec): SquadInsightRow {
 	};
 }
 
-function renderPlanner({
-	squadOverrides = {},
-	bank = 0.5,
-	freeTransfers = 2,
-}: {
-	squadOverrides?: Record<number, Partial<PlayerSpec>>;
-	bank?: number;
-	freeTransfers?: number | null;
-} = {}) {
+function buildFixtures(
+	squadOverrides: Record<number, Partial<PlayerSpec>> = {},
+) {
 	const squadRows = POSITIONS.map((position, index) => {
 		const element = index + 1;
 		return makeRow({ element, position, ...squadOverrides[element] });
@@ -98,21 +101,76 @@ function renderPlanner({
 			price: 6.5,
 			points: 5,
 		}),
+		makeRow({
+			element: 22,
+			webName: "Winger",
+			position: "MID",
+			team: "Wolves",
+			price: 7.0,
+			points: 6,
+		}),
+		makeRow({
+			element: 23,
+			webName: "Creator",
+			position: "MID",
+			team: "Everton",
+			price: 7.0,
+			points: 5.5,
+		}),
+		makeRow({
+			element: 24,
+			webName: "Striker",
+			position: "FWD",
+			team: "Brentford",
+			price: 7.5,
+			points: 7,
+		}),
 	];
+	return {
+		squadRows,
+		currentPlayers: market.flatMap((row) => (row.current ? [row.current] : [])),
+		formPlayers: market.flatMap((row) => (row.form ? [row.form] : [])),
+	};
+}
 
-	render(
+function renderPlanner({
+	squadOverrides = {},
+	bank = 0.5,
+	freeTransfers = 2,
+	nextGw = NEXT_GW,
+	chipsRemaining,
+	storageKey,
+	pendingTransfer,
+	onPendingTransferHandled,
+}: {
+	squadOverrides?: Record<number, Partial<PlayerSpec>>;
+	bank?: number;
+	freeTransfers?: number | null;
+	nextGw?: number | null;
+	chipsRemaining?: readonly FplChipAvailability[] | null;
+	storageKey?: string | null;
+	pendingTransfer?: PendingTransferRequest | null;
+	onPendingTransferHandled?: () => void;
+} = {}) {
+	const fixtures = buildFixtures(squadOverrides);
+	const view = render(
 		<TransferPlanner
-			squadRows={squadRows}
-			currentPlayers={market.flatMap((row) =>
-				row.current ? [row.current] : [],
-			)}
-			formPlayers={market.flatMap((row) => (row.form ? [row.form] : []))}
+			{...fixtures}
 			bank={bank}
 			freeTransfers={freeTransfers}
-			nextGw={NEXT_GW}
+			nextGw={nextGw}
+			chipsRemaining={chipsRemaining}
+			storageKey={storageKey}
+			pendingTransfer={pendingTransfer}
+			onPendingTransferHandled={onPendingTransferHandled}
 		/>,
 	);
-	return within(screen.getByRole("region", { name: "Transfer Planner" }));
+	return {
+		planner: within(screen.getByRole("region", { name: "Transfer Planner" })),
+		fixtures,
+		rerender: view.rerender,
+		unmount: view.unmount,
+	};
 }
 
 function choose(
@@ -131,9 +189,39 @@ function comparisonRow(planner: ReturnType<typeof within>, label: string) {
 		.map((cell) => cell.textContent);
 }
 
+function mockLocalStorage() {
+	const storage = new Map<string, string>();
+	const localStorageMock: Storage = {
+		get length() {
+			return storage.size;
+		},
+		clear: () => storage.clear(),
+		getItem: (key) => storage.get(key) ?? null,
+		key: (index) => Array.from(storage.keys())[index] ?? null,
+		removeItem: (key) => {
+			storage.delete(key);
+		},
+		setItem: (key, value) => {
+			storage.set(key, value);
+		},
+	};
+	Object.defineProperty(window, "localStorage", {
+		configurable: true,
+		value: localStorageMock,
+	});
+}
+
+beforeEach(() => {
+	mockLocalStorage();
+});
+
+afterEach(() => {
+	vi.restoreAllMocks();
+});
+
 describe("TransferPlanner selling-price overrides", () => {
 	test("edits an estimated selling price, recomputes bank, clears estimatedBudget, and resets", () => {
-		const planner = renderPlanner({
+		const { planner } = renderPlanner({
 			squadOverrides: { 8: { price: 7.5, sell: null } },
 			bank: 0.5,
 		});
@@ -164,8 +252,6 @@ describe("TransferPlanner selling-price overrides", () => {
 			),
 		).toBeInTheDocument();
 
-		// Lowering the selling price below 7.5m puts the transfer over budget and
-		// clears the estimated markers.
 		fireEvent.change(sellInput, { target: { value: "7.2" } });
 
 		expect(
@@ -199,7 +285,7 @@ describe("TransferPlanner selling-price overrides", () => {
 	});
 
 	test("clamps out-of-range overrides and rounds to nearest 0.1 on blur", () => {
-		const planner = renderPlanner({
+		const { planner } = renderPlanner({
 			squadOverrides: { 8: { price: 7.5, sell: 7.2 } },
 			bank: 1.0,
 		});
@@ -212,7 +298,6 @@ describe("TransferPlanner selling-price overrides", () => {
 		);
 		expect(sellInput).toHaveValue(7.2);
 
-		// Rounding 7.26 -> 7.3 updates budget immediately and formats on blur.
 		fireEvent.change(sellInput, { target: { value: "7.26" } });
 		expect(comparisonRow(planner, "Bank")).toEqual([
 			"\u00a31.0m",
@@ -221,7 +306,6 @@ describe("TransferPlanner selling-price overrides", () => {
 		fireEvent.blur(sellInput);
 		expect(sellInput).toHaveValue(7.3);
 
-		// Clamping below 0 -> 0.0.
 		fireEvent.change(sellInput, { target: { value: "-5" } });
 		expect(comparisonRow(planner, "Bank")).toEqual([
 			"\u00a31.0m",
@@ -230,7 +314,6 @@ describe("TransferPlanner selling-price overrides", () => {
 		fireEvent.blur(sellInput);
 		expect(sellInput).toHaveValue(0);
 
-		// Clamping above 100 -> 100.0.
 		fireEvent.change(sellInput, { target: { value: "125" } });
 		expect(comparisonRow(planner, "Bank")).toEqual([
 			"\u00a31.0m",
@@ -241,7 +324,7 @@ describe("TransferPlanner selling-price overrides", () => {
 	});
 
 	test("resolves unknown outgoing prices with an override and clears on player change", () => {
-		const planner = renderPlanner({
+		const { planner } = renderPlanner({
 			squadOverrides: {
 				8: { price: null, sell: null },
 				9: { price: 7.0, sell: 6.8 },
@@ -268,7 +351,6 @@ describe("TransferPlanner selling-price overrides", () => {
 			"\u00a30.3m",
 		]);
 
-		// Switching the outgoing player clears the previous manual override.
 		choose(planner, "Out 1", /^Player 9 /);
 		expect(sellInput).toHaveValue(6.8);
 		expect(
@@ -281,7 +363,7 @@ describe("TransferPlanner selling-price overrides", () => {
 	});
 
 	test("keeps bank estimated until every queued estimated transfer is overridden", () => {
-		const planner = renderPlanner({
+		const { planner } = renderPlanner({
 			squadOverrides: {
 				8: { price: 7.5, sell: null },
 				9: { price: 6.5, sell: null },
@@ -325,7 +407,7 @@ describe("TransferPlanner selling-price overrides", () => {
 	});
 
 	test("preserves selling-price override and raw input when re-selecting the same outgoing player", () => {
-		const planner = renderPlanner({
+		const { planner } = renderPlanner({
 			squadOverrides: { 8: { price: 7.5, sell: null } },
 			bank: 0.5,
 		});
@@ -354,7 +436,7 @@ describe("TransferPlanner selling-price overrides", () => {
 	});
 
 	test("preserves override while sell-price input is cleared mid-edit and resets on blur", () => {
-		const planner = renderPlanner({
+		const { planner } = renderPlanner({
 			squadOverrides: { 8: { price: 7.5, sell: null } },
 			bank: 0.5,
 		});
@@ -367,7 +449,6 @@ describe("TransferPlanner selling-price overrides", () => {
 		);
 		fireEvent.change(sellInput, { target: { value: "7.2" } });
 
-		// Clearing to "" while focused keeps the override and Reset button intact.
 		fireEvent.change(sellInput, { target: { value: "" } });
 
 		expect(sellInput).toHaveValue(null);
@@ -385,7 +466,6 @@ describe("TransferPlanner selling-price overrides", () => {
 			planner.queryByText(/estimated from the market price/),
 		).not.toBeInTheDocument();
 
-		// Blurring an empty input clears the override and restores the default price.
 		fireEvent.blur(sellInput);
 
 		expect(sellInput).toHaveValue(7.5);
@@ -402,5 +482,370 @@ describe("TransferPlanner selling-price overrides", () => {
 		expect(
 			planner.getByText(/estimated from the market price/),
 		).toBeInTheDocument();
+	});
+});
+
+describe("TransferPlanner chips and optimal captaincy", () => {
+	test("includes optimal captaincy in scenario totals and displays the Optimal Captain row", () => {
+		const { planner } = renderPlanner({
+			squadOverrides: { 13: { webName: "Haaland", points: 7.4 } },
+			bank: 5,
+			freeTransfers: 1,
+		});
+
+		expect(planner.getByText("Next-GW Best XI + Captain")).toBeInTheDocument();
+		// Roll: 10 x 3 + 7.4 + 7.4 (Haaland) = 44.8.
+		expect(comparisonRow(planner, "Best XI xPts")).toEqual(["44.8", "-"]);
+		expect(comparisonRow(planner, "Optimal Captain")).toEqual([
+			"Haaland (7.4)",
+			"-",
+		]);
+
+		// Transferring in Star (8.0) upgrades captaincy from Haaland (7.4) to Star (8.0).
+		// Planned: 9 x 3 + 7.4 + 8.0 + 8.0 = 50.4 -> +5.6 gross.
+		choose(planner, "Out 1", /^Player 8 /);
+		choose(planner, "In 1", /^Star /);
+
+		expect(comparisonRow(planner, "Best XI xPts")).toEqual(["44.8", "50.4"]);
+		expect(comparisonRow(planner, "Optimal Captain")).toEqual([
+			"Haaland (7.4)",
+			"Star (8.0)",
+		]);
+		expect(comparisonRow(planner, "Net xPts Change")).toEqual(["-", "+5.6"]);
+	});
+
+	test("supports zero-transfer Bench Boost and Triple Captain previews", () => {
+		const { planner } = renderPlanner({
+			squadOverrides: { 13: { webName: "Haaland", points: 7.4 } },
+			freeTransfers: 2,
+		});
+
+		const chipGroup = planner.getByRole("group", { name: "Chip Simulation" });
+		const noChipButton = within(chipGroup).getByRole("button", {
+			name: "No Chip",
+		});
+		const bbButton = within(chipGroup).getByRole("button", {
+			name: "Bench Boost",
+		});
+		const tcButton = within(chipGroup).getByRole("button", {
+			name: "Triple Captain",
+		});
+		expect(noChipButton).toHaveAttribute("aria-pressed", "true");
+		expect(bbButton).toHaveAttribute("aria-pressed", "false");
+
+		fireEvent.click(bbButton);
+		expect(bbButton).toHaveAttribute("aria-pressed", "true");
+		expect(noChipButton).toHaveAttribute("aria-pressed", "false");
+		expect(
+			planner.getByText("Next-GW All 15 + Captain (Bench Boost)"),
+		).toBeInTheDocument();
+		expect(
+			planner.getByRole("columnheader", { name: "Bench Boost" }),
+		).toBeInTheDocument();
+		// Four bench players of 3.0 each add +12.0 on Bench Boost.
+		expect(comparisonRow(planner, "Projected xPts")).toEqual(["44.8", "56.8"]);
+		expect(comparisonRow(planner, "Net xPts Change")).toEqual(["-", "+12.0"]);
+
+		fireEvent.click(tcButton);
+		expect(tcButton).toHaveAttribute("aria-pressed", "true");
+		expect(planner.getByText("Next-GW Best XI + Captain")).toBeInTheDocument();
+		expect(
+			planner.getByRole("columnheader", { name: "Triple Captain" }),
+		).toBeInTheDocument();
+		expect(comparisonRow(planner, "Best XI xPts")).toEqual(["44.8", "52.2"]);
+		expect(comparisonRow(planner, "Optimal Captain")).toEqual([
+			"Haaland (7.4)",
+			"Haaland (7.4 x3)",
+		]);
+		expect(comparisonRow(planner, "Net xPts Change")).toEqual(["-", "+7.4"]);
+	});
+
+	test("allows >3 transfers on Wildcard/Free Hit and preserves excess drafts when switching back", () => {
+		const { planner } = renderPlanner({ bank: 10, freeTransfers: 2 });
+
+		fireEvent.click(planner.getByRole("button", { name: "Wildcard" }));
+
+		choose(planner, "Out 1", /^Player 8 /);
+		choose(planner, "In 1", /^Star /);
+		fireEvent.click(planner.getByRole("button", { name: "Add Transfer" }));
+		choose(planner, "Out 2", /^Player 9 /);
+		choose(planner, "In 2", /^Budget /);
+		fireEvent.click(planner.getByRole("button", { name: "Add Transfer" }));
+		choose(planner, "Out 3", /^Player 10 /);
+		choose(planner, "In 3", /^Winger /);
+		fireEvent.click(planner.getByRole("button", { name: "Add Transfer" }));
+		choose(planner, "Out 4", /^Player 11 /);
+		choose(planner, "In 4", /^Creator /);
+
+		expect(
+			planner.getByRole("columnheader", { name: "Wildcard (4)" }),
+		).toBeInTheDocument();
+		expect(comparisonRow(planner, "Hit Cost")).toEqual(["0", "0"]);
+		expect(comparisonRow(planner, "Free Transfers Next GW")).toEqual([
+			"3",
+			"2",
+		]);
+		expect(
+			planner.getByRole("button", { name: "Add Transfer" }),
+		).toBeInTheDocument();
+
+		// Switching back to No Chip keeps all 4 drafted transfers intact while
+		// hiding Add Transfer until below the standard cap of 3.
+		fireEvent.click(planner.getByRole("button", { name: "No Chip" }));
+		expect(planner.getByRole("combobox", { name: "Out 4" })).toHaveValue(
+			"Player 11 - Club 11 - MID",
+		);
+		expect(
+			planner.queryByRole("button", { name: "Add Transfer" }),
+		).not.toBeInTheDocument();
+		expect(comparisonRow(planner, "Hit Cost")).toEqual(["0", "-8 pts"]);
+	});
+
+	test("badges unavailable chips from chipsRemaining and still lets managers simulate with warnings", () => {
+		const chipsRemaining: FplChipAvailability[] = [
+			{
+				name: "wildcard",
+				label: "Wildcard",
+				expires_gw: 19,
+				available_from_gw: null,
+			},
+			{
+				name: "freehit",
+				label: "Free Hit",
+				expires_gw: 19,
+				available_from_gw: 21,
+			},
+		];
+		const { planner } = renderPlanner({ chipsRemaining, nextGw: 18 });
+
+		const freeHitButton = planner.getByRole("button", {
+			name: /Free Hit \(GW21\)/,
+		});
+		expect(freeHitButton).toHaveAttribute(
+			"title",
+			"Free Hit is unavailable until GW21. Click to simulate anyway.",
+		);
+		const benchBoostButton = planner.getByRole("button", {
+			name: /Bench Boost \(Used\)/,
+		});
+		expect(benchBoostButton).toHaveAttribute(
+			"title",
+			"Bench Boost has already been used for this half of the season. Click to simulate anyway.",
+		);
+
+		fireEvent.click(freeHitButton);
+		expect(
+			planner.getByText("Free Hit is unavailable until GW21."),
+		).toBeInTheDocument();
+		expect(
+			planner.getByText(
+				"Free Hit reverts to your permanent squad after this gameweek.",
+			),
+		).toBeInTheDocument();
+
+		fireEvent.click(benchBoostButton);
+		expect(
+			planner.getByText(
+				"Bench Boost has already been used for this half of the season.",
+			),
+		).toBeInTheDocument();
+	});
+});
+
+describe("TransferPlanner persistence and Clear Plan", () => {
+	test("loads, persists, clears, and switches cleanly across storageKey changes", () => {
+		const teamAKey = "fpl:planner:team-a";
+		const teamBKey = "fpl:planner:team-b";
+
+		saveTransferPlan(teamAKey, {
+			chip: "3xc",
+			drafts: [{ outElement: 8, inElement: 20 }],
+		});
+		saveTransferPlan(teamBKey, {
+			chip: "bboost",
+			drafts: [{ outElement: 9, inElement: 21 }],
+		});
+
+		const { planner, fixtures, rerender } = renderPlanner({
+			storageKey: teamAKey,
+		});
+
+		expect(planner.getByRole("combobox", { name: "Out 1" })).toHaveValue(
+			"Player 8 - Club 8 - MID",
+		);
+		expect(planner.getByRole("combobox", { name: "In 1" })).toHaveValue(
+			"Star - Leeds - MID",
+		);
+		expect(
+			planner.getByRole("button", { name: "Triple Captain" }),
+		).toHaveAttribute("aria-pressed", "true");
+
+		// Switch storageKey to Team B: loads Team B without overwriting it with Team A.
+		rerender(
+			<TransferPlanner
+				{...fixtures}
+				bank={0.5}
+				freeTransfers={2}
+				nextGw={NEXT_GW}
+				storageKey={teamBKey}
+			/>,
+		);
+		expect(planner.getByRole("combobox", { name: "Out 1" })).toHaveValue(
+			"Player 9 - Club 9 - MID",
+		);
+		expect(planner.getByRole("combobox", { name: "In 1" })).toHaveValue(
+			"Budget - Fulham - MID",
+		);
+		expect(
+			planner.getByRole("button", { name: "Bench Boost" }),
+		).toHaveAttribute("aria-pressed", "true");
+		expect(loadTransferPlan(teamBKey)).toEqual({
+			chip: "bboost",
+			drafts: [{ outElement: 9, inElement: 21 }],
+		});
+
+		// Clicking Clear Plan resets drafts + chip and removes the storage entry.
+		fireEvent.click(planner.getByRole("button", { name: "Clear Plan" }));
+		expect(planner.getByRole("combobox", { name: "Out 1" })).toHaveValue("");
+		expect(planner.getByRole("button", { name: "No Chip" })).toHaveAttribute(
+			"aria-pressed",
+			"true",
+		);
+		expect(
+			planner.queryByRole("button", { name: "Clear Plan" }),
+		).not.toBeInTheDocument();
+		expect(loadTransferPlan(teamBKey)).toBeNull();
+		// Team A's persisted plan stays intact.
+		expect(loadTransferPlan(teamAKey)).toEqual({
+			chip: "3xc",
+			drafts: [{ outElement: 8, inElement: 20 }],
+		});
+	});
+});
+
+describe("TransferPlanner external pendingTransfer hook", () => {
+	test("fills empty draft, updates matching outElement, appends, and replaces last draft at cap", () => {
+		const onHandled = vi.fn();
+		const { planner, fixtures, rerender } = renderPlanner({
+			bank: 5,
+			freeTransfers: 2,
+			pendingTransfer: {
+				outElement: 8,
+				inElement: 20,
+				sellingPriceOverride: 7.2,
+				nonce: 1,
+			},
+			onPendingTransferHandled: onHandled,
+		});
+
+		expect(onHandled).toHaveBeenCalledTimes(1);
+		expect(planner.getByRole("combobox", { name: "Out 1" })).toHaveValue(
+			"Player 8 - Club 8 - MID",
+		);
+		expect(planner.getByRole("combobox", { name: "In 1" })).toHaveValue(
+			"Star - Leeds - MID",
+		);
+		expect(
+			planner.getByLabelText(/Sell \u00a3 price for transfer 1/),
+		).toHaveValue(7.2);
+
+		// Re-rendering with the same nonce is a no-op.
+		rerender(
+			<TransferPlanner
+				{...fixtures}
+				bank={5}
+				freeTransfers={2}
+				nextGw={NEXT_GW}
+				pendingTransfer={{
+					outElement: 8,
+					inElement: 21,
+					nonce: 1,
+				}}
+				onPendingTransferHandled={onHandled}
+			/>,
+		);
+		expect(onHandled).toHaveBeenCalledTimes(1);
+		expect(planner.getByRole("combobox", { name: "In 1" })).toHaveValue(
+			"Star - Leeds - MID",
+		);
+
+		// Same outElement with a new nonce updates inElement in place and keeps override when omitted.
+		rerender(
+			<TransferPlanner
+				{...fixtures}
+				bank={5}
+				freeTransfers={2}
+				nextGw={NEXT_GW}
+				pendingTransfer={{
+					outElement: 8,
+					inElement: 21,
+					nonce: 2,
+				}}
+				onPendingTransferHandled={onHandled}
+			/>,
+		);
+		expect(onHandled).toHaveBeenCalledTimes(2);
+		expect(planner.getByRole("combobox", { name: "In 1" })).toHaveValue(
+			"Budget - Fulham - MID",
+		);
+		expect(
+			planner.getByLabelText(/Sell \u00a3 price for transfer 1/),
+		).toHaveValue(7.2);
+
+		// New outElement appends up to activeMaxTransfers (3).
+		rerender(
+			<TransferPlanner
+				{...fixtures}
+				bank={5}
+				freeTransfers={2}
+				nextGw={NEXT_GW}
+				pendingTransfer={{
+					outElement: 9,
+					inElement: 20,
+					nonce: 3,
+				}}
+				onPendingTransferHandled={onHandled}
+			/>,
+		);
+		rerender(
+			<TransferPlanner
+				{...fixtures}
+				bank={5}
+				freeTransfers={2}
+				nextGw={NEXT_GW}
+				pendingTransfer={{
+					outElement: 10,
+					inElement: 22,
+					nonce: 4,
+				}}
+				onPendingTransferHandled={onHandled}
+			/>,
+		);
+		expect(planner.getByRole("combobox", { name: "Out 3" })).toHaveValue(
+			"Player 10 - Club 10 - MID",
+		);
+
+		// At cap (3), a 4th distinct outElement replaces the last draft.
+		rerender(
+			<TransferPlanner
+				{...fixtures}
+				bank={5}
+				freeTransfers={2}
+				nextGw={NEXT_GW}
+				pendingTransfer={{
+					outElement: 13,
+					inElement: 24,
+					nonce: 5,
+				}}
+				onPendingTransferHandled={onHandled}
+			/>,
+		);
+		expect(onHandled).toHaveBeenCalledTimes(5);
+		expect(planner.getByRole("combobox", { name: "Out 3" })).toHaveValue(
+			"Player 13 - Club 13 - FWD",
+		);
+		expect(planner.getByRole("combobox", { name: "In 3" })).toHaveValue(
+			"Striker - Brentford - FWD",
+		);
 	});
 });
