@@ -606,4 +606,59 @@ describe("buildCompareRows", () => {
 		expect(zeroPriceRows[1]).toMatchObject({ left: "-", right: "1.00" });
 		expect(winningSide(zeroPriceRows[1])).toBeNull();
 	});
+
+	test("populates leftTitle and rightTitle with formatted xPts breakdowns gated on comparisonGw", () => {
+		const left = makeSide({
+			form: makeForm({
+				as_of_gw: 10,
+				expected_points: 6.7,
+				expected_points_gw: 11,
+				expected_points_breakdown: {
+					appearance: 1.9,
+					goals: 2.4,
+					assists: 1.1,
+					clean_sheet: 0.4,
+					conceded: -0.3,
+					defcon: 0.5,
+					bonus: 0.7,
+					saves: 0,
+				},
+			}),
+		});
+		const right = makeSide({
+			form: makeForm({
+				as_of_gw: 10,
+				expected_points: 0,
+				expected_points_gw: 11,
+				expected_points_breakdown: {
+					appearance: 0,
+					goals: 0,
+					assists: 0,
+					clean_sheet: 0,
+					conceded: 0,
+					defcon: 0,
+					bonus: 0,
+					saves: 0,
+				},
+			}),
+		});
+
+		const rows = buildCompareRows(left, right, 5, 10, 10);
+		const xptsRow = rows.find(
+			(row) =>
+				row.section === "Projection" && row.label === "Expected Points (GW11)",
+		);
+		expect(xptsRow?.leftTitle).toBe(
+			"xPts breakdown: App 1.9, Goals 2.4, Assists 1.1, CS 0.4, Conceded -0.3, DefCon 0.5, Bonus 0.7",
+		);
+		expect(xptsRow?.rightTitle).toBe("0.0 xPts (blank or ruled out)");
+
+		// Stale comparisonGw must not leak breakdown tooltips.
+		const staleRows = buildCompareRows(left, right, 5, 9, 10);
+		const staleXptsRow = staleRows.find(
+			(row) => row.section === "Projection" && row.label === "Expected Points",
+		);
+		expect(staleXptsRow?.leftTitle).toBeUndefined();
+		expect(staleXptsRow?.rightTitle).toBeUndefined();
+	});
 });

@@ -16,6 +16,7 @@ import {
 	type Range,
 	sequentialScale,
 } from "./lib/heat";
+import { formatExpectedPointsBreakdown } from "./lib/xptsBreakdown";
 import {
 	ATTACKING_METRIC_COLUMN_ORDER,
 	ATTACKING_METRIC_GROUP_LABELS,
@@ -470,7 +471,17 @@ export function buildFormColumns(
 					: undefined,
 			sortUndefined: "last",
 			header: "xPts",
-			cell: heatCell<FormPlayer>({ format: (v) => fmtNum(v, 1) }),
+			cell: (info) => {
+				const value = info.getValue<number | null | undefined>();
+				const text = fmtNum(value, 1);
+				if (value == null) {
+					return <HeatCell value={value} text={text} />;
+				}
+				const title = formatExpectedPointsBreakdown(
+					info.row.original.expected_points_breakdown,
+				);
+				return <span title={title ?? undefined}>{text}</span>;
+			},
 			meta: heatMeta<FormPlayer>(
 				{
 					tooltip:

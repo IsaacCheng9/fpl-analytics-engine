@@ -48,6 +48,10 @@ import {
 	squadRowExpectedPointsPerMillion,
 } from "../lib/squadOverviewSort";
 import {
+	formatExpectedPointsBreakdown,
+	ZERO_EXPECTED_POINTS_BREAKDOWN,
+} from "../lib/xptsBreakdown";
+import {
 	parseOptionalInputNumber,
 	roundTo1Decimal,
 	SQUAD_BANK_MAX,
@@ -854,6 +858,15 @@ function SquadSectionBody({
 				const name = playerName(row);
 				const nextFdr = actionableNextFdr(current, nextGw);
 				const rowExpectedPoints = squadRowExpectedPoints(row, projectionGw);
+				const rowExpectedPointsTitle =
+					rowExpectedPoints !== null && form?.expected_points_breakdown != null
+						? isUnavailableStatus((current ?? form)?.status ?? null) ||
+							hasBlankNextGw(row, projectionGw)
+							? ZERO_EXPECTED_POINTS_BREAKDOWN
+							: (formatExpectedPointsBreakdown(
+									form.expected_points_breakdown,
+								) ?? undefined)
+						: undefined;
 				const rowExpectedPointsPerMillion = squadRowExpectedPointsPerMillion(
 					row,
 					projectionGw,
@@ -965,7 +978,10 @@ function SquadSectionBody({
 						>
 							{nextFdr == null ? "-" : formatFdrValue(nextFdr)}
 						</td>
-						<td className="px-3 py-2 text-right tabular-nums">
+						<td
+							title={rowExpectedPointsTitle}
+							className="px-3 py-2 text-right tabular-nums"
+						>
 							{fmtNum(rowExpectedPoints, 1)}
 						</td>
 						<td className="px-3 py-2 text-right tabular-nums">

@@ -14,6 +14,7 @@ import {
 	formatAvailabilitySummary,
 	formatSetPiecesSummary,
 } from "./playerStatus";
+import { formatExpectedPointsBreakdown } from "./xptsBreakdown";
 
 const PARTIAL_SEASON = "2022-23";
 
@@ -32,6 +33,8 @@ export type CompareRow = {
 	left: string;
 	right: string;
 	tooltip?: string;
+	leftTitle?: string;
+	rightTitle?: string;
 	leftValue?: number | null;
 	rightValue?: number | null;
 	lowerIsBetter?: boolean;
@@ -43,6 +46,8 @@ export type CompareRow = {
 type CompareRowOptions = Pick<
 	CompareRow,
 	| "tooltip"
+	| "leftTitle"
+	| "rightTitle"
 	| "leftValue"
 	| "rightValue"
 	| "lowerIsBetter"
@@ -586,14 +591,20 @@ export function buildCompareRows(
 			format = fmtNum,
 			lowerIsBetter = false,
 			tooltip,
+			leftTitle,
+			rightTitle,
 		}: {
 			format?: (value: number | null | undefined) => string;
 			lowerIsBetter?: boolean;
 			tooltip?: string;
+			leftTitle?: string;
+			rightTitle?: string;
 		} = {},
 	) {
 		add(section, label, format(leftValue), format(rightValue), {
 			tooltip,
+			...(leftTitle !== undefined ? { leftTitle } : {}),
+			...(rightTitle !== undefined ? { rightTitle } : {}),
 			leftValue: comparable(leftValue),
 			rightValue: comparable(rightValue),
 			lowerIsBetter,
@@ -798,6 +809,19 @@ export function buildCompareRows(
 			? `Expected Points (GW${expectedPointsGw})`
 			: "Expected Points";
 
+	const leftExpectedPointsTitle =
+		leftExpectedPoints !== null
+			? (formatExpectedPointsBreakdown(
+					matchingForm(left, comparisonGw)?.expected_points_breakdown,
+				) ?? undefined)
+			: undefined;
+	const rightExpectedPointsTitle =
+		rightExpectedPoints !== null
+			? (formatExpectedPointsBreakdown(
+					matchingForm(right, comparisonGw)?.expected_points_breakdown,
+				) ?? undefined)
+			: undefined;
+
 	addNumber(
 		"Projection",
 		expectedPointsLabel,
@@ -807,6 +831,8 @@ export function buildCompareRows(
 			format: (value) => fmtNum(value, 1),
 			tooltip:
 				"Expected FPL points for the next gameweek across scheduled fixtures, modelling goals, assists, appearance, clean sheets, goals conceded, DefCon, bonus, and saves; 0 for blanks or ruled-out players",
+			leftTitle: leftExpectedPointsTitle,
+			rightTitle: rightExpectedPointsTitle,
 		},
 	);
 	addNumber(

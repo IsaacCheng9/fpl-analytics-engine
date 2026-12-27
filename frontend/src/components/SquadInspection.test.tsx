@@ -4379,5 +4379,163 @@ describe("SquadInspection", () => {
 			expect(cellText("Salah", xptsPerMIdx)).toBe("-");
 			expect(cellText("InjuredStar", xptsIdx)).toBe("-");
 		});
+
+		test("shows xPts breakdown tooltips only when xPts matches projectionGw and season is active", () => {
+			const breakdownPicks: FplTeamPick[] = [
+				makePick({
+					element: 1,
+					web_name: "Salah",
+					position: "MID",
+					squad_position: 1,
+				}),
+				makePick({
+					element: 2,
+					web_name: "InjuredStar",
+					position: "FWD",
+					squad_position: 2,
+				}),
+				makePick({
+					element: 3,
+					web_name: "StaleGw",
+					position: "DEF",
+					squad_position: 3,
+				}),
+			];
+			const breakdownCurrent: CurrentPlayerContext[] = [
+				makeCurrent({
+					element: 1,
+					web_name: "Salah",
+					position: "MID",
+					next_fixture_gw: 11,
+					scheduled_fixture_gws: [11],
+				}),
+				makeCurrent({
+					element: 2,
+					web_name: "InjuredStar",
+					position: "FWD",
+					status: "i",
+					next_fixture_gw: 11,
+					scheduled_fixture_gws: [11],
+				}),
+				makeCurrent({
+					element: 3,
+					web_name: "StaleGw",
+					position: "DEF",
+					next_fixture_gw: 11,
+					scheduled_fixture_gws: [11],
+				}),
+			];
+			const breakdownForm: FormPlayer[] = [
+				makeForm({
+					element: 1,
+					web_name: "Salah",
+					expected_points: 6.7,
+					expected_points_gw: 11,
+					expected_points_breakdown: {
+						appearance: 1.9,
+						goals: 2.4,
+						assists: 1.1,
+						clean_sheet: 0.4,
+						conceded: -0.3,
+						defcon: 0.5,
+						bonus: 0.7,
+						saves: 0,
+					},
+				}),
+				makeForm({
+					element: 2,
+					web_name: "InjuredStar",
+					position: "FWD",
+					expected_points: 5.5,
+					expected_points_gw: 11,
+					expected_points_breakdown: {
+						appearance: 2.0,
+						goals: 2.5,
+						assists: 0.5,
+						clean_sheet: 0,
+						conceded: 0,
+						defcon: 0,
+						bonus: 0.5,
+						saves: 0,
+					},
+				}),
+				makeForm({
+					element: 3,
+					web_name: "StaleGw",
+					position: "DEF",
+					expected_points: 4.5,
+					expected_points_gw: 10,
+					expected_points_breakdown: {
+						appearance: 2.0,
+						goals: 0.2,
+						assists: 0.3,
+						clean_sheet: 1.6,
+						conceded: -0.4,
+						defcon: 0.5,
+						bonus: 0.3,
+						saves: 0,
+					},
+				}),
+			];
+
+			const { rerender } = render(
+				<SquadInspection
+					picks={breakdownPicks}
+					formPlayers={breakdownForm}
+					currentPlayers={breakdownCurrent}
+					defconPlayers={[]}
+					window={5}
+					asOfGw={10}
+					latestGw={10}
+					nextGw={11}
+					loading={false}
+					error={false}
+					onPlayerClick={() => {}}
+					onFindReplacement={() => {}}
+				/>,
+			);
+
+			const squadTable = screen
+				.getByRole("rowgroup", { name: "Starting XI" })
+				.closest("table") as HTMLElement;
+			const xptsIdx = within(squadTable)
+				.getAllByRole("columnheader")
+				.findIndex((header) => header.textContent === "xPts");
+			const xptsCell = (name: string) => {
+				const row = within(squadTable)
+					.getByRole("button", { name })
+					.closest("tr") as HTMLElement;
+				return within(row).getAllByRole("cell")[xptsIdx];
+			};
+
+			expect(xptsCell("Salah")).toHaveAttribute(
+				"title",
+				"xPts breakdown: App 1.9, Goals 2.4, Assists 1.1, CS 0.4, Conceded -0.3, DefCon 0.5, Bonus 0.7",
+			);
+			expect(xptsCell("InjuredStar")).toHaveAttribute(
+				"title",
+				"0.0 xPts (blank or ruled out)",
+			);
+			expect(xptsCell("StaleGw")).not.toHaveAttribute("title");
+
+			// Post-season hides both xPts and its breakdown tooltip.
+			rerender(
+				<SquadInspection
+					picks={breakdownPicks}
+					formPlayers={breakdownForm}
+					currentPlayers={breakdownCurrent}
+					defconPlayers={[]}
+					window={5}
+					asOfGw={38}
+					latestGw={38}
+					nextGw={null}
+					loading={false}
+					error={false}
+					onPlayerClick={() => {}}
+					onFindReplacement={() => {}}
+				/>,
+			);
+			expect(xptsCell("Salah")).not.toHaveAttribute("title");
+		});
 	});
 });

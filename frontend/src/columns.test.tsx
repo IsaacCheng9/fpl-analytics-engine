@@ -1033,4 +1033,88 @@ describe("Attacking Form xPts and xPts per million columns", () => {
 		const ranges = computeRanges([explicit, derived], FORM_HEAT_KEYS);
 		expect(ranges.expected_points_per_million).toEqual({ min: 0.4, max: 0.75 });
 	});
+
+	test("renders per-component xPts breakdown tooltips on Attacking Form xPts cells", () => {
+		const players = [
+			makeFormPlayer({
+				element: 1,
+				web_name: "Salah",
+				expected_points: 6.7,
+				expected_points_breakdown: {
+					appearance: 1.9,
+					goals: 2.4,
+					assists: 1.1,
+					clean_sheet: 0.4,
+					conceded: -0.3,
+					defcon: 0.5,
+					bonus: 0.7,
+					saves: 0,
+				},
+			}),
+			makeFormPlayer({
+				element: 2,
+				web_name: "Blanking",
+				expected_points: 0,
+				expected_points_breakdown: {
+					appearance: 0,
+					goals: 0,
+					assists: 0,
+					clean_sheet: 0,
+					conceded: 0,
+					defcon: 0,
+					bonus: 0,
+					saves: 0,
+				},
+			}),
+			makeFormPlayer({
+				element: 3,
+				web_name: "NoBreakdown",
+				expected_points: 4.1,
+				expected_points_breakdown: null,
+			}),
+			makeFormPlayer({
+				element: 4,
+				web_name: "MissingXpts",
+				expected_points: null,
+				expected_points_breakdown: {
+					appearance: 2.0,
+					goals: 1.0,
+					assists: 0,
+					clean_sheet: 0,
+					conceded: 0,
+					defcon: 0,
+					bonus: 0,
+					saves: 0,
+				},
+			}),
+		];
+		const columns = buildFormColumns(
+			computeRanges(players, FORM_HEAT_KEYS),
+			DEFAULT_ATTACKING_METRICS,
+		);
+		render(<DataTable data={players} columns={columns} />);
+
+		const xptsIdx = screen
+			.getAllByRole("columnheader")
+			.findIndex((header) => header.textContent?.startsWith("xPts"));
+		const xptsCellFor = (name: string) => {
+			const row = screen.getByText(name).closest("tr") as HTMLElement;
+			return within(row).getAllByRole("cell")[xptsIdx];
+		};
+
+		expect(within(xptsCellFor("Salah")).getByText("6.7")).toHaveAttribute(
+			"title",
+			"xPts breakdown: App 1.9, Goals 2.4, Assists 1.1, CS 0.4, Conceded -0.3, DefCon 0.5, Bonus 0.7",
+		);
+		expect(within(xptsCellFor("Blanking")).getByText("0.0")).toHaveAttribute(
+			"title",
+			"0.0 xPts (blank or ruled out)",
+		);
+		expect(
+			within(xptsCellFor("NoBreakdown")).getByText("4.1"),
+		).not.toHaveAttribute("title");
+		expect(
+			within(xptsCellFor("MissingXpts")).getByText("-"),
+		).not.toHaveAttribute("title");
+	});
 });

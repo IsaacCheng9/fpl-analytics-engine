@@ -1095,12 +1095,32 @@ test("renders Expected Points and Expected Points per million rows in Projection
 						price: 5.0,
 						expected_points: 5.0,
 						expected_points_gw: 11,
+						expected_points_breakdown: {
+							appearance: 1.9,
+							goals: 1.8,
+							assists: 0.7,
+							clean_sheet: 0.2,
+							conceded: 0,
+							defcon: 0,
+							bonus: 0.4,
+							saves: 0,
+						},
 					},
 					{
 						...makeFormPlayer(2, "Saka", "Arsenal", rightFixtures, 2.0),
 						price: 12.5,
 						expected_points: 7.5,
 						expected_points_gw: 11,
+						expected_points_breakdown: {
+							appearance: 2.0,
+							goals: 2.7,
+							assists: 1.5,
+							clean_sheet: 0.5,
+							conceded: -0.1,
+							defcon: 0.2,
+							bonus: 0.7,
+							saves: 0,
+						},
 					},
 				]}
 				defconPlayers={[]}
@@ -1131,6 +1151,14 @@ test("renders Expected Points and Expected Points per million rows in Projection
 	const xptsCells = within(xptsRow).getAllByRole("cell");
 	expect(xptsCells[0]).toHaveTextContent("5.0");
 	expect(xptsCells[1]).toHaveTextContent("7.5");
+	expect(xptsCells[0]).toHaveAttribute(
+		"title",
+		"xPts breakdown: App 1.9, Goals 1.8, Assists 0.7, CS 0.2, Bonus 0.4",
+	);
+	expect(xptsCells[1]).toHaveAttribute(
+		"title",
+		"xPts breakdown: App 2.0, Goals 2.7, Assists 1.5, CS 0.5, Conceded -0.1, DefCon 0.2, Bonus 0.7",
+	);
 	expect(xptsCells[0]).not.toHaveClass("bg-emerald-50");
 	expect(xptsCells[1]).toHaveClass("bg-emerald-50");
 
