@@ -122,6 +122,40 @@ describe("PlayerCombobox", () => {
 		}
 	});
 
+	test("does not leave scroll armed when arrow-keying with one or no matches", () => {
+		const scrolled: Array<string | null> = [];
+		const original = HTMLElement.prototype.scrollIntoView;
+		HTMLElement.prototype.scrollIntoView = vi.fn(function (this: HTMLElement) {
+			scrolled.push(this.textContent);
+		});
+		try {
+			render(
+				<PlayerCombobox
+					id="player-single"
+					label="First Player"
+					options={options}
+					value={null}
+					onChange={() => {}}
+				/>,
+			);
+			const input = screen.getByRole("combobox", { name: "First Player" });
+			fireEvent.change(input, { target: { value: "Haa" } });
+			expect(screen.getAllByRole("option")).toHaveLength(1);
+			fireEvent.keyDown(input, { key: "ArrowDown" });
+			fireEvent.blur(input);
+			fireEvent.focus(input);
+			expect(scrolled).toEqual([]);
+
+			fireEvent.change(input, { target: { value: "NoSuchPlayer" } });
+			fireEvent.keyDown(input, { key: "ArrowDown" });
+			fireEvent.change(input, { target: { value: "" } });
+			fireEvent.mouseEnter(screen.getAllByRole("option")[1]);
+			expect(scrolled).toEqual([]);
+		} finally {
+			HTMLElement.prototype.scrollIntoView = original;
+		}
+	});
+
 	test("closes open dropdown on Escape without propagating to parent dialogs", () => {
 		const onDialogEscape = vi.fn();
 		render(

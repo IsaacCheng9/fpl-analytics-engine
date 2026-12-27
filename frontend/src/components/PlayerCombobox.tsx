@@ -90,7 +90,8 @@ export function PlayerCombobox({
 
 	function handleKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
 		scrollToActiveRef.current =
-			event.key === "ArrowDown" || event.key === "ArrowUp";
+			(event.key === "ArrowDown" || event.key === "ArrowUp") &&
+			(!open || filtered.length > 1);
 		if (event.key === "ArrowDown") {
 			event.preventDefault();
 			if (!open) {
@@ -158,13 +159,18 @@ export function PlayerCombobox({
 				className="mt-1 rounded-md border border-zinc-300 bg-white px-2 py-1.5 text-sm text-zinc-900 placeholder:text-zinc-400 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500"
 				value={input}
 				onFocus={() => {
+					scrollToActiveRef.current = false;
 					setActiveIndex(0);
 					setOpen(true);
 				}}
-				onClick={() => setOpen(true)}
+				onClick={() => {
+					scrollToActiveRef.current = false;
+					setOpen(true);
+				}}
 				onChange={(event) => handleInputChange(event.target.value)}
 				onKeyDown={handleKeyDown}
 				onBlur={() => {
+					scrollToActiveRef.current = false;
 					setOpen(false);
 					setInput(selectedLabel);
 				}}
