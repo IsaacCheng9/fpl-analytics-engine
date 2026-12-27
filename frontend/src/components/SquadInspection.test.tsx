@@ -3042,7 +3042,9 @@ describe("SquadInspection", () => {
 
 		expect(screen.getByText("Picks GW 10 (3)")).toBeInTheDocument();
 		expect(screen.getByText("As Of GW 10")).toBeInTheDocument();
-		expect(screen.getByText("Free Hit")).toBeInTheDocument();
+		expect(screen.getByTitle("Free Hit chip played in GW10")).toHaveTextContent(
+			"Free Hit",
+		);
 		const banner = screen.getByRole("status");
 		expect(banner).toHaveTextContent("Free Hit played in GW10:");
 		expect(banner).toHaveTextContent(
@@ -3083,9 +3085,12 @@ describe("SquadInspection", () => {
 			renderState({ freeTransfers: 2, chipsRemaining: chips });
 
 			expect(screen.getByText("2 FT")).toBeInTheDocument();
-			expect(screen.getByText("Wildcard")).toBeInTheDocument();
-			expect(screen.getByText("Bench Boost")).toBeInTheDocument();
-			expect(screen.getByText("Expires GW19")).toBeInTheDocument();
+			const chipsBar = within(
+				screen.getByText("Chips Remaining").parentElement as HTMLElement,
+			);
+			expect(chipsBar.getByText("Wildcard")).toBeInTheDocument();
+			expect(chipsBar.getByText("Bench Boost")).toBeInTheDocument();
+			expect(chipsBar.getByText("Expires GW19")).toBeInTheDocument();
 		});
 
 		test("omits the expiry for second-half chips", () => {
@@ -3094,8 +3099,11 @@ describe("SquadInspection", () => {
 				chipsRemaining: [{ ...chips[0], expires_gw: null }],
 			});
 
-			expect(screen.getByText("Wildcard")).toBeInTheDocument();
-			expect(screen.queryByText(/Expires/)).not.toBeInTheDocument();
+			const chipsBar = within(
+				screen.getByText("Chips Remaining").parentElement as HTMLElement,
+			);
+			expect(chipsBar.getByText("Wildcard")).toBeInTheDocument();
+			expect(chipsBar.queryByText(/Expires/)).not.toBeInTheDocument();
 		});
 
 		test("distinguishes no chips left from unavailable history", () => {
@@ -3200,7 +3208,7 @@ describe("SquadInspection", () => {
 
 		test("compares a planned transfer with rolling", () => {
 			const planner = renderPlanner();
-			expect(comparison(planner, "Best XI xPts")).toEqual(["33.0", "-"]);
+			expect(comparison(planner, "Best XI xPts")).toEqual(["36.0", "-"]);
 			expect(comparison(planner, "Free Transfers Next GW")).toEqual(["2", "-"]);
 
 			choose(planner, "Out 1", /^Player 8 /);
@@ -3217,8 +3225,8 @@ describe("SquadInspection", () => {
 			expect(
 				planner.getByText("Sell \u00a37.2m \u00b7 Buy \u00a38.2m"),
 			).toBeInTheDocument();
-			expect(comparison(planner, "Best XI xPts")).toEqual(["33.0", "38.0"]);
-			expect(comparison(planner, "Net xPts Change")).toEqual(["-", "+5.0"]);
+			expect(comparison(planner, "Best XI xPts")).toEqual(["36.0", "46.0"]);
+			expect(comparison(planner, "Net xPts Change")).toEqual(["-", "+10.0"]);
 			expect(comparison(planner, "Free Transfers Next GW")).toEqual(["2", "1"]);
 			// The exact 7.2m sale leaves this 0.5m short of 8.2m.
 			expect(
@@ -3241,9 +3249,9 @@ describe("SquadInspection", () => {
 			expect(
 				planner.getByRole("columnheader", { name: "2 Transfers (-4)" }),
 			).toBeInTheDocument();
-			expect(comparison(planner, "Gross xPts Change")).toEqual(["-", "+5.0"]);
+			expect(comparison(planner, "Gross xPts Change")).toEqual(["-", "+10.0"]);
 			expect(comparison(planner, "Hit Cost")).toEqual(["0", "-4 pts"]);
-			expect(comparison(planner, "Net xPts Change")).toEqual(["-", "+1.0"]);
+			expect(comparison(planner, "Net xPts Change")).toEqual(["-", "+6.0"]);
 
 			fireEvent.click(planner.getByRole("button", { name: "Add Transfer" }));
 			expect(
@@ -3271,7 +3279,7 @@ describe("SquadInspection", () => {
 
 			choose(planner, "Out 1", /^Player 13 /);
 			expect(planner.getByRole("combobox", { name: "In 1" })).toHaveValue("");
-			expect(comparison(planner, "Best XI xPts")).toEqual(["33.0", "-"]);
+			expect(comparison(planner, "Best XI xPts")).toEqual(["36.0", "-"]);
 		});
 
 		test("omits the estimated marker when the outgoing price is unknown", () => {
@@ -3363,7 +3371,9 @@ describe("SquadInspection", () => {
 			/>,
 		);
 
-		expect(screen.getByText("Wildcard")).toBeInTheDocument();
+		expect(screen.getByTitle("Wildcard chip played in GW10")).toHaveTextContent(
+			"Wildcard",
+		);
 		expect(screen.queryByRole("status")).not.toBeInTheDocument();
 
 		rerender(
@@ -3384,7 +3394,9 @@ describe("SquadInspection", () => {
 			/>,
 		);
 
-		expect(screen.getByText("Triple Captain")).toBeInTheDocument();
+		expect(
+			screen.getByTitle("Triple Captain chip played in GW10"),
+		).toHaveTextContent("Triple Captain");
 		expect(screen.queryByRole("status")).not.toBeInTheDocument();
 
 		rerender(
