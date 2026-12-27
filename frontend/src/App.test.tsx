@@ -5879,3 +5879,202 @@ test("preserves replacement banner, club limit, and live price filter across Def
 		expect(screen.queryByRole("status")).not.toBeInTheDocument();
 	});
 });
+
+test("plans a transfer from replacement mode into Transfer Planner with sell-price override and persistence", async () => {
+	const storage = new Map<string, string>();
+	Object.defineProperty(window, "localStorage", {
+		configurable: true,
+		value: {
+			get length() {
+				return storage.size;
+			},
+			clear: () => storage.clear(),
+			getItem: (key: string) => storage.get(key) ?? null,
+			key: (index: number) => Array.from(storage.keys())[index] ?? null,
+			removeItem: (key: string) => {
+				storage.delete(key);
+			},
+			setItem: (key: string, value: string) => {
+				storage.set(key, value);
+			},
+		} satisfies Storage,
+	});
+
+	const activeMeta = {
+		...meta,
+		season: "2025-26",
+		latest_gw: 24,
+		next_gw: 25,
+	};
+	const gordon = {
+		...broadFormRows[0],
+		element: 4,
+		web_name: "Gordon",
+		position: "MID",
+		team_name: "Newcastle",
+		price: 7.5,
+		next_fixture_gw: 25,
+		expected_points: 6.2,
+		expected_points_gw: 25,
+	};
+	const activeFormRows = [
+		...broadFormRows.map((row) => ({
+			...row,
+			next_fixture_gw: 25,
+			expected_points: 5.0,
+			expected_points_gw: 25,
+		})),
+		gordon,
+	];
+	const activeCurrentContext: CurrentPlayerContext[] = activeFormRows.map(
+		(row) => ({
+			element: row.element,
+			web_name: row.web_name,
+			position: row.position,
+			team_name: row.team_name,
+			price: row.price,
+			upcoming_fixtures: row.upcoming_fixtures,
+			avg_fdr: row.avg_fdr,
+			next_fixture_gw: 25,
+			next_opponent_name: row.next_opponent_name,
+			next_was_home: row.next_was_home,
+			next_fdr: row.next_fdr,
+			next_fixtures: [
+				{
+					gw: 25,
+					opponent_name: row.next_opponent_name ?? "Everton",
+					opponent_short_name: "EVE",
+					was_home: true,
+					fdr: 2,
+				},
+			],
+			scheduled_fixture_gws: [25],
+			current_ownership: row.current_ownership,
+			status: "a",
+			chance_of_playing_next_round: null,
+			news: null,
+			yellow_cards: 0,
+			penalties_order: null,
+			corners_order: null,
+			direct_freekicks_order: null,
+		}),
+	);
+	vi.mocked(fetch).mockImplementation((input) => {
+		const url = String(input);
+		if (url.endsWith("/api/")) {
+			return Promise.resolve(
+				new Response(JSON.stringify(activeMeta), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+		}
+		if (url.includes("/fpl-team/")) {
+			return Promise.resolve(
+				new Response(
+					JSON.stringify({
+						...importedTeam,
+						as_of_gw: 24,
+						bank: 1.5,
+						free_transfers: 2,
+						chips_remaining: [
+							{
+								name: "wildcard",
+								label: "Wildcard",
+								expires_gw: null,
+								available_from_gw: null,
+							},
+						],
+					}),
+					{
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					},
+				),
+			);
+		}
+		if (url.includes("/players/form")) {
+			return Promise.resolve(
+				new Response(JSON.stringify(activeFormRows), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+		}
+		if (url.includes("/players/current-context")) {
+			return Promise.resolve(
+				new Response(JSON.stringify(activeCurrentContext), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+		}
+		return mockApiFetch(input);
+	});
+	window.history.replaceState(null, "", "/?fpl_team=123&squad_view=1");
+
+	render(withProviders(<App />));
+
+	await waitFor(() => {
+		expect(
+			screen.getByRole("button", { name: "Find replacement for Saka" }),
+		).toBeInTheDocument();
+	});
+
+	// Enter replacement mode for Saka and adjust selling price override to 9.7.
+	fireEvent.click(
+		screen.getByRole("button", { name: "Find replacement for Saka" }),
+	);
+	const sellPriceInput = await screen.findByLabelText(/Selling Price/i);
+	fireEvent.change(sellPriceInput, { target: { value: "9.7" } });
+	fireEvent.blur(sellPriceInput);
+
+	const planButton = await screen.findByRole("button", {
+		name: "Plan transfer: Saka to Gordon",
+	});
+	expect(planButton).toHaveAttribute(
+		"title",
+		"Draft Saka -> Gordon in Transfer Planner",
+	);
+
+	// Clicking Plan exits replacement mode, navigates to Squad View, pre-fills TransferPlanner,
+	// and does not open the Player Detail modal for Gordon.
+	fireEvent.click(planButton);
+
+	const plannerSection = await screen.findByRole("region", {
+		name: "Transfer Planner",
+	});
+	const planner = within(plannerSection);
+	expect(
+		screen.queryByRole("dialog", { name: "Gordon" }),
+	).not.toBeInTheDocument();
+	expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+	await waitFor(() => {
+		expect(planner.getByRole("combobox", { name: "Out 1" })).toHaveValue(
+			"Saka - Arsenal - MID",
+		);
+		expect(planner.getByRole("combobox", { name: "In 1" })).toHaveValue(
+			"Gordon - Newcastle - MID",
+		);
+		expect(
+			planner.getByLabelText(/Sell \u00a3 price for transfer 1/),
+		).toHaveValue(9.7);
+	});
+
+	// chipsRemaining is wired through to TransferPlanner.
+	expect(
+		planner.getByRole("button", { name: /Bench Boost \(Used\)/ }),
+	).toBeInTheDocument();
+
+	// Draft persists under fpl-transfer-plan:2025-26:123.
+	const persisted = window.localStorage.getItem(
+		"fpl-transfer-plan:2025-26:123",
+	);
+	expect(persisted).not.toBeNull();
+	expect(JSON.parse(persisted as string)).toEqual({
+		chip: "none",
+		horizon: 1,
+		drafts: [{ outElement: 2, inElement: 4, sellingPriceOverride: 9.7 }],
+	});
+});
