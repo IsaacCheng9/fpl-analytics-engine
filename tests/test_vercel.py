@@ -632,3 +632,46 @@ def test_vercel_asset_cache_headers_only_mark_ok_responses_immutable(
         index.headers.get(vercel_entrypoint.BROWSER_CACHE_HEADER)
         != vercel_entrypoint.ASSETS_CACHE_CONTROL
     )
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "request_headers", "status", "edge_cached"),
+    [
+        ("GET", "/assets/app-abc123.js", {"If-None-Match": "<etag>"}, 304, True),
+        ("GET", "/assets/app-abc123.js", {"Range": "bytes=0-3"}, 206, False),
+        ("HEAD", "/assets/app-abc123.js", {}, 200, True),
+        ("HEAD", "/assets/stale-chunk-oldhash.js", {}, 404, False),
+    ],
+)
+def test_vercel_asset_cache_headers_cover_conditional_partial_and_head_requests(
+    tmp_path: Path,
+    method: str,
+    path: str,
+    request_headers: dict[str, str],
+    status: int,
+    edge_cached: bool,
+) -> None:
+    dist = tmp_path / "dist"
+    assets = dist / "assets"
+    assets.mkdir(parents=True)
+    (dist / "index.html").write_text("Frontend", encoding="utf-8")
+    (assets / "app-abc123.js").write_text("console.log('ok')", encoding="utf-8")
+    client = TestClient(vercel_entrypoint.create_app(dist))
+    etag = client.get("/assets/app-abc123.js").headers["etag"]
+
+    response = client.request(
+        method,
+        path,
+        headers={
+            name: value.replace("<etag>", etag)
+            for name, value in request_headers.items()
+        },
+    )
+
+    assert response.status_code == status
+    assert response.headers[vercel_entrypoint.BROWSER_CACHE_HEADER] == (
+        "no-store" if status == 404 else "public, max-age=31536000, immutable"
+    )
+    assert response.headers.get(vercel_entrypoint.CDN_CACHE_HEADER) == (
+        vercel_entrypoint.CDN_CACHE_CONTROL if edge_cached else None
+    )
