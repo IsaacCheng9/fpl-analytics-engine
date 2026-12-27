@@ -740,6 +740,67 @@ describe("useDashboardQueries freshness", () => {
 		client.clear();
 	});
 
+	test("invalidates inactive cached teams when meta advances latest_gw", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		const start = new Date("2026-12-26T12:00:00Z");
+		vi.setSystemTime(start);
+
+		let currentLatestGw = 16;
+		const fetchSpy = vi.fn((input: RequestInfo | URL) => {
+			const url = new URL(String(input), "http://test");
+			if (url.pathname === "/api/") {
+				return Promise.resolve(
+					jsonResponse({
+						name: "fpl-analytics-engine",
+						season: "2026-27",
+						latest_gw: currentLatestGw,
+						data_status: "ready",
+						next_deadline: null,
+						next_gw: currentLatestGw + 1,
+					}),
+				);
+			}
+			return mockDashboardFetch(input);
+		});
+		vi.stubGlobal("fetch", fetchSpy);
+
+		const client = createQueryClient();
+		const baseState = readUrlState();
+		const renderTeam = (fplTeamId: number | null) => (
+			<QueryClientProvider client={client}>
+				<DashboardHarness urlState={{ ...baseState, tab: "form", fplTeamId }} />
+			</QueryClientProvider>
+		);
+
+		const view = render(renderTeam(123));
+		await waitFor(() => {
+			expect(countRequests(fetchSpy, "/api/fpl-team/123")).toBe(1);
+		});
+
+		// Clear the active team before the gameweek advances so it stays inactive.
+		view.rerender(renderTeam(null));
+		currentLatestGw = 17;
+		await client.invalidateQueries({ queryKey: ["meta"] });
+		await waitFor(() => {
+			expect(
+				client.getQueryState(["fplTeam", "2026-27", 123])?.isInvalidated,
+			).toBe(true);
+		});
+		await flushFocusQueue();
+		expect(countRequests(fetchSpy, "/api/fpl-team/123")).toBe(1);
+
+		// Switching back within the 60s staleTime refetches the invalidated team.
+		vi.setSystemTime(
+			new Date(start.getTime() + LIVE_TEAM_STALE_TIME_MS - 1_000),
+		);
+		view.rerender(renderTeam(123));
+		await waitFor(() => {
+			expect(countRequests(fetchSpy, "/api/fpl-team/123")).toBe(2);
+		});
+
+		client.clear();
+	});
+
 	test.each([
 		["latest_gw", { season: "2026-27", latest_gw: 17 }],
 		["season", { season: "2027-28", latest_gw: 16 }],

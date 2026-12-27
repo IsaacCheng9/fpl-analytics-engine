@@ -116,7 +116,7 @@ export function installPreloadRecovery(
 		}, initialState.remainingMs);
 	}
 
-	const onPreloadError = (event: Event) => {
+	const onPreloadError = () => {
 		const nowMs = now();
 		const state = readGuardState(storage, nowMs, guardTtlMs);
 		if (state.status === "unavailable" || state.status === "active") {
@@ -127,7 +127,8 @@ export function installPreloadRecovery(
 			return;
 		}
 		cancelClearTimer();
-		event.preventDefault();
+		// Leave the event uncanceled so Vite rethrows the original chunk error
+		// for ErrorBoundary's reload-only fallback while the reload begins.
 		reload();
 	};
 

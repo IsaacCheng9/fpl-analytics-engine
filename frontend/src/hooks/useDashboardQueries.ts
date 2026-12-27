@@ -124,8 +124,9 @@ export function useDashboardQueries(
 		staleTime: LIVE_TEAM_STALE_TIME_MS,
 		refetchOnWindowFocus: true,
 	});
-	// Refetch picks when metadata advances the gameweek within a season. Skip
-	// the first observation and season rollovers, which already fetch afresh.
+	// Invalidate cached picks for the live season when metadata advances the
+	// gameweek. Skip the first observation and season rollovers, which already
+	// fetch afresh.
 	const queryClient = useQueryClient();
 	const observedGameweek = useRef<{
 		season: string;
@@ -139,7 +140,6 @@ export function useDashboardQueries(
 		const previous = observedGameweek.current;
 		observedGameweek.current = { season: liveSeason, latestGw, nextGw };
 		if (
-			fplTeamId === null ||
 			previous === null ||
 			previous.season !== liveSeason ||
 			(previous.latestGw === latestGw && previous.nextGw === nextGw)
@@ -147,9 +147,9 @@ export function useDashboardQueries(
 			return;
 		}
 		void queryClient.invalidateQueries({
-			queryKey: ["fplTeam", liveSeason, fplTeamId],
+			queryKey: ["fplTeam", liveSeason],
 		});
-	}, [analyticsReady, fplTeamId, latestGw, liveSeason, nextGw, queryClient]);
+	}, [analyticsReady, latestGw, liveSeason, nextGw, queryClient]);
 	const importedTeam =
 		fplTeamQuery.data?.entry_id === fplTeamId ? fplTeamQuery.data : undefined;
 	const teamImportIdentityError =

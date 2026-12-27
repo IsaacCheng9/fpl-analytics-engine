@@ -32,8 +32,10 @@ describe("installPreloadRecovery", () => {
 			reload,
 		});
 
+		// Leave the event uncanceled so Vite rethrows the original chunk error
+		// instead of resolving undefined before the reload completes.
 		const first = dispatchPreloadError(target);
-		expect(first.defaultPrevented).toBe(true);
+		expect(first.defaultPrevented).toBe(false);
 		expect(reload).toHaveBeenCalledTimes(1);
 		expect(
 			window.sessionStorage.getItem(PRELOAD_RECOVERY_STORAGE_KEY),
@@ -73,7 +75,7 @@ describe("installPreloadRecovery", () => {
 		).toBeNull();
 
 		const later = dispatchPreloadError(target);
-		expect(later.defaultPrevented).toBe(true);
+		expect(later.defaultPrevented).toBe(false);
 		expect(reload).toHaveBeenCalledTimes(1);
 
 		uninstall();
@@ -94,7 +96,7 @@ describe("installPreloadRecovery", () => {
 		).toBeNull();
 
 		const event = dispatchPreloadError(target);
-		expect(event.defaultPrevented).toBe(true);
+		expect(event.defaultPrevented).toBe(false);
 		expect(reload).toHaveBeenCalledTimes(1);
 
 		uninstall();
