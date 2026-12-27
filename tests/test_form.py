@@ -914,3 +914,85 @@ def test_evaluate_flags_preserves_empty_history_as_unknown() -> None:
     history = _frame([_game(1, 1)]).clear()
     flags = pl.DataFrame({"element": [1], "as_of_gw": [1]})
     assert form.evaluate_flags(history, flags)["next_gw_points"].to_list() == [None]
+
+
+def _club_history(rounds: int = 4) -> pl.DataFrame:
+    """Build four clubs where club 1 attacks well and club 4 defends badly.
+
+    Each round pairs clubs 1 and 2 against clubs 3 and 4, swapping both the
+    pairing and the venue every round.
+    """
+    attack = {1: 2.0, 2: 1.0, 3: 1.0, 4: 1.0}
+    rows = []
+    for round_ in range(1, rounds + 1):
+        pairs = [(1, 3), (2, 4)] if round_ % 2 else [(4, 1), (3, 2)]
+        for index, (home, away) in enumerate(pairs):
+            for team, opponent, was_home in ((home, away, True), (away, home, False)):
+                xg = attack[team] * (1.5 if opponent == 4 else 1.0)
+                rows.append(
+                    {
+                        **_game(team, round_, xg=xg * (1.2 if was_home else 0.8)),
+                        "fixture": round_ * 10 + index,
+                        "team": team,
+                        "was_home": was_home,
+                    }
+                )
+    return _frame(rows)
+
+
+SCHEDULE = pl.DataFrame(
+    {
+        "team": [1, 1, 1, 2],
+        "opponent": [4, 4, 2, 1],
+        "was_home": [True, False, True, False],
+    }
+)
+
+
+def test_fixture_factors_favour_home_games_and_weak_defences() -> None:
+    rated = form.fixture_factors(_club_history(), 4, SCHEDULE)
+
+    weak_home, weak_away, strong_home, _ = rated["attack_factor"].to_list()
+    assert weak_home > weak_away
+    assert weak_home > strong_home
+    # Facing club 1's attack away from home concedes the most.
+    assert rated["expected_xgc"].arg_max() == 3
+
+
+def test_fixture_factors_shrink_towards_one_and_ignore_later_matches() -> None:
+    history = _club_history()
+    changed = history.with_columns(
+        pl.when(pl.col("round") > 2)
+        .then(9.0)
+        .otherwise("expected_goals")
+        .alias("expected_goals")
+    )
+
+    early = form.fixture_factors(history, 2, SCHEDULE)
+    late = form.fixture_factors(history, 4, SCHEDULE)
+
+    assert 1.0 < early["attack_factor"][0] < late["attack_factor"][0] < 1.5
+    assert form.fixture_factors(changed, 2, SCHEDULE)["attack_factor"].to_list() == (
+        pytest.approx(early["attack_factor"].to_list())
+    )
+
+
+def test_fixture_factors_rate_unseen_clubs_as_average() -> None:
+    schedule = pl.DataFrame({"team": [8], "opponent": [9], "was_home": [True]})
+
+    rated = form.fixture_factors(_club_history(), 4, schedule).to_dicts()[0]
+    average = form.fixture_factors(
+        _club_history(), 4, SCHEDULE.with_columns(pl.lit(9).alias("opponent"))
+    )
+
+    # Only the venue moves the factor when the opponent is unknown.
+    assert rated["attack_factor"] == pytest.approx(average["attack_factor"][0])
+    assert rated["attack_factor"] > 1.0
+
+
+@pytest.mark.parametrize("missing", ["fixture", "team", "was_home"])
+def test_fixture_factors_are_neutral_without_club_matches(missing: str) -> None:
+    rated = form.fixture_factors(_club_history().drop(missing), 4, SCHEDULE)
+
+    assert rated["attack_factor"].to_list() == [1.0] * 4
+    assert rated["expected_xgc"].null_count() == 4
