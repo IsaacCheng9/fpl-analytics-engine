@@ -5,6 +5,7 @@ from pathlib import Path
 
 import polars as pl
 import pytest
+from polars.testing import assert_frame_equal
 
 from fpl_analytics_engine import data, defcon, expected_points, form
 
@@ -263,3 +264,285 @@ def test_real_snapshots_rank_points_better_than_xgi_and_ep_next() -> None:
     for metric in ("rank_correlation", "top_points", "pair_accuracy"):
         assert model[metric] > summary["projected_xgi"][metric]
         assert model[metric] > summary["ep_next"][metric]
+
+
+def test_expected_points_breakdown_sums_to_total_and_zeroes_blanks() -> None:
+    history = _history()
+    default = expected_points.compute_expected_points(history, 5, _schedule(5))
+    assert default.columns == ["element", "fixtures", "expected_points"]
+
+    with_breakdown = expected_points.compute_expected_points(
+        history, 5, _schedule(5), include_breakdown=True
+    )
+    assert with_breakdown.columns == [
+        "element",
+        "fixtures",
+        "expected_points",
+        *expected_points.BREAKDOWN_COMPONENTS,
+    ]
+    rows = {row["element"]: row for row in with_breakdown.to_dicts()}
+    clean_sheet = math.exp(-1.0)
+    conceded = -(0.5 - (1 - math.exp(-2.0)) / 4)
+    assert rows[10]["appearance"] == pytest.approx(2.0)
+    assert rows[10]["clean_sheet"] == pytest.approx(4 * clean_sheet)
+    assert rows[10]["conceded"] == pytest.approx(conceded)
+    assert rows[10]["saves"] == pytest.approx(1.0)
+    assert rows[12]["goals"] == pytest.approx(2.5)
+    assert rows[12]["clean_sheet"] == pytest.approx(clean_sheet)
+    assert rows[12]["conceded"] == pytest.approx(0.0)
+    for row in rows.values():
+        component_sum = sum(row[name] for name in expected_points.BREAKDOWN_COMPONENTS)
+        assert component_sum == pytest.approx(row["expected_points"])
+
+    blank = expected_points.compute_expected_points(
+        history,
+        5,
+        _schedule(5).filter(pl.col("team") == 2),
+        include_breakdown=True,
+    )
+    blank_row = blank.filter(pl.col("element") == 12).row(0, named=True)
+    assert blank_row["expected_points"] == 0.0
+    for name in expected_points.BREAKDOWN_COMPONENTS:
+        assert blank_row[name] == 0.0
+
+    empty = expected_points.compute_expected_points(
+        history, 5, _schedule(9), include_breakdown=True
+    )
+    assert empty.is_empty()
+    assert empty.columns == [
+        "element",
+        "fixtures",
+        "expected_points",
+        *expected_points.BREAKDOWN_COMPONENTS,
+    ]
+
+
+def test_horizon_schedule_spans_window_and_matches_single_gameweek() -> None:
+    fixtures_data = pl.DataFrame(
+        {
+            "event": [4, 5, 6, 7, 8],
+            "team_h": [1, 1, 2, 1, 2],
+            "team_a": [2, 2, 1, 2, 1],
+        }
+    )
+
+    assert_frame_equal(
+        expected_points.horizon_schedule(fixtures_data, 5, 1),
+        expected_points.gameweek_schedule(fixtures_data, 5),
+    )
+    three_gw = expected_points.horizon_schedule(fixtures_data, 5, 3)
+    assert three_gw.height == 6
+    assert three_gw.columns == ["team", "opponent", "was_home"]
+    with pytest.raises(ValueError, match="horizon must be at least 1"):
+        expected_points.horizon_schedule(fixtures_data, 5, 0)
+
+
+def test_compute_expected_points_horizons_matches_individual_calls() -> None:
+    history = _history()
+    fixtures_data = pl.DataFrame(
+        {
+            "event": [6, 7, 8, 9, 10],
+            "team_h": [1, 2, 1, 2, 1],
+            "team_a": [2, 1, 2, 1, 2],
+        }
+    )
+
+    combined = expected_points.compute_expected_points_horizons(
+        history, 5, fixtures_data, start_gw=6, horizons=(1, 3, 5)
+    )
+    for horizon in (1, 3, 5):
+        expected = expected_points.compute_expected_points(
+            history,
+            5,
+            expected_points.horizon_schedule(fixtures_data, 6, horizon),
+            include_breakdown=(horizon == 1),
+        ).sort("element")
+        actual = combined[horizon]
+        assert actual is not None
+        assert_frame_equal(actual.sort("element"), expected, check_exact=False)
+
+    # When GW5 has no fixtures but GW6-9 do, 1-GW is None while 3/5-GW project.
+    partial = expected_points.compute_expected_points_horizons(
+        history, 5, fixtures_data, start_gw=5, horizons=(1, 3, 5)
+    )
+    assert partial[1] is None
+    assert partial[3] is not None
+    assert partial[5] is not None
+    assert _points(partial[5])[12] > _points(partial[3])[12] > 0.0
+
+
+def test_backtest_expected_points_multi_gw_horizon_and_point_in_time() -> None:
+    history = _history(rounds=11)
+    snapshots = pl.DataFrame(
+        {
+            "as_of_gw": [6, 6],
+            "ep_next_gw": [7, 7],
+            "element": [12, 13],
+            "ep_next": [4.0, 3.0],
+            "status": ["a", "i"],
+            "chance_of_playing_next_round": [None, None],
+        },
+        schema_overrides={"chance_of_playing_next_round": pl.Int64},
+    )
+
+    scored_3gw = expected_points.backtest_expected_points(
+        history, horizon=3, player_snapshots=snapshots
+    )
+    # max_gw=11, horizon=3 -> as_of_gw in range(6, 9) -> [6, 7, 8].
+    assert scored_3gw["as_of_gw"].unique().sort().to_list() == [6, 7, 8]
+    assert scored_3gw["ep_next"].null_count() == scored_3gw.height
+    assert scored_3gw["available_expected_points"].null_count() == scored_3gw.height
+    # Each player earns `index` points per round -> 3 * index over 3 GWs.
+    gw6_rows = {
+        row["element"]: row
+        for row in scored_3gw.filter(pl.col("as_of_gw") == 6).to_dicts()
+    }
+    assert gw6_rows[12]["points"] == 6
+    assert gw6_rows[13]["points"] == 9
+
+    # Changing rounds after as_of_gw=6 must not alter GW6 expected_points.
+    mutated = history.with_columns(
+        pl.when(pl.col("round") > 6)
+        .then(5.0)
+        .otherwise("expected_goals")
+        .alias("expected_goals")
+    )
+    mutated_gw6 = {
+        row["element"]: row["expected_points"]
+        for row in expected_points.backtest_expected_points(mutated, horizon=3)
+        .filter(pl.col("as_of_gw") == 6)
+        .to_dicts()
+    }
+    for element, row in gw6_rows.items():
+        assert mutated_gw6[element] == pytest.approx(row["expected_points"])
+
+    # Short history where max_gw - horizon < BACKTEST_FIRST_GW returns empty.
+    assert expected_points.backtest_expected_points(
+        _history(rounds=8), horizon=3
+    ).is_empty()
+    with pytest.raises(ValueError, match="horizon must be at least 1"):
+        expected_points.backtest_expected_points(history, horizon=0)
+
+
+def test_backtest_defcon_incremental_calibration_matches_reference_and_pit() -> None:
+    rows = []
+    for round_ in range(1, 11):
+        team_h = 1 if round_ % 2 == 1 else 2
+        team_a = 2 if team_h == 1 else 1
+        for team in (1, 2):
+            was_home = team == team_h
+            for index, position in enumerate(("GK", "DEF", "MID", "FWD")):
+                attacks = position in ("MID", "FWD")
+                threshold = 10 if position == "DEF" else 12
+                if position == "GK":
+                    contribution = 0
+                    defcon_hit: bool | None = None
+                else:
+                    # Vary counts across rounds, players, and venues so both
+                    # hits and misses populate the calibration buckets.
+                    offset = (round_ + team + index) % 5 - 2
+                    venue_boost = 2 if (position == "DEF" and not was_home) else 0
+                    contribution = threshold + offset + venue_boost
+                    defcon_hit = contribution >= threshold
+                rows.append(
+                    {
+                        "element": team * 10 + index,
+                        "code": team * 10 + index,
+                        "round": round_,
+                        "fixture": round_,
+                        "team": team,
+                        "team_h": team_h,
+                        "team_a": team_a,
+                        "was_home": was_home,
+                        "kickoff_time": f"2025-08-{round_:02d}T15:00:00Z",
+                        "minutes": 90,
+                        "total_points": index + (2 if defcon_hit else 0),
+                        "value": 50,
+                        "expected_goals": 0.4 if attacks else 0.0,
+                        "expected_assists": 0.1 if attacks else 0.0,
+                        "expected_goal_involvements": 0.5 if attacks else 0.0,
+                        "expected_goals_conceded": 1.0,
+                        "web_name": f"P{team}{index}",
+                        "position": position,
+                        "team_name": f"T{team}",
+                        "defcon_hit": defcon_hit,
+                        "defcon_threshold": None if position == "GK" else threshold,
+                        "defensive_contribution": contribution,
+                        "bonus": 0,
+                        "saves": 3 if position == "GK" else 0,
+                    }
+                )
+    history = pl.DataFrame(
+        rows,
+        schema_overrides={
+            "defcon_hit": pl.Boolean,
+            "defcon_threshold": pl.Int64,
+        },
+    )
+
+    scored = expected_points.backtest_expected_points(history, horizon=1)
+    assert scored["as_of_gw"].unique().sort().to_list() == [6, 7, 8, 9]
+
+    played = history.select(
+        pl.col("round").alias("event"), "team_h", "team_a", "fixture"
+    ).unique("fixture")
+    venues = (
+        history.select("element")
+        .unique()
+        .join(pl.DataFrame({"was_home": [True, False]}), how="cross")
+    )
+
+    for as_of_gw in (6, 7, 8, 9):
+        schedule = expected_points.horizon_schedule(played, as_of_gw + 1, 1)
+        ref_defcon = defcon.calibrated_defcon_count_probabilities(
+            history.filter(pl.col("round") <= as_of_gw),
+            as_of_gw,
+            min_minutes=expected_points.FULL_APPEARANCE_MINUTES,
+            include_binary=False,
+            venues=venues,
+        )
+        reference = _points(
+            expected_points.compute_expected_points(
+                history, as_of_gw, schedule, defcon_probabilities=ref_defcon
+            )
+        )
+        without_defcon = _points(
+            expected_points.compute_expected_points(history, as_of_gw, schedule)
+        )
+        actual = {
+            row["element"]: row["expected_points"]
+            for row in scored.filter(pl.col("as_of_gw") == as_of_gw).to_dicts()
+        }
+        assert actual == pytest.approx(reference)
+        # Outfielders should gain positive expected points from DefCon.
+        assert any(
+            actual[element] > without_defcon[element] + 1e-3 for element in (11, 21)
+        )
+
+    # Mutating DefCon inputs and venue flags after as_of_gw=7 must not alter
+    # GW6 or GW7 projections.
+    mutated = history.with_columns(
+        pl.when((pl.col("round") > 7) & pl.col("defcon_hit").is_not_null())
+        .then(~pl.col("defcon_hit"))
+        .otherwise("defcon_hit")
+        .alias("defcon_hit"),
+        pl.when(pl.col("round") > 7)
+        .then(25)
+        .otherwise("defensive_contribution")
+        .alias("defensive_contribution"),
+        pl.when(pl.col("round") > 7)
+        .then(~pl.col("was_home"))
+        .otherwise("was_home")
+        .alias("was_home"),
+    )
+    mutated_scored = expected_points.backtest_expected_points(mutated, horizon=1)
+    for as_of_gw in (6, 7):
+        before = {
+            row["element"]: row["expected_points"]
+            for row in scored.filter(pl.col("as_of_gw") == as_of_gw).to_dicts()
+        }
+        after = {
+            row["element"]: row["expected_points"]
+            for row in mutated_scored.filter(pl.col("as_of_gw") == as_of_gw).to_dicts()
+        }
+        assert after == pytest.approx(before)

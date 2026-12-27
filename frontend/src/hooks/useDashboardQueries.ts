@@ -11,12 +11,14 @@ import {
 	fetchDefcon,
 	fetchDefconProbability,
 	fetchDefconProbabilityValidation,
+	fetchExpectedPointsValidation,
 	fetchForm,
 	fetchFormValidation,
 	fetchFplTeam,
 	fetchMeta,
 } from "../api";
 import {
+	DEFAULT_EXPECTED_POINTS_HORIZON,
 	DEFAULT_FORM_HORIZON,
 	defaultEvidenceSeason,
 	evidenceSeasons,
@@ -78,7 +80,11 @@ function keepSameSeasonData(liveSeason: string) {
 
 export function useDashboardQueries(
 	urlState: UrlState,
-	options: { isReplacing?: boolean; formHorizon?: number } = {},
+	options: {
+		isReplacing?: boolean;
+		formHorizon?: number;
+		expectedPointsHorizon?: number;
+	} = {},
 ) {
 	const {
 		tab,
@@ -237,6 +243,8 @@ export function useDashboardQueries(
 	const validationSnapshotGw = evidenceSeason === liveSeason ? latestGw : null;
 	const hasDefconAndClub = seasonHasDefconAndClub(evidenceSeason);
 	const formHorizon = options.formHorizon ?? DEFAULT_FORM_HORIZON;
+	const expectedPointsHorizon =
+		options.expectedPointsHorizon ?? DEFAULT_EXPECTED_POINTS_HORIZON;
 	// Keep the previous season on screen while a newly selected one loads, so
 	// the season selector stays put. Validation endpoints read archived
 	// snapshots only and never carry live bootstrap overlays; include latestGw
@@ -269,6 +277,22 @@ export function useDashboardQueries(
 		queryKey: ["clubValidation", evidenceSeason, validationSnapshotGw],
 		queryFn: ({ signal }) =>
 			fetchClubFormValidation({ season: evidenceSeason }, signal),
+		enabled: analyticsReady && tab === "evidence" && hasDefconAndClub,
+		placeholderData: keepPreviousData,
+		...SNAPSHOT_QUERY_OPTIONS,
+	});
+	const expectedPointsValidationQuery = useQuery({
+		queryKey: [
+			"expectedPointsValidation",
+			evidenceSeason,
+			validationSnapshotGw,
+			expectedPointsHorizon,
+		],
+		queryFn: ({ signal }) =>
+			fetchExpectedPointsValidation(
+				{ season: evidenceSeason, horizon: expectedPointsHorizon },
+				signal,
+			),
 		enabled: analyticsReady && tab === "evidence" && hasDefconAndClub,
 		placeholderData: keepPreviousData,
 		...SNAPSHOT_QUERY_OPTIONS,
@@ -449,6 +473,7 @@ export function useDashboardQueries(
 		defconValidationQuery,
 		formValidationQuery,
 		clubValidationQuery,
+		expectedPointsValidationQuery,
 		squadFormQuery,
 		squadCurrentContextQuery,
 		squadDefconProbabilityQuery,

@@ -260,6 +260,7 @@ def test_vercel_frontend_rejects_invalid_paths(tmp_path: Path) -> None:
         "/api/clubs/form-validation",
         "/api/players/form-validation",
         "/api/players/defcon-probability-validation",
+        "/api/players/expected-points-validation",
     ],
 )
 def test_vercel_snapshot_api_reads_use_long_cdn_cache(

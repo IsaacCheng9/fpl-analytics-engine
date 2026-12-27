@@ -79,6 +79,20 @@ function mockDashboardFetch(input: RequestInfo | URL): Promise<Response> {
 			}),
 		);
 	}
+	if (url.pathname === "/api/players/expected-points-validation") {
+		return Promise.resolve(
+			jsonResponse({
+				horizon: 1,
+				top_k: 11,
+				n_predictions: 100,
+				n_gameweeks: 10,
+				signals: [],
+				ep_next_n_predictions: 0,
+				ep_next_n_gameweeks: 0,
+				ep_next_signals: [],
+			}),
+		);
+	}
 	return Promise.resolve(jsonResponse([]));
 }
 
@@ -216,6 +230,9 @@ describe("useDashboardQueries freshness", () => {
 		await waitFor(() => {
 			expect(countRequests(fetchSpy, "/api/players/form-validation")).toBe(1);
 			expect(
+				countRequests(fetchSpy, "/api/players/expected-points-validation"),
+			).toBe(1);
+			expect(
 				countRequests(fetchSpy, "/api/players/defcon-probability-validation"),
 			).toBe(1);
 			expect(countRequests(fetchSpy, "/api/clubs/form-validation")).toBe(1);
@@ -233,6 +250,9 @@ describe("useDashboardQueries freshness", () => {
 		});
 		await flushFocusQueue();
 		expect(countRequests(fetchSpy, "/api/players/form-validation")).toBe(1);
+		expect(
+			countRequests(fetchSpy, "/api/players/expected-points-validation"),
+		).toBe(1);
 		expect(
 			countRequests(fetchSpy, "/api/players/defcon-probability-validation"),
 		).toBe(1);
@@ -385,6 +405,13 @@ describe("useDashboardQueries freshness", () => {
 			expect(
 				countRequests(
 					fetchSpy,
+					"/api/players/expected-points-validation",
+					"2026-27",
+				),
+			).toBe(1);
+			expect(
+				countRequests(
+					fetchSpy,
 					"/api/players/defcon-probability-validation",
 					"2026-27",
 				),
@@ -436,6 +463,13 @@ describe("useDashboardQueries freshness", () => {
 		await waitFor(() => {
 			expect(
 				countRequests(fetchSpy, "/api/players/form-validation", "2026-27"),
+			).toBe(2);
+			expect(
+				countRequests(
+					fetchSpy,
+					"/api/players/expected-points-validation",
+					"2026-27",
+				),
 			).toBe(2);
 			expect(
 				countRequests(

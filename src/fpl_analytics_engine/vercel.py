@@ -39,6 +39,7 @@ SNAPSHOT_PLAYER_API_PATHS = frozenset(
     {
         "/api/players/form-validation",
         "/api/players/defcon-probability-validation",
+        "/api/players/expected-points-validation",
     }
 )
 

@@ -1,7 +1,11 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { expect, test, vi } from "vitest";
-import type { DefconProbabilityValidation, FormValidation } from "../api";
+import type {
+	DefconProbabilityValidation,
+	ExpectedPointsValidation,
+	FormValidation,
+} from "../api";
 import { ModelEvidence } from "./ModelEvidence";
 
 const validation: DefconProbabilityValidation = {
@@ -45,6 +49,7 @@ function renderEvidence(
 	render(
 		<ModelEvidence
 			formValidation={formValidation}
+			expectedPointsValidation={undefined}
 			defconValidation={defconValidation}
 			clubValidation={[]}
 			season="2025-26"
@@ -53,6 +58,8 @@ function renderEvidence(
 			onSeasonChange={vi.fn()}
 			formHorizon={4}
 			onFormHorizonChange={vi.fn()}
+			expectedPointsHorizon={1}
+			onExpectedPointsHorizonChange={vi.fn()}
 			{...overrides}
 		/>,
 	);
@@ -188,7 +195,11 @@ test("explains missing DefCon and club backtests for earlier seasons", () => {
 		screen.getAllByText(/Not available for 2024-25\./).map((note) => {
 			return note.closest("section")?.querySelector("h3")?.textContent;
 		}),
-	).toEqual(["DefCon Probability Model", "Recent Club Form"]);
+	).toEqual([
+		"Expected Points (xPts) Model",
+		"DefCon Probability Model",
+		"Recent Club Form",
+	]);
 	expect(screen.queryByText("Calibrated Count Brier")).not.toBeInTheDocument();
 	expect(screen.queryByText("Baseline MAE")).not.toBeInTheDocument();
 });
@@ -210,11 +221,138 @@ test("switches the form horizon and describes a single gameweek", () => {
 	fireEvent.click(horizons.getByRole("button", { name: "4 GW" }));
 	expect(onFormHorizonChange).toHaveBeenCalledWith(4);
 
-	expect(screen.getByText(/xGI over the next gameweek\./)).toHaveTextContent(
-		"270+ window minutes and 45+ later minutes",
-	);
-	expect(screen.getByText("Top 20 Next-GW xGI")).toBeInTheDocument();
+	const formSection = screen
+		.getByText("Player Form Signals")
+		.closest("section") as HTMLElement;
 	expect(
-		screen.getByText(/results start once GW7 is complete/),
+		within(formSection).getByText(/xGI over the next gameweek\./),
+	).toHaveTextContent("270+ window minutes and 45+ later minutes");
+	expect(
+		within(formSection).getByText("Top 20 Next-GW xGI"),
+	).toBeInTheDocument();
+	expect(
+		within(formSection).getByText(/results start once GW7 is complete/),
 	).toHaveTextContent("Each needs the following gameweek of results");
+});
+
+const expectedPoints1Gw: ExpectedPointsValidation = {
+	horizon: 1,
+	top_k: 11,
+	n_predictions: 2103,
+	n_gameweeks: 10,
+	signals: [
+		{
+			signal: "expected_points",
+			rank_correlation: 0.269,
+			top_points: 5.15,
+			pair_accuracy: 0.615,
+		},
+		{
+			signal: "projected_xgi",
+			rank_correlation: 0.092,
+			top_points: 4.09,
+			pair_accuracy: 0.563,
+		},
+		{
+			signal: "est_xgi90",
+			rank_correlation: 0.033,
+			top_points: 3.28,
+			pair_accuracy: 0.542,
+		},
+	],
+	ep_next_n_predictions: 2103,
+	ep_next_n_gameweeks: 10,
+	ep_next_signals: [
+		{
+			signal: "available_expected_points",
+			rank_correlation: 0.327,
+			top_points: 5.15,
+			pair_accuracy: 0.643,
+		},
+		{
+			signal: "expected_points",
+			rank_correlation: 0.269,
+			top_points: 5.15,
+			pair_accuracy: 0.615,
+		},
+		{
+			signal: "ep_next",
+			rank_correlation: 0.285,
+			top_points: 4.32,
+			pair_accuracy: 0.629,
+		},
+		{
+			signal: "projected_xgi",
+			rank_correlation: 0.092,
+			top_points: 4.09,
+			pair_accuracy: 0.563,
+		},
+	],
+};
+
+test("renders Expected Points comparison, switches horizons, and shows ep_next subset", () => {
+	const onExpectedPointsHorizonChange = vi.fn();
+	renderEvidence(validation, emptyFormValidation, {
+		expectedPointsValidation: expectedPoints1Gw,
+		expectedPointsHorizon: 1,
+		onExpectedPointsHorizonChange,
+	});
+
+	const section = screen
+		.getByText("Expected Points (xPts) Model")
+		.closest("section") as HTMLElement;
+	const horizons = within(
+		within(section).getByRole("group", {
+			name: "Expected Points Backtest Horizon",
+		}),
+	);
+	expect(horizons.getByRole("button", { name: "1 GW" })).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	fireEvent.click(horizons.getByRole("button", { name: "3 GW" }));
+	expect(onExpectedPointsHorizonChange).toHaveBeenCalledWith(3);
+	fireEvent.click(horizons.getByRole("button", { name: "5 GW" }));
+	expect(onExpectedPointsHorizonChange).toHaveBeenCalledWith(5);
+
+	const rhoCard = within(section).getByText("xPts Rank Correlation")
+		.parentElement as HTMLElement;
+	expect(within(rhoCard).getByText("0.269")).toBeInTheDocument();
+	expect(
+		within(section).getByText("Vs FPL ep_next (Snapshot-Matched Subset)"),
+	).toBeInTheDocument();
+	expect(
+		within(section).getByText("Expected Points (With Availability)"),
+	).toBeInTheDocument();
+	expect(within(section).getByText("FPL ep_next")).toBeInTheDocument();
+	expect(within(section).getByText("64.3%")).toBeInTheDocument();
+});
+
+test("uses horizon-aware labels and hides ep_next table when empty", () => {
+	renderEvidence(validation, emptyFormValidation, {
+		expectedPointsValidation: {
+			horizon: 3,
+			top_k: 11,
+			n_predictions: 0,
+			n_gameweeks: 0,
+			signals: [],
+			ep_next_n_predictions: 0,
+			ep_next_n_gameweeks: 0,
+			ep_next_signals: [],
+		},
+		expectedPointsHorizon: 3,
+	});
+
+	const section = screen
+		.getByText("Expected Points (xPts) Model")
+		.closest("section") as HTMLElement;
+	expect(
+		within(section).getAllByText("Top 11 Next-3 Points").length,
+	).toBeGreaterThanOrEqual(1);
+	expect(
+		within(section).getByText(/results start once GW9 is complete/),
+	).toBeInTheDocument();
+	expect(
+		within(section).queryByText("Vs FPL ep_next (Snapshot-Matched Subset)"),
+	).not.toBeInTheDocument();
 });

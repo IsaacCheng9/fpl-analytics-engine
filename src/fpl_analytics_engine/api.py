@@ -40,6 +40,8 @@ from fpl_analytics_engine.schemas import (
     DefconPlayer,
     DefconProbabilityPlayer,
     DefconProbabilityValidation,
+    ExpectedPointsSignalValidation,
+    ExpectedPointsValidation,
     FormPlayer,
     FormValidation,
     FplChipAvailability,
@@ -129,6 +131,10 @@ FORM_COLUMNS = [
     "projected_xgi",
     "expected_points",
     "expected_points_gw",
+    "expected_points_breakdown",
+    "expected_points_per_million",
+    "expected_points_3gw",
+    "expected_points_5gw",
     "window_xg90_per_million",
     "window_xa90_per_million",
     *CONTEXT_COLUMNS,
@@ -225,6 +231,17 @@ PROBABILITY_CONTEXT_COLUMNS = [
     "season_points_per_million",
     "window_start_rate",
     "window_mins_per_appearance",
+]
+EXPECTED_POINTS_VALIDATION_SIGNALS = [
+    "expected_points",
+    "projected_xgi",
+    "est_xgi90",
+]
+EXPECTED_POINTS_EP_NEXT_SIGNALS = [
+    "available_expected_points",
+    "expected_points",
+    "ep_next",
+    "projected_xgi",
 ]
 DEFAULT_CALIBRATION_BINS = 10
 DEFAULT_DEFCON_PROBABILITY_MIN_MINUTES = 60
@@ -342,6 +359,28 @@ def _load_fixture_snapshots() -> pl.DataFrame:
 
 
 @lru_cache
+def _load_player_snapshots() -> pl.DataFrame:
+    """Load and cache historical player snapshots (empty if not captured)."""
+    return data.load_player_snapshots(_current_data_dir())
+
+
+@lru_cache
+def _load_season_fixture_snapshots(season: str) -> pl.DataFrame:
+    """Load and cache archived fixture snapshots for one season, if present."""
+    if not re.fullmatch(SEASON_PATTERN, season):
+        return pl.DataFrame(schema=data.FIXTURE_SNAPSHOT_SCHEMA)
+    return data.load_fixture_snapshots(DATA_ROOT / season)
+
+
+@lru_cache
+def _load_season_player_snapshots(season: str) -> pl.DataFrame:
+    """Load and cache archived player snapshots for one season, if present."""
+    if not re.fullmatch(SEASON_PATTERN, season):
+        return pl.DataFrame(schema=data.PLAYER_SNAPSHOT_SCHEMA)
+    return data.load_player_snapshots(DATA_ROOT / season)
+
+
+@lru_cache
 def _load_teams() -> pl.DataFrame:
     """Load and cache the team metadata for the fixture-id-to-name bridge."""
     return data.load_teams(_current_data_dir())
@@ -402,6 +441,16 @@ def get_fixture_snapshots() -> pl.DataFrame:
     ):
         return pl.DataFrame(schema=data.FIXTURE_SNAPSHOT_SCHEMA)
     return _load_fixture_snapshots()
+
+
+def get_player_snapshots() -> pl.DataFrame:
+    """Return archived per-GW player snapshots (dependency; overridable)."""
+    if (
+        get_history in app.dependency_overrides
+        or get_fixtures_data in app.dependency_overrides
+    ) and get_player_snapshots not in app.dependency_overrides:
+        return pl.DataFrame(schema=data.PLAYER_SNAPSHOT_SCHEMA)
+    return _load_player_snapshots()
 
 
 def get_teams() -> pl.DataFrame:
@@ -2069,20 +2118,30 @@ def _attach_expected_points(
     window: int,
     live_players: pl.DataFrame | None = None,
     element_codes: pl.DataFrame | None = None,
+    form_table: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
-    """Attach each player's expected points for ``target_gw``.
+    """Attach 1-GW breakdown and 1/3/5-GW expected points from ``target_gw``.
 
     Pass ``live_players`` only for the live view. It moves transferred players
     to their current club unless both sides carry positive ``code`` values that
     disagree, and players ruled out by the ``status`` and chance of playing
-    already on ``table`` then score zero. Both columns are null when the
-    gameweek has no known fixtures.
+    already on ``table`` then score zero across every horizon and breakdown
+    component. Any horizon with no scheduled fixtures stays null.
     """
-    schedule = expected_points.gameweek_schedule(fixtures_data, target_gw)
-    if schedule.is_empty() or "team" not in history.columns:
+    breakdown_dtype = pl.Struct(
+        {name: pl.Float64 for name in expected_points.BREAKDOWN_COMPONENTS}
+    )
+    if (
+        "team" not in history.columns
+        or expected_points.horizon_schedule(fixtures_data, target_gw, 5).is_empty()
+    ):
         return table.with_columns(
             pl.lit(None, dtype=pl.Float64).alias("expected_points"),
             pl.lit(None, dtype=pl.Int64).alias("expected_points_gw"),
+            pl.lit(None, dtype=breakdown_dtype).alias("expected_points_breakdown"),
+            pl.lit(None, dtype=pl.Float64).alias("expected_points_per_million"),
+            pl.lit(None, dtype=pl.Float64).alias("expected_points_3gw"),
+            pl.lit(None, dtype=pl.Float64).alias("expected_points_5gw"),
         )
     live_teams = None
     if live_players is not None and {"id", "team"}.issubset(live_players.columns):
@@ -2100,31 +2159,97 @@ def _attach_expected_points(
             .filter(_live_code_matches())
             .select("element", "team")
         )
-    projected = expected_points.compute_expected_points(
+    defcon_probs = _defcon_probabilities(
+        history,
+        all_seasons,
+        season,
+        gw,
+        expected_points.FULL_APPEARANCE_MINUTES,
+    )
+    horizons = expected_points.compute_expected_points_horizons(
         history,
         gw,
-        schedule,
+        fixtures_data,
+        target_gw,
+        (1, 3, 5),
+        breakdown_horizons=(1,),
         prior=prior,
-        defcon_probabilities=_defcon_probabilities(
-            history,
-            all_seasons,
-            season,
-            gw,
-            expected_points.FULL_APPEARANCE_MINUTES,
-        ),
+        defcon_probabilities=defcon_probs,
         teams=live_teams,
         window=window,
-    ).select("element", "expected_points")
+        form_table=form_table,
+    )
     ruled_out = (
         pl.lit(False) if live_players is None else expected_points.is_unavailable()
     )
-    return table.join(projected, on="element", how="left").with_columns(
-        pl.when(ruled_out)
-        .then(0.0)
-        .otherwise("expected_points")
-        .alias("expected_points"),
-        pl.lit(target_gw, dtype=pl.Int64).alias("expected_points_gw"),
-    )
+
+    result = table
+    one_gw = horizons[1]
+    if one_gw is None:
+        result = result.with_columns(
+            pl.lit(None, dtype=pl.Float64).alias("expected_points"),
+            pl.lit(None, dtype=pl.Int64).alias("expected_points_gw"),
+            pl.lit(None, dtype=breakdown_dtype).alias("expected_points_breakdown"),
+            pl.lit(None, dtype=pl.Float64).alias("expected_points_per_million"),
+        )
+    else:
+        breakdown_renames = {
+            name: f"_ep_{name}" for name in expected_points.BREAKDOWN_COMPONENTS
+        }
+        one_gw_cols = one_gw.select(
+            "element",
+            "expected_points",
+            *(pl.col(name).alias(alias) for name, alias in breakdown_renames.items()),
+        )
+        result = (
+            result.join(one_gw_cols, on="element", how="left")
+            .with_columns(
+                pl.when(ruled_out & pl.col("expected_points").is_not_null())
+                .then(0.0)
+                .otherwise("expected_points")
+                .alias("expected_points"),
+                pl.lit(target_gw, dtype=pl.Int64).alias("expected_points_gw"),
+                pl.when(pl.col("expected_points").is_not_null())
+                .then(
+                    pl.struct(
+                        pl.when(ruled_out)
+                        .then(0.0)
+                        .otherwise(pl.col(alias))
+                        .alias(name)
+                        for name, alias in breakdown_renames.items()
+                    )
+                )
+                .otherwise(None)
+                .alias("expected_points_breakdown"),
+            )
+            .with_columns(
+                pl.when(pl.col("expected_points").is_not_null() & (pl.col("price") > 0))
+                .then(pl.col("expected_points") / pl.col("price"))
+                .otherwise(None)
+                .alias("expected_points_per_million"),
+            )
+            .drop(list(breakdown_renames.values()))
+        )
+
+    for horizon_gw, col_name in (
+        (3, "expected_points_3gw"),
+        (5, "expected_points_5gw"),
+    ):
+        projected = horizons[horizon_gw]
+        if projected is None:
+            result = result.with_columns(pl.lit(None, dtype=pl.Float64).alias(col_name))
+        else:
+            result = result.join(
+                projected.select("element", pl.col("expected_points").alias(col_name)),
+                on="element",
+                how="left",
+            ).with_columns(
+                pl.when(ruled_out & pl.col(col_name).is_not_null())
+                .then(0.0)
+                .otherwise(col_name)
+                .alias(col_name)
+            )
+    return result
 
 
 @app.get("/players/form")
@@ -2200,6 +2325,7 @@ def players_form(
         window,
         live_players=players if is_live else None,
         element_codes=element_codes,
+        form_table=table,
     )
     return [FormPlayer(**row) for row in flagged.select(FORM_COLUMNS).to_dicts()]
 
@@ -2592,6 +2718,157 @@ def players_defcon_probability_validation(
         return _cached_defcon_probability_validation(bins, min_minutes, season)
     return _compute_defcon_probability_validation(
         history, all_seasons, current_season, bins, min_minutes, season
+    )
+
+
+def _compute_expected_points_validation(
+    history: pl.DataFrame,
+    all_seasons: pl.DataFrame,
+    current_season: str,
+    fixture_snapshots: pl.DataFrame,
+    player_snapshots: pl.DataFrame,
+    horizon: int,
+    season: str | None,
+) -> ExpectedPointsValidation:
+    """Run the point-in-time expected points backtest for one season."""
+    selected = _validation_history(season, history, all_seasons, current_season)
+    target_season = season or current_season
+    using_live_history = season is None or season == current_season
+    prior = _resolve_prior_rates(all_seasons, target_season)
+    defcon_prior = _resolve_prior_defcon(
+        all_seasons,
+        target_season,
+        expected_points.FULL_APPEARANCE_MINUTES,
+        using_live_history=using_live_history,
+    )
+    if using_live_history:
+        season_fixtures = fixture_snapshots
+        season_players = player_snapshots
+    elif (
+        get_all_seasons not in app.dependency_overrides
+        and all_seasons is _load_all_seasons()
+    ):
+        season_fixtures = _load_season_fixture_snapshots(target_season)
+        season_players = _load_season_player_snapshots(target_season)
+    else:
+        season_fixtures = pl.DataFrame(schema=data.FIXTURE_SNAPSHOT_SCHEMA)
+        season_players = pl.DataFrame(schema=data.PLAYER_SNAPSHOT_SCHEMA)
+
+    scored = expected_points.backtest_expected_points(
+        selected,
+        horizon=horizon,
+        prior=prior,
+        defcon_prior=defcon_prior,
+        fixture_snapshots=None if season_fixtures.is_empty() else season_fixtures,
+        player_snapshots=None if season_players.is_empty() else season_players,
+    )
+    if scored.is_empty():
+        return ExpectedPointsValidation(
+            horizon=horizon,
+            top_k=expected_points.BACKTEST_TOP_K,
+            n_predictions=0,
+            n_gameweeks=0,
+            signals=[],
+            ep_next_n_predictions=0,
+            ep_next_n_gameweeks=0,
+            ep_next_signals=[],
+        )
+
+    full = scored.drop_nulls(EXPECTED_POINTS_VALIDATION_SIGNALS)
+    if full.is_empty():
+        n_predictions = 0
+        n_gameweeks = 0
+        signals: list[ExpectedPointsSignalValidation] = []
+    else:
+        n_predictions = full.height
+        n_gameweeks = full["as_of_gw"].n_unique()
+        signals = [
+            ExpectedPointsSignalValidation(**row)
+            for row in expected_points.summarise_backtest(
+                full, EXPECTED_POINTS_VALIDATION_SIGNALS
+            ).to_dicts()
+        ]
+
+    if horizon == 1 and not full.is_empty():
+        ep_next_scored = full.drop_nulls(EXPECTED_POINTS_EP_NEXT_SIGNALS)
+    else:
+        ep_next_scored = pl.DataFrame()
+
+    if ep_next_scored.is_empty():
+        ep_next_n_predictions = 0
+        ep_next_n_gameweeks = 0
+        ep_next_signals: list[ExpectedPointsSignalValidation] = []
+    else:
+        ep_next_n_predictions = ep_next_scored.height
+        ep_next_n_gameweeks = ep_next_scored["as_of_gw"].n_unique()
+        ep_next_signals = [
+            ExpectedPointsSignalValidation(**row)
+            for row in expected_points.summarise_backtest(
+                ep_next_scored, EXPECTED_POINTS_EP_NEXT_SIGNALS
+            ).to_dicts()
+        ]
+
+    return ExpectedPointsValidation(
+        horizon=horizon,
+        top_k=expected_points.BACKTEST_TOP_K,
+        n_predictions=n_predictions,
+        n_gameweeks=n_gameweeks,
+        signals=signals,
+        ep_next_n_predictions=ep_next_n_predictions,
+        ep_next_n_gameweeks=ep_next_n_gameweeks,
+        ep_next_signals=ep_next_signals,
+    )
+
+
+@lru_cache(maxsize=32)
+def _cached_expected_points_validation(
+    horizon: int, season: str | None
+) -> ExpectedPointsValidation:
+    """Cache deterministic expected-points validation for default snapshots."""
+    return _compute_expected_points_validation(
+        _load_history(),
+        _load_all_seasons(),
+        _current_season(),
+        _load_fixture_snapshots(),
+        _load_player_snapshots(),
+        horizon,
+        season,
+    )
+
+
+@app.get("/players/expected-points-validation")
+def players_expected_points_validation(
+    history: Annotated[pl.DataFrame, Depends(get_history)],
+    all_seasons: Annotated[pl.DataFrame, Depends(get_all_seasons)],
+    current_season: Annotated[str, Depends(get_current_season)],
+    fixture_snapshots: Annotated[pl.DataFrame, Depends(get_fixture_snapshots)],
+    player_snapshots: Annotated[pl.DataFrame, Depends(get_player_snapshots)],
+    horizon: int = Query(1, ge=1, le=5),
+    season: str | None = Query(
+        None, pattern=SEASON_PATTERN, description=VALIDATION_SEASON_DESCRIPTION
+    ),
+) -> ExpectedPointsValidation:
+    """Backtest expected FPL points rankings over one or more gameweeks.
+
+    Each as-of gameweek projects fixtures across ``horizon`` future gameweeks
+    point-in-time and scores signals against realised FPL points. At a 1-GW
+    horizon, also compares against FPL's ``ep_next`` on rows with a pre-deadline
+    player snapshot.
+    """
+    if (
+        _using_default_snapshots(history, all_seasons, current_season)
+        and fixture_snapshots is _load_fixture_snapshots()
+        and player_snapshots is _load_player_snapshots()
+    ):
+        return _cached_expected_points_validation(horizon, season)
+    return _compute_expected_points_validation(
+        history,
+        all_seasons,
+        current_season,
+        fixture_snapshots,
+        player_snapshots,
+        horizon,
+        season,
     )
 
 

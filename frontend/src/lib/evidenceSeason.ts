@@ -5,6 +5,9 @@ export const DEFCON_CLUB_EVIDENCE_START_SEASON = "2025-26";
 // Gameweeks ahead that the form backtest can score, longest first.
 export const FORM_HORIZONS = [4, 1] as const;
 export const DEFAULT_FORM_HORIZON = 4;
+// Gameweeks ahead that the expected points backtest can score.
+export const EXPECTED_POINTS_HORIZONS = [1, 3, 5] as const;
+export const DEFAULT_EXPECTED_POINTS_HORIZON = 1;
 // Until the live season is halfway through, its backtests score too few
 // predictions to judge the models, so the last complete season is shown.
 export const EVIDENCE_MIN_LIVE_GW = 19;

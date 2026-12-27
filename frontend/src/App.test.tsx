@@ -507,6 +507,36 @@ const formValidation = {
 	],
 };
 
+const expectedPointsValidation = {
+	horizon: 1,
+	top_k: 11,
+	n_predictions: 9851,
+	n_gameweeks: 32,
+	signals: [
+		{
+			signal: "expected_points",
+			rank_correlation: 0.4,
+			top_points: 4.91,
+			pair_accuracy: 0.677,
+		},
+		{
+			signal: "projected_xgi",
+			rank_correlation: 0.25,
+			top_points: 4.26,
+			pair_accuracy: 0.629,
+		},
+		{
+			signal: "est_xgi90",
+			rank_correlation: 0.082,
+			top_points: 3.32,
+			pair_accuracy: 0.549,
+		},
+	],
+	ep_next_n_predictions: 0,
+	ep_next_n_gameweeks: 0,
+	ep_next_signals: [],
+};
+
 const clubValidationRows = [
 	{
 		target: "future_xg_per_match",
@@ -774,6 +804,8 @@ function mockApiFetch(input: RequestInfo | URL): Promise<Response> {
 	let body: unknown = meta;
 	if (url.includes("/players/form-validation")) {
 		body = formValidation;
+	} else if (url.includes("/players/expected-points-validation")) {
+		body = expectedPointsValidation;
 	} else if (url.includes("/players/form")) {
 		const params = new URL(url, "http://test").searchParams;
 		body =
@@ -2578,7 +2610,7 @@ test("defaults research to the last complete season early in a live season", asy
 		screen.getByText(/until the live season reaches GW19/),
 	).toBeInTheDocument();
 	await waitFor(() => {
-		expect(validationCalls()).toHaveLength(3);
+		expect(validationCalls()).toHaveLength(4);
 	});
 	expect(validationCalls().every((url) => url.includes("season=2025-26"))).toBe(
 		true,
@@ -2589,9 +2621,20 @@ test("defaults research to the last complete season early in a live season", asy
 	await waitFor(() => {
 		expect(
 			validationCalls().filter((url) => url.includes("season=2026-27")),
-		).toHaveLength(3);
+		).toHaveLength(4);
 	});
 	expect(screen.getByLabelText("Season")).toHaveValue("2026-27");
+
+	// Switching the Expected Points horizon refetches with the new horizon.
+	const xptsHorizons = within(
+		screen.getByRole("group", { name: "Expected Points Backtest Horizon" }),
+	);
+	fireEvent.click(xptsHorizons.getByRole("button", { name: "3 GW" }));
+	await waitFor(() => {
+		expect(validationCalls().at(-1)).toBe(
+			"/api/players/expected-points-validation?horizon=3&season=2026-27",
+		);
+	});
 
 	// Earlier seasons only request, and wait for, the form backtest.
 	fireEvent.change(screen.getByLabelText("Season"), {
@@ -2607,7 +2650,7 @@ test("defaults research to the last complete season early in a live season", asy
 			screen.getByText("Player Form Signals").closest("section"),
 		).toHaveAttribute("aria-busy", "false");
 	});
-	expect(screen.getAllByText(/Not available for 2024-25/)).toHaveLength(2);
+	expect(screen.getAllByText(/Not available for 2024-25/)).toHaveLength(3);
 
 	fireEvent.click(screen.getByRole("button", { name: "1 GW" }));
 	await waitFor(() => {

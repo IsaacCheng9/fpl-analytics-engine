@@ -1,12 +1,16 @@
 import type {
 	ClubFormValidation,
 	DefconProbabilityValidation,
+	ExpectedPointsSignalValidation,
+	ExpectedPointsValidation,
 	FormValidation,
 } from "../api";
 import {
+	DEFAULT_EXPECTED_POINTS_HORIZON,
 	DEFAULT_FORM_HORIZON,
 	DEFCON_CLUB_EVIDENCE_START_SEASON,
 	EVIDENCE_MIN_LIVE_GW,
+	EXPECTED_POINTS_HORIZONS,
 	FORM_EVIDENCE_START_SEASON,
 	FORM_HORIZONS,
 	seasonHasDefconAndClub,
@@ -87,6 +91,14 @@ const MINUTES_FORECAST_LABELS: Record<string, string> = {
 	season_mpg: "Season Average Only",
 	projected_minutes: "Even Blend (Projected Mins)",
 	window_mpg: "Recent Window Only",
+};
+
+const EXPECTED_POINTS_SIGNAL_LABELS: Record<string, string> = {
+	available_expected_points: "Expected Points (With Availability)",
+	expected_points: "Expected Points (xPts)",
+	ep_next: "FPL ep_next",
+	projected_xgi: "Projected xGI",
+	est_xgi90: "Est. xGI Per 90",
 };
 
 function MetricCard({
@@ -355,8 +367,223 @@ function FormSignalSection({
 	);
 }
 
+function ExpectedPointsSignalTable({
+	rows,
+	topK,
+	topPrefix,
+	nextGameweeks,
+	emptyMessage,
+}: {
+	rows: ExpectedPointsSignalValidation[];
+	topK: number;
+	topPrefix: string;
+	nextGameweeks: string;
+	emptyMessage: string;
+}) {
+	return (
+		<div className="overflow-x-auto rounded-md border border-zinc-200 dark:border-zinc-800">
+			<table className="w-full min-w-[42rem] border-collapse text-sm">
+				<thead className="bg-zinc-100 text-left text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+					<tr>
+						<th className="px-3 py-2 font-medium">Signal</th>
+						<th className="px-3 py-2 font-medium">
+							<span className="flex items-center gap-1">
+								Rank Correlation
+								<InfoTooltip
+									text={`Mean Spearman correlation between the signal and each player's realised FPL points over the ${nextGameweeks}, computed per as-of gameweek. Higher means the signal orders players better.`}
+								/>
+							</span>
+						</th>
+						<th className="px-3 py-2 font-medium">
+							<span className="flex items-center gap-1">
+								Top {topK} {topPrefix} Points
+								<InfoTooltip
+									text={`Mean realised FPL points per player over the ${nextGameweeks} among each signal's top ${topK} picks, averaged across as-of gameweeks.`}
+								/>
+							</span>
+						</th>
+						<th className="px-3 py-2 font-medium">
+							<span className="flex items-center gap-1">
+								DEF vs Attacker Pair Accuracy
+								<InfoTooltip
+									text={`Share of defender-versus-attacker pairs ordered correctly by realised FPL points over the ${nextGameweeks}. 50% is random; higher means the model balances defensive and attacking scoring better.`}
+								/>
+							</span>
+						</th>
+					</tr>
+				</thead>
+				<tbody>
+					{rows.length === 0 ? (
+						<EmptyTableRow columns={4} message={emptyMessage} />
+					) : null}
+					{rows.map((row) => (
+						<tr
+							key={row.signal}
+							className="border-zinc-100 border-t dark:border-zinc-800"
+						>
+							<th className="px-3 py-2 text-left font-medium text-zinc-700 dark:text-zinc-200">
+								{EXPECTED_POINTS_SIGNAL_LABELS[row.signal] ?? row.signal}
+							</th>
+							<td className="px-3 py-2">{fmtNum(row.rank_correlation, 3)}</td>
+							<td className="px-3 py-2">{fmtNum(row.top_points, 1)}</td>
+							<td className="px-3 py-2">{fmtRate(row.pair_accuracy)}</td>
+						</tr>
+					))}
+				</tbody>
+			</table>
+		</div>
+	);
+}
+
+function ExpectedPointsSection({
+	validation,
+	season,
+	hasDefconAndClub,
+	className,
+	isLoading,
+	selectedHorizon,
+	onHorizonChange,
+}: {
+	validation: ExpectedPointsValidation | undefined;
+	season: string;
+	hasDefconAndClub: boolean;
+	className: string;
+	isLoading: boolean;
+	selectedHorizon: number;
+	onHorizonChange: (horizon: number) => void;
+}) {
+	const horizon = validation?.horizon ?? DEFAULT_EXPECTED_POINTS_HORIZON;
+	const isSingleGw = horizon === 1;
+	const nextGameweeks = isSingleGw
+		? "next gameweek"
+		: `next ${horizon} gameweeks`;
+	const followingGameweeks = isSingleGw
+		? "following gameweek"
+		: `following ${horizon} gameweeks`;
+	const topPrefix = isSingleGw ? "Next-GW" : `Next-${horizon}`;
+	const topK = validation?.top_k ?? 11;
+	const signals = validation?.signals ?? [];
+	const epNextSignals = validation?.ep_next_signals ?? [];
+	const xptsRow = signals.find((row) => row.signal === "expected_points");
+	const xgiRow = signals.find((row) => row.signal === "projected_xgi");
+	const firstCompleteGw = 6 + horizon;
+
+	return (
+		<section aria-busy={isLoading} className={className}>
+			<div className="mb-3">
+				<div className="flex flex-wrap items-center justify-between gap-2">
+					<h3 className="font-semibold text-base">
+						Expected Points (xPts) Model
+					</h3>
+					{hasDefconAndClub ? (
+						<fieldset className="flex items-center gap-1">
+							<legend className="sr-only">
+								Expected Points Backtest Horizon
+							</legend>
+							<span
+								aria-hidden="true"
+								className="mr-1 font-medium text-xs text-zinc-500 dark:text-zinc-400"
+							>
+								Horizon
+							</span>
+							{EXPECTED_POINTS_HORIZONS.map((option) => (
+								<button
+									key={option}
+									type="button"
+									aria-pressed={option === selectedHorizon}
+									title={`Score expected points over the next ${option === 1 ? "gameweek" : `${option} gameweeks`}`}
+									className={`cursor-pointer rounded-md px-2.5 py-1 font-medium text-xs focus-visible:outline-2 focus-visible:outline-sky-500 ${
+										option === selectedHorizon
+											? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+											: "text-zinc-700 ring-1 ring-zinc-300 hover:bg-zinc-50 dark:text-zinc-200 dark:ring-zinc-700 dark:hover:bg-zinc-800"
+									}`}
+									onClick={() => onHorizonChange(option)}
+								>
+									{option} GW
+								</button>
+							))}
+						</fieldset>
+					) : null}
+				</div>
+				<p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
+					After each as-of gameweek from GW6, every player with 450+ season
+					minutes is projected across the {nextGameweeks} from point-in-time
+					attacking rates, club xG/xGC, playing-time odds, and calibrated DefCon
+					probabilities, then scored against realised FPL points.
+				</p>
+			</div>
+			{hasDefconAndClub ? (
+				<>
+					<div className="grid gap-3 sm:grid-cols-3">
+						<MetricCard
+							label="xPts Rank Correlation"
+							value={fmtNum(xptsRow?.rank_correlation, 3)}
+							detail={
+								xgiRow?.rank_correlation != null
+									? `vs ${fmtNum(xgiRow.rank_correlation, 3)} Projected xGI`
+									: undefined
+							}
+						/>
+						<MetricCard
+							label={`Top ${topK} ${topPrefix} Points`}
+							value={fmtNum(xptsRow?.top_points, 1)}
+							detail={
+								xgiRow?.top_points != null
+									? `vs ${fmtNum(xgiRow.top_points, 1)} Projected xGI`
+									: undefined
+							}
+						/>
+						<MetricCard
+							label="Predictions"
+							value={fmtNum(validation?.n_predictions, 0)}
+							detail={`${fmtNum(validation?.n_gameweeks, 0)} as-of gameweeks`}
+						/>
+					</div>
+					<div className="mt-4">
+						<ExpectedPointsSignalTable
+							rows={signals}
+							topK={topK}
+							topPrefix={topPrefix}
+							nextGameweeks={nextGameweeks}
+							emptyMessage={`No gameweeks can be scored yet. Each needs the ${followingGameweeks} of results, so results start once GW${firstCompleteGw} is complete.`}
+						/>
+					</div>
+					{epNextSignals.length > 0 ? (
+						<div className="mt-4">
+							<div className="mb-2">
+								<h4 className="font-semibold text-sm">
+									Vs FPL ep_next (Snapshot-Matched Subset)
+								</h4>
+								<p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+									{fmtNum(validation?.ep_next_n_predictions, 0)} predictions
+									across {fmtNum(validation?.ep_next_n_gameweeks, 0)} as-of
+									gameweeks with pre-deadline FPL snapshots. Every signal is
+									evaluated on the exact same player rows.
+								</p>
+							</div>
+							<ExpectedPointsSignalTable
+								rows={epNextSignals}
+								topK={topK}
+								topPrefix="Next-GW"
+								nextGameweeks="next gameweek"
+								emptyMessage="No pre-deadline snapshot comparisons available."
+							/>
+						</div>
+					) : null}
+				</>
+			) : (
+				<UnavailableSeasonNote
+					season={season}
+					reason="Per-fixture match and club data start in 2025-26."
+				/>
+			)}
+		</section>
+	);
+}
+
 export function ModelEvidence({
 	formValidation,
+	expectedPointsValidation,
 	defconValidation,
 	clubValidation,
 	season,
@@ -366,8 +593,11 @@ export function ModelEvidence({
 	onSeasonChange,
 	formHorizon,
 	onFormHorizonChange,
+	expectedPointsHorizon,
+	onExpectedPointsHorizonChange,
 }: {
 	formValidation: FormValidation | undefined;
+	expectedPointsValidation: ExpectedPointsValidation | undefined;
 	defconValidation: DefconProbabilityValidation | undefined;
 	clubValidation: ClubFormValidation[];
 	season: string;
@@ -377,6 +607,8 @@ export function ModelEvidence({
 	onSeasonChange: (season: string) => void;
 	formHorizon: number;
 	onFormHorizonChange: (horizon: number) => void;
+	expectedPointsHorizon: number;
+	onExpectedPointsHorizonChange: (horizon: number) => void;
 }) {
 	const hasDefconAndClub = seasonHasDefconAndClub(season);
 	const clubRows = [...clubValidation].sort((left, right) =>
@@ -420,10 +652,20 @@ export function ModelEvidence({
 					Defaults to the last complete season until the live season reaches GW
 					{EVIDENCE_MIN_LIVE_GW} (halfway), because earlier samples are too
 					small to judge the models. Player form evidence starts in{" "}
-					{FORM_EVIDENCE_START_SEASON}, while DefCon and club evidence start in{" "}
-					{DEFCON_CLUB_EVIDENCE_START_SEASON}.
+					{FORM_EVIDENCE_START_SEASON}, while expected points, DefCon, and club
+					evidence start in {DEFCON_CLUB_EVIDENCE_START_SEASON}.
 				</p>
 			</section>
+
+			<ExpectedPointsSection
+				validation={expectedPointsValidation}
+				season={season}
+				hasDefconAndClub={hasDefconAndClub}
+				className={resultSectionClass}
+				isLoading={isLoadingSeason}
+				selectedHorizon={expectedPointsHorizon}
+				onHorizonChange={onExpectedPointsHorizonChange}
+			/>
 
 			<FormSignalSection
 				validation={formValidation}
