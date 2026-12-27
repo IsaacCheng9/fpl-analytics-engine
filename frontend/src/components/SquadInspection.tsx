@@ -1074,16 +1074,14 @@ function SquadTable({
 											}
 										>
 											<span>{column.label}</span>
-											<span
-												aria-hidden="true"
-												className="text-zinc-400 dark:text-zinc-500"
-											>
-												{activeDirection === "asc"
-													? "^"
-													: activeDirection === "desc"
-														? "v"
-														: ""}
-											</span>
+											{activeDirection !== null ? (
+												<span
+													aria-hidden="true"
+													className="text-zinc-400 dark:text-zinc-500"
+												>
+													{activeDirection === "asc" ? "^" : "v"}
+												</span>
+											) : null}
 										</button>
 									</th>
 								);

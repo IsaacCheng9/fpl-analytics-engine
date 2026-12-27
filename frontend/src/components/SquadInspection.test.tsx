@@ -3659,9 +3659,9 @@ describe("SquadInspection", () => {
 				const header = screen.getByRole("columnheader", { name: label });
 				expect(header).toHaveAttribute("scope", "col");
 				expect(header).toHaveAttribute("aria-sort", "none");
-				expect(
-					within(header).getByRole("button", { name: label }),
-				).toBeInTheDocument();
+				const button = within(header).getByRole("button", { name: label });
+				expect(button).toBeInTheDocument();
+				expect(button.querySelectorAll("span")).toHaveLength(1);
 			}
 
 			const actionHeader = screen.getByRole("columnheader", { name: "Action" });
@@ -3698,6 +3698,7 @@ describe("SquadInspection", () => {
 			fireEvent.click(priceButton);
 			expect(priceHeader).toHaveAttribute("aria-sort", "descending");
 			expect(priceButton).toHaveTextContent("Pricev");
+			expect(priceButton.querySelectorAll("span")).toHaveLength(2);
 			expect(
 				screen.getByRole("button", { name: "Reset order" }),
 			).toBeInTheDocument();
@@ -3736,6 +3737,7 @@ describe("SquadInspection", () => {
 			// Click 3: resets back to default FPL order and hides Reset order.
 			fireEvent.click(priceButton);
 			expect(priceHeader).toHaveAttribute("aria-sort", "none");
+			expect(priceButton.querySelectorAll("span")).toHaveLength(1);
 			expect(
 				screen.queryByRole("button", { name: "Reset order" }),
 			).not.toBeInTheDocument();

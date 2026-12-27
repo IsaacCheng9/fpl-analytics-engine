@@ -831,6 +831,80 @@ describe("squadOverviewSort", () => {
 		).toEqual([2, 3, 4, 5, 6, 7, 1]);
 	});
 
+	test("breaks Flags ties across mixed-tone combinations", () => {
+		const rows = [
+			makeRow({ element: 1, squadPosition: 1, flags: [] }),
+			makeRow({
+				element: 2,
+				squadPosition: 2,
+				flags: [{ label: "Minutes Risk", tone: "risk" }],
+			}),
+			makeRow({
+				element: 3,
+				squadPosition: 3,
+				flags: [
+					{ label: "Minutes Risk", tone: "risk" },
+					{ label: "Card Risk", tone: "watch" },
+				],
+			}),
+			makeRow({
+				element: 4,
+				squadPosition: 4,
+				flags: [
+					{ label: "Minutes Risk", tone: "risk" },
+					{ label: "Good Hold", tone: "good" },
+				],
+			}),
+			makeRow({
+				element: 5,
+				squadPosition: 5,
+				flags: [
+					{ label: "Fixture Risk", tone: "watch" },
+					{ label: "Good Hold", tone: "good" },
+				],
+			}),
+			makeRow({
+				element: 6,
+				squadPosition: 6,
+				flags: [{ label: "Fixture Risk", tone: "watch" }],
+			}),
+			makeRow({
+				element: 7,
+				squadPosition: 7,
+				flags: [
+					{ label: "Fixture Risk", tone: "watch" },
+					{ label: "Review", tone: "neutral" },
+				],
+			}),
+			makeRow({
+				element: 8,
+				squadPosition: 8,
+				flags: [
+					{ label: "Injured", tone: "risk" },
+					{ label: "Minutes Risk", tone: "risk" },
+				],
+			}),
+		];
+
+		// Desc: [risk, risk] > [risk, watch] > [risk] > [risk, good] > [watch, neutral] > [watch] > [watch, good], empty last.
+		expect(
+			sortSquadOverviewRows(
+				rows,
+				{ column: "flags", direction: "desc" },
+				defaultContext,
+			).map((r) => r.pick.element),
+		).toEqual([8, 3, 2, 4, 7, 6, 5, 1]);
+
+		// Asc: [watch, good] < [watch] < [watch, neutral] < [risk, good] < [risk] < [risk, watch] < [risk, risk], empty last.
+		expect(
+			sortSquadOverviewRows(
+				rows,
+				{ column: "flags", direction: "asc" },
+				defaultContext,
+			).map((r) => r.pick.element),
+		).toEqual([5, 6, 7, 4, 2, 3, 8, 1]);
+	});
+
 	test("breaks ties deterministically by squad_position ascending then element ascending", () => {
 		const rows = [
 			makeRow({
@@ -997,5 +1071,67 @@ describe("squadOverviewSort", () => {
 				stripEndGw: 38,
 			}),
 		).toBeNull();
+	});
+
+	test("handles fixturesStripAvgFdr unanchored strip windows and empty next_fixtures fallbacks", () => {
+		const unanchoredContext: SquadOverviewSortContext = { nextGw: null };
+
+		// Unanchored window derives startGw from the earliest known GW and spans 5 GWs.
+		const unanchoredFixtures = makeCurrent({
+			element: 1,
+			avg_fdr: 4.5,
+			next_fixtures: [
+				makeFixture(11, 2),
+				makeFixture(12, 4),
+				makeFixture(16, 5), // Outside derived GW11-15 window.
+			],
+		});
+		expect(fixturesStripAvgFdr(unanchoredFixtures, unanchoredContext)).toBe(3);
+
+		// Earlier scheduled_fixture_gws anchors the derived unanchored window start.
+		const unanchoredWithEarlierScheduled = makeCurrent({
+			element: 2,
+			avg_fdr: 4.5,
+			next_fixtures: [makeFixture(11, 2), makeFixture(15, 4)],
+			scheduled_fixture_gws: [10, 11, 15],
+		});
+		expect(
+			fixturesStripAvgFdr(unanchoredWithEarlierScheduled, unanchoredContext),
+		).toBe(2);
+
+		// Empty next_fixtures with empty scheduled_fixture_gws returns null in both anchored and unanchored contexts.
+		const emptyScheduled = makeCurrent({
+			element: 3,
+			avg_fdr: 2.5,
+			next_fixtures: [],
+			scheduled_fixture_gws: [],
+		});
+		expect(fixturesStripAvgFdr(emptyScheduled, defaultContext)).toBeNull();
+		expect(fixturesStripAvgFdr(emptyScheduled, unanchoredContext)).toBeNull();
+
+		// Empty next_fixtures with out-of-window scheduled_fixture_gws returns null when anchored,
+		// and falls back to avg_fdr when unanchored.
+		const outOfWindowScheduled = makeCurrent({
+			element: 4,
+			avg_fdr: 2.5,
+			next_fixtures: [],
+			scheduled_fixture_gws: [16],
+		});
+		expect(
+			fixturesStripAvgFdr(outOfWindowScheduled, defaultContext),
+		).toBeNull();
+		expect(fixturesStripAvgFdr(outOfWindowScheduled, unanchoredContext)).toBe(
+			2.5,
+		);
+
+		// Empty next_fixtures with in-window scheduled_fixture_gws falls back to avg_fdr.
+		const inWindowScheduled = makeCurrent({
+			element: 5,
+			avg_fdr: 2.5,
+			next_fixtures: [],
+			scheduled_fixture_gws: [11, 12],
+		});
+		expect(fixturesStripAvgFdr(inWindowScheduled, defaultContext)).toBe(2.5);
+		expect(fixturesStripAvgFdr(inWindowScheduled, unanchoredContext)).toBe(2.5);
 	});
 });
