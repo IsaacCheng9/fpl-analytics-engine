@@ -153,10 +153,10 @@ def purchase_costs(
 ) -> dict[int, int]:
     """Work out what an entry paid for each player it owns.
 
-    Ignore Free Hit transfers, since that squad is reverted, and only trust a
-    purchase made after the latest Wildcard. A player who was never bought has
-    been held since GW1, so use their starting price, but only for an entry
-    that began in GW1 and has not played a Wildcard.
+    Ignore Free Hit transfers, since that squad is reverted; Wildcard transfers
+    appear in the public transfer log with their exact purchase cost. A player
+    who was never bought has been held since GW1, so use their starting price
+    when the entry began in GW1.
 
     Args:
         elements: Players in the entry's permanent squad.
@@ -169,9 +169,6 @@ def purchase_costs(
         Purchase prices in tenths of a million, omitting unknown ones.
     """
     free_hit_gws = {chip.event for chip in chips if chip.name == FREE_HIT}
-    wildcard_gw = max(
-        (chip.event for chip in chips if chip.name == WILDCARD), default=None
-    )
     latest: dict[int, Transfer] = {}
     for transfer in transfers:
         if transfer.event in free_hit_gws:
@@ -184,9 +181,8 @@ def purchase_costs(
     for element in elements:
         bought = latest.get(element)
         if bought is not None:
-            if wildcard_gw is None or bought.event > wildcard_gw:
-                costs[element] = bought.cost
-        elif wildcard_gw is None and first_gw == 1 and element in start_costs:
+            costs[element] = bought.cost
+        elif first_gw == 1 and element in start_costs:
             costs[element] = start_costs[element]
     return costs
 

@@ -703,6 +703,38 @@ def test_fpl_team_reports_prices_chips_and_free_transfers(client: TestClient) ->
     assert body["permanent_picks_gw"] is None
 
 
+def test_fpl_team_prices_wildcard_purchases_and_held_gw1_originals(
+    client: TestClient,
+) -> None:
+    _serve_squad(
+        {4: {"picks": _finalised_picks()}},
+        transfers=[
+            _bought(1, 3, 51),
+            _bought(2, 4, 57),
+            _bought(3, 2, 60),
+        ],
+        history=_entry_history(chips=[("freehit", 2), ("wildcard", 3)]),
+    )
+
+    body = client.get("/fpl-team/123").json()
+
+    prices = {
+        pick["element"]: (pick["purchase_price"], pick["selling_price"])
+        for pick in body["picks"]
+    }
+    # Bought on the GW3 Wildcard at 5.1m, now 5.5m -> 5.3m selling price.
+    assert prices[1] == (5.1, 5.3)
+    # Bought after the Wildcard at 5.7m, now 5.5m -> takes the full fall.
+    assert prices[2] == (5.7, 5.5)
+    # GW2 Free Hit transfer is ignored, so GW1 start price 5.0m still applies
+    # through the GW3 Wildcard -> 5.2m selling price.
+    assert prices[3] == (5.0, 5.2)
+    # GW1 original held through the Wildcard with no transfers -> 5.0m / 5.2m.
+    assert prices[4] == (5.0, 5.2)
+    # Player 15 has no recorded price change since GW1.
+    assert prices[15] == (None, None)
+
+
 def test_fpl_team_recovers_permanent_squad_after_free_hit(client: TestClient) -> None:
     # Element 4 was auto-subbed on for the captain (14) in the permanent squad.
     permanent = _finalised_picks(captain=14)

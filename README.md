@@ -429,9 +429,11 @@ non-commercial use.
   the previous gameweek's squad (`permanent_picks`) instead. If FPL cannot serve
   it, the dashboard warns that the picks are temporary.
 - **Selling prices** – FPL only shows managers their own, so they are rebuilt from
-  public transfers and GW1 prices, keeping half of any rise rounded down to £0.1m.
-  Players held through a Wildcard have no confirmed purchase price, so their
-  selling price stays null and the dashboard estimates it from the market price.
+  public transfers (including Wildcard transfers, excluding reverted Free Hit
+  transfers) and GW1 prices, keeping half of any rise rounded down to £0.1m. When
+  public data cannot confirm a purchase price – such as for original players in a
+  late-entry squad – the selling price stays null and the dashboard estimates it
+  from the market price.
 - **Chips and free transfers** – chips come in two sets, with the first expiring
   at the GW19 deadline. Free transfers are estimated from past transfers: up to
   five roll over, and a Wildcard or Free Hit gameweek leaves the count unchanged.

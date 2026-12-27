@@ -72,12 +72,16 @@ def test_purchase_costs_ignore_free_hit_transfers() -> None:
     assert costs == {1: 50, 3: 80}
 
 
-def test_purchase_costs_only_trust_transfers_after_latest_wildcard() -> None:
+def test_purchase_costs_include_wildcard_transfers_and_held_gw1_originals() -> None:
     transfers = [_transfer(1, 7, 58), _transfer(3, 6, 80), _transfer(4, 5, 45)]
     chips = [ChipPlay("wildcard", 2), ChipPlay("wildcard", 6)]
 
-    # Player 2 was never bought, but could have been rebought on a Wildcard.
-    assert _purchase_costs([1, 2, 3, 4], transfers, chips) == {1: 58}
+    # Player 1 was bought after the GW6 Wildcard, player 3 on the GW6 Wildcard,
+    # player 4 before it, and player 2 was held since GW1 through both.
+    costs = _purchase_costs([1, 2, 3, 4], transfers, chips)
+    assert costs == {1: 58, 2: 60, 3: 80, 4: 45}
+    assert squad.selling_cost(costs[3], 85) == 82
+    assert squad.selling_cost(costs[2], 65) == 62
 
 
 @pytest.mark.parametrize("first_gw", [None, 5])

@@ -451,7 +451,8 @@ class FplTeamPick(BaseModel):
         default=None,
         description=(
             "Price paid in millions, or null when public data cannot confirm "
-            "it, such as for players held through a Wildcard."
+            "it, such as for original players in a late-entry squad or "
+            "temporary Free Hit picks."
         ),
     )
     selling_price: float | None = Field(
