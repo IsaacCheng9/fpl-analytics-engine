@@ -4,6 +4,7 @@ import {
 	QueryClientProvider,
 } from "@tanstack/react-query";
 import {
+	act,
 	fireEvent,
 	render,
 	screen,
@@ -14,7 +15,7 @@ import type { ComponentProps, ReactNode } from "react";
 import { beforeEach, expect, test, vi } from "vitest";
 import App from "./App";
 import type { CurrentPlayerContext } from "./api";
-import { LIVE_OVERLAY_STALE_TIME_MS } from "./queryClient";
+import { createQueryClient, LIVE_OVERLAY_STALE_TIME_MS } from "./queryClient";
 
 const playerPanelFailure = vi.hoisted(() => ({ enabled: false }));
 
@@ -1065,6 +1066,38 @@ test("surfaces active filters with reset controls and presets", async () => {
 	expect(screen.queryByText("Active Filters")).not.toBeInTheDocument();
 });
 
+test("applies each filter preset from a clean slate", async () => {
+	render(withProviders(<App />));
+	await screen.findByText("Haaland");
+	openMoreFilters();
+
+	const presetParams = (name: string) => {
+		fireEvent.click(screen.getByRole("button", { name }));
+		return Object.fromEntries(new URLSearchParams(window.location.search));
+	};
+	const nailed = {
+		min_minutes: "270",
+		min_mins_app: "70",
+		min_start_pct: "80",
+	};
+	expect(presetParams("Nailed Starters")).toEqual(nailed);
+	fireEvent.click(screen.getByLabelText("Penalties Only"));
+	expect(presetParams("Value Attack")).toEqual({
+		max_price: "7.5",
+		min_window_xgi90: "0.35",
+		min_season_xgi90: "0.25",
+	});
+	expect(presetParams("Differentials")).toEqual({
+		max_owned: "10",
+		min_window_xgi90: "0.3",
+	});
+	expect(presetParams("Fixture Swing")).toEqual({
+		max_fdr: "3",
+		min_window_xgi90: "0.25",
+	});
+	expect(presetParams("Nailed Starters")).toEqual(nailed);
+});
+
 test("keeps the current page when shortlisting and resets it when searching", async () => {
 	const manyPlayers = Array.from({ length: 60 }, (_, index) => ({
 		...formRows[0],
@@ -1111,7 +1144,7 @@ test("retains the page-size choice across filters and table remounts", async () 
 			screen.getAllByRole("combobox", { name: "Rows Per Page" })[0],
 		).toHaveValue("10"),
 	);
-	fireEvent.click(screen.getByRole("button", { name: "Club Form" }));
+	fireEvent.click(screen.getByRole("tab", { name: "Club Form" }));
 	await waitFor(() =>
 		expect(
 			screen.getAllByRole("combobox", { name: "Rows Per Page" })[0],
@@ -1123,7 +1156,7 @@ test("retains the page-size choice across filters and table remounts", async () 
 			target: { value: "all" },
 		},
 	);
-	fireEvent.click(screen.getByRole("button", { name: "Attacking Form" }));
+	fireEvent.click(screen.getByRole("tab", { name: "Attacking Form" }));
 	await waitFor(() =>
 		expect(
 			screen.getAllByRole("combobox", { name: "Rows Per Page" })[0],
@@ -1768,7 +1801,7 @@ test("finds replacements from squad inspection with position, price plus bank, a
 	expect(within(table).queryByText("Salah")).not.toBeInTheDocument();
 	expect(within(table).queryByText("Haaland")).not.toBeInTheDocument();
 
-	expect(screen.getByRole("button", { name: "Attacking Form" })).toHaveClass(
+	expect(screen.getByRole("tab", { name: "Attacking Form" })).toHaveClass(
 		"bg-zinc-900",
 	);
 	expect(screen.getByLabelText("Position")).toHaveValue("MID");
@@ -2102,6 +2135,53 @@ test("swaps compared players and opens player detail from a compare column heade
 	expect(params.get("player")).toBe("2");
 });
 
+test.each([
+	["a historical cutoff", "&compare_as_of_gw=20", "20", "20"],
+	["the latest gameweek over a historical table", "&as_of_gw=30", "latest", ""],
+])("carries Compare's window and cutoff into Player Detail for %s", async (_label, query, urlCutoff, selectedCutoff) => {
+	window.history.replaceState(
+		null,
+		"",
+		`/?compare=1&compare_a=1&compare_b=2&compare_window=12${query}`,
+	);
+	render(
+		<QueryClientProvider client={createQueryClient()}>
+			<App />
+		</QueryClientProvider>,
+	);
+
+	const compareDialog = await screen.findByRole("dialog", {
+		name: "Compare Players",
+	});
+	expect(within(compareDialog).getByLabelText("As Of GW")).toHaveValue(
+		selectedCutoff,
+	);
+	const saka = await within(compareDialog).findByRole("button", {
+		name: "Saka",
+	});
+	const detailRequests = () =>
+		vi
+			.mocked(fetch)
+			.mock.calls.map(([input]) => String(input))
+			.filter((url) => url.includes("/players/2?"));
+	expect(detailRequests()).toHaveLength(1);
+	fireEvent.click(saka);
+
+	const detail = await screen.findByRole("dialog", { name: "Saka" });
+	expect(
+		within(detail).getByLabelText("Rolling Window (Gameweeks)"),
+	).toHaveValue("12");
+	const params = new URLSearchParams(window.location.search);
+	expect(params.get("player_window")).toBe("12");
+	expect(params.get("player_as_of_gw")).toBe(urlCutoff);
+	expect(detailRequests()).toHaveLength(1);
+
+	fireEvent.click(within(detail).getByRole("button", { name: "Close" }));
+	await waitFor(() => {
+		expect(window.location.search).not.toContain("player");
+	});
+});
+
 test("hides stale comparison rows while a new as-of context is loading", async () => {
 	render(withProviders(<App />));
 	await waitFor(() => {
@@ -2135,6 +2215,103 @@ test("hides stale comparison rows while a new as-of context is loading", async (
 		).toBeInTheDocument();
 	});
 	expect(within(dialog).queryByText("Window xGI")).not.toBeInTheDocument();
+});
+
+test("keeps a selected Compare player whose first appearance is after the cutoff", async () => {
+	vi.mocked(fetch).mockImplementation((input) => {
+		const params = new URL(String(input), "http://test").searchParams;
+		const url = String(input);
+		const beforeDebut = params.get("as_of_gw") === "3";
+		if (beforeDebut && url.includes("/players/form?")) {
+			return Promise.resolve(
+				Response.json(broadFormRows.filter((row) => row.element !== 3)),
+			);
+		}
+		if (beforeDebut && url.includes("/players/3?")) {
+			return Promise.resolve(
+				Response.json({
+					...playerDetails[3],
+					team_name: null,
+					gameweeks: [],
+					seasons: [],
+				}),
+			);
+		}
+		return mockApiFetch(input);
+	});
+	window.history.replaceState(null, "", "/?compare=1&compare_a=3&compare_b=2");
+	render(withProviders(<App />));
+
+	const dialog = await screen.findByRole("dialog", { name: "Compare Players" });
+	await within(dialog).findByRole("button", { name: "Haaland" });
+	fireEvent.change(within(dialog).getByLabelText("As Of GW"), {
+		target: { value: "3" },
+	});
+
+	expect(
+		await within(dialog).findByText("No gameweek data by GW 3"),
+	).toBeInTheDocument();
+	expect(within(dialog).getByLabelText("First Player")).toHaveValue(
+		"Haaland - No Team - FWD",
+	);
+	const params = new URLSearchParams(window.location.search);
+	expect(params.get("compare_a")).toBe("3");
+	expect(params.get("compare_b")).toBe("2");
+});
+
+test("clears an invalid Compare URL player ID on 404 and fills from defaults when available", async () => {
+	vi.mocked(fetch).mockImplementation((input) => {
+		if (String(input).includes("/players/999999?")) {
+			return Promise.resolve(
+				new Response(JSON.stringify({ detail: "Player not found" }), {
+					status: 404,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+		}
+		return mockApiFetch(input);
+	});
+	window.history.replaceState(
+		null,
+		"",
+		"/?compare=1&compare_a=999999&compare_b=2",
+	);
+	const view = render(withProviders(<App />));
+
+	const dialog = await screen.findByRole("dialog", { name: "Compare Players" });
+	expect(
+		await within(dialog).findByText("Select two players to compare."),
+	).toBeInTheDocument();
+	expect(within(dialog).getByLabelText("First Player")).toHaveValue("");
+	expect(within(dialog).getByLabelText("Second Player")).toHaveValue(
+		"Saka - Arsenal - MID",
+	);
+	let params = new URLSearchParams(window.location.search);
+	expect(params.get("compare_a")).toBeNull();
+	expect(params.get("compare_b")).toBe("2");
+
+	view.unmount();
+
+	window.history.replaceState(
+		null,
+		"",
+		"/?compare=1&compare_a=999999&compare_b=2&shortlist=1,2",
+	);
+	render(withProviders(<App />));
+
+	const reloaded = await screen.findByRole("dialog", {
+		name: "Compare Players",
+	});
+	await within(reloaded).findByRole("button", { name: "Mbeumo" });
+	expect(within(reloaded).getByLabelText("First Player")).toHaveValue(
+		"Mbeumo - Man Utd - MID",
+	);
+	expect(within(reloaded).getByLabelText("Second Player")).toHaveValue(
+		"Saka - Arsenal - MID",
+	);
+	params = new URLSearchParams(window.location.search);
+	expect(params.get("compare_a")).toBe("1");
+	expect(params.get("compare_b")).toBe("2");
 });
 
 test("initialises the player compare panel from the URL", async () => {
@@ -2947,7 +3124,7 @@ test("limits the default window and min games to gameweeks played", async () => 
 		screen.queryByText(/covers every gameweek up to GW4/),
 	).not.toBeInTheDocument();
 
-	fireEvent.click(screen.getByRole("button", { name: "DefCon Probability" }));
+	fireEvent.click(screen.getByRole("tab", { name: "DefCon Probability" }));
 
 	expect(await screen.findByLabelText("Min Games")).toHaveValue(3);
 	await waitFor(() => {
@@ -3311,13 +3488,13 @@ test("hides Reset Transfer Filters on DefCon Probability when only Min Minutes i
 		screen.getByRole("button", { name: "Reset Transfer Filters" }),
 	).toBeInTheDocument();
 
-	fireEvent.click(screen.getByRole("button", { name: "DefCon Probability" }));
+	fireEvent.click(screen.getByRole("tab", { name: "DefCon Probability" }));
 	await screen.findByRole("table");
 	expect(
 		screen.queryByRole("button", { name: "Reset Transfer Filters" }),
 	).not.toBeInTheDocument();
 
-	fireEvent.click(screen.getByRole("button", { name: "Attacking Form" }));
+	fireEvent.click(screen.getByRole("tab", { name: "Attacking Form" }));
 	await screen.findByRole("table");
 	expect(
 		screen.getByRole("button", { name: "Reset Transfer Filters" }),
@@ -3333,11 +3510,136 @@ test("restores dashboard state and the team ID draft on back navigation", async 
 	window.history.replaceState(null, "", "/?tab=defcon&window=4&fpl_team=123");
 	fireEvent(window, new PopStateEvent("popstate"));
 
-	expect(
-		await screen.findByRole("button", { name: "DefCon Form" }),
-	).toHaveClass("bg-zinc-900");
+	expect(await screen.findByRole("tab", { name: "DefCon Form" })).toHaveClass(
+		"bg-zinc-900",
+	);
 	expect(screen.getByLabelText("Window size in gameweeks")).toHaveValue(4);
 	expect(screen.getByLabelText("FPL Team ID")).toHaveValue(123);
+});
+
+test("exposes the dashboard views as a tab list", async () => {
+	render(withProviders(<App />));
+	const tabs = within(
+		await screen.findByRole("tablist", { name: "Dashboard Views" }),
+	).getAllByRole("tab");
+	expect(tabs).toHaveLength(5);
+	const selected = () =>
+		screen
+			.getAllByRole("tab", { selected: true })
+			.map((tab) => tab.textContent);
+	expect(selected()).toEqual(["Attacking Form"]);
+	fireEvent.click(screen.getByRole("tab", { name: "Club Form" }));
+	expect(selected()).toEqual(["Club Form"]);
+});
+
+// jsdom traverses history asynchronously and fires popstate when it lands.
+async function goBack(search: string) {
+	act(() => window.history.back());
+	await waitFor(() => expect(window.location.search).toBe(search));
+}
+
+test("adds history entries for view changes but not for filter edits", async () => {
+	render(withProviders(<App />));
+	await screen.findByText("Haaland");
+	const initialLength = window.history.length;
+
+	const search = screen.getByPlaceholderText("e.g. Saka");
+	for (const value of ["M", "Mb", "Mbe"]) {
+		fireEvent.change(search, { target: { value } });
+	}
+	fireEvent.change(screen.getByLabelText("Position"), {
+		target: { value: "MID" },
+	});
+	expect(window.history.length).toBe(initialLength);
+
+	fireEvent.click(screen.getByRole("tab", { name: "DefCon Form" }));
+	expect(window.history.length).toBe(initialLength + 1);
+	fireEvent.click(within(await screen.findByRole("table")).getByText("Mbeumo"));
+	await screen.findByRole("dialog", { name: "Mbeumo" });
+	expect(window.history.length).toBe(initialLength + 2);
+
+	await goBack("?tab=defcon&q=Mbe&position=MID");
+	await waitFor(() => {
+		expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+	});
+	await goBack("?q=Mbe&position=MID");
+	await waitFor(() => {
+		expect(screen.getByRole("tab", { name: "Attacking Form" })).toHaveClass(
+			"bg-zinc-900",
+		);
+	});
+
+	// Restoring entries leaves the forward history intact.
+	act(() => window.history.go(2));
+	expect(
+		await screen.findByRole("dialog", { name: "Mbeumo" }),
+	).toBeInTheDocument();
+	expect(window.history.length).toBe(initialLength + 2);
+});
+
+test("preserves off-tab Attacking Form filters across browser back navigation", async () => {
+	render(withProviders(<App />));
+	await screen.findByText("Haaland");
+
+	openMoreFilters();
+	fireEvent.change(screen.getByLabelText("Min Window xGI/90"), {
+		target: { value: "0.3" },
+	});
+	expect(
+		new URLSearchParams(window.location.search).get("min_window_xgi90"),
+	).toBe("0.3");
+
+	fireEvent.click(screen.getByRole("tab", { name: "DefCon Form" }));
+	await screen.findByRole("table");
+	expect(window.location.search).toBe("?tab=defcon");
+
+	fireEvent.click(within(screen.getByRole("table")).getByText("Mbeumo"));
+	await screen.findByRole("dialog", { name: "Mbeumo" });
+	expect(window.location.search).toBe("?tab=defcon&player=1");
+
+	await goBack("?tab=defcon");
+	await waitFor(() => {
+		expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+	});
+
+	fireEvent.click(screen.getByRole("tab", { name: "Attacking Form" }));
+	await screen.findByRole("table");
+	expect(
+		new URLSearchParams(window.location.search).get("min_window_xgi90"),
+	).toBe("0.3");
+	expect(screen.getByLabelText("Min Window xGI/90")).toHaveValue(0.3);
+});
+
+test("steps back from Player Detail to Compare and from a replacement search to Squad View", async () => {
+	window.history.replaceState(null, "", "/?fpl_team=123&squad_view=1");
+	render(withProviders(<App />));
+	fireEvent.click(
+		await screen.findByRole("button", { name: "Find replacement for Saka" }),
+	);
+	await screen.findByRole("status");
+	const replacementSearch = window.location.search;
+	fireEvent.click(screen.getByRole("button", { name: "Compare Players" }));
+	const compare = await screen.findByRole("dialog", {
+		name: "Compare Players",
+	});
+	fireEvent.click(await within(compare).findByRole("button", { name: "Saka" }));
+	await screen.findByRole("dialog", { name: "Saka" });
+
+	act(() => window.history.back());
+	expect(
+		await screen.findByRole("dialog", { name: "Compare Players" }),
+	).toBeInTheDocument();
+	await goBack(replacementSearch);
+	await waitFor(() => {
+		expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+	});
+	expect(screen.getByRole("status")).toHaveTextContent(
+		"Finding replacements for Saka",
+	);
+	await goBack("?fpl_team=123&squad_view=1");
+	expect(
+		await screen.findByText("Next-GW Squad Inspection"),
+	).toBeInTheDocument();
 });
 
 test("explains an empty club-form backtest instead of showing bare headers", async () => {
@@ -3413,12 +3715,12 @@ test("keeps the table sort in the URL and clears it when switching tabs", async 
 	// Mbeumo is the cheapest of the three fixture players.
 	expect(firstPlayer()).toHaveTextContent("Mbeumo");
 
-	fireEvent.click(screen.getByRole("button", { name: "DefCon Form" }));
+	fireEvent.click(screen.getByRole("tab", { name: "DefCon Form" }));
 	await waitFor(() => {
 		expect(new URLSearchParams(window.location.search).get("sort")).toBeNull();
 	});
 
-	fireEvent.click(screen.getByRole("button", { name: "Attacking Form" }));
+	fireEvent.click(screen.getByRole("tab", { name: "Attacking Form" }));
 	await waitFor(() => {
 		expect(
 			within(screen.getByRole("table")).getByText("Haaland"),
@@ -3865,20 +4167,6 @@ test("compares replacement candidates directly against the outgoing squad player
 		).not.toBeInTheDocument();
 	});
 
-	// Switching to All Players still suppresses self-compare on Saka's own row.
-	fireEvent.click(screen.getByRole("button", { name: "All" }));
-	await waitFor(() => {
-		expect(
-			within(screen.getByRole("table")).getByText("Saka"),
-		).toBeInTheDocument();
-	});
-	expect(
-		screen.queryByRole("button", { name: "Compare Saka with Saka" }),
-	).not.toBeInTheDocument();
-	expect(
-		screen.getByRole("button", { name: "Compare Saka with Mbeumo" }),
-	).toBeInTheDocument();
-
 	// Dismiss hides the replacement banner and Compare buttons without wiping filters.
 	fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
 	expect(screen.queryByRole("status")).not.toBeInTheDocument();
@@ -3905,8 +4193,8 @@ test("compares replacement candidates directly against the outgoing squad player
 		screen.getByRole("button", { name: "Find replacement for Saka" }),
 	);
 	await screen.findByRole("status");
-	fireEvent.click(screen.getByRole("button", { name: "Club Form" }));
-	fireEvent.click(screen.getByRole("button", { name: "Attacking Form" }));
+	fireEvent.click(screen.getByRole("tab", { name: "Club Form" }));
+	fireEvent.click(screen.getByRole("tab", { name: "Attacking Form" }));
 	await waitFor(() => {
 		expect(
 			within(screen.getByRole("table")).getByText("Gordon"),
@@ -3922,6 +4210,160 @@ test("compares replacement candidates directly against the outgoing squad player
 	await screen.findByRole("status");
 	fireEvent.click(screen.getByRole("button", { name: "Clear Active Filters" }));
 	expect(screen.queryByRole("status")).not.toBeInTheDocument();
+});
+
+test("flags present-day filters only while viewing a historical gameweek", async () => {
+	window.history.replaceState(
+		null,
+		"",
+		"/?as_of_gw=30&fpl_team=123&squad=owned&max_owned=30&exclude_unavailable=1&penalties_only=1&max_price=9",
+	);
+	render(withProviders(<App />));
+
+	const notice = await screen.findByRole("note");
+	expect(notice).toHaveTextContent(
+		"Ownership %, Exclude Unavailable, Penalties Only, In Picks use present-day FPL data, not the state at GW 30.",
+	);
+
+	// Research and Club Form ignore these filters, so they need no notice.
+	fireEvent.click(screen.getByRole("tab", { name: "Club Form" }));
+	expect(screen.queryByRole("note")).not.toBeInTheDocument();
+	fireEvent.click(screen.getByRole("tab", { name: "DefCon Form" }));
+	expect(screen.getByRole("note")).toBeInTheDocument();
+
+	fireEvent.change(screen.getByLabelText("As Of GW"), {
+		target: { value: "" },
+	});
+	expect(screen.queryByRole("note")).not.toBeInTheDocument();
+});
+
+test("does not flag point-in-time filters on a historical gameweek", async () => {
+	window.history.replaceState(null, "", "/?as_of_gw=30&max_price=9&max_fdr=3");
+	render(withProviders(<App />));
+	await screen.findByRole("button", { name: /FDR <= 3/ });
+	expect(screen.queryByRole("note")).not.toBeInTheDocument();
+});
+
+test("restores replacement mode and its selling price from the URL", async () => {
+	window.history.replaceState(
+		null,
+		"",
+		"/?fpl_team=123&bank=1.5&squad=not-owned&position=MID&max_price=11&replace=2&sell=9.5",
+	);
+	render(withProviders(<App />));
+
+	const banner = await screen.findByRole("status");
+	expect(banner).toHaveTextContent(
+		"Finding replacements for Saka up to \u00a311.0m",
+	);
+	const sellingPrice = within(banner).getByLabelText(/Selling Price/);
+	expect(sellingPrice).toHaveDisplayValue("9.5");
+
+	// The market price is the default, so resetting to it drops the parameter.
+	fireEvent.click(within(banner).getByRole("button", { name: "Reset" }));
+	expect(sellingPrice).toHaveDisplayValue("10.0");
+	let params = new URLSearchParams(window.location.search);
+	expect(params.get("replace")).toBe("2");
+	expect(params.get("sell")).toBeNull();
+	expect(params.get("max_price")).toBe("11.5");
+
+	fireEvent.click(within(banner).getByRole("button", { name: "Dismiss" }));
+	params = new URLSearchParams(window.location.search);
+	expect(params.get("replace")).toBeNull();
+	expect(params.get("max_price")).toBe("11.5");
+});
+
+test("drops a restored replacement once the squad no longer holds the player", async () => {
+	window.history.replaceState(
+		null,
+		"",
+		"/?fpl_team=123&squad=not-owned&position=MID&replace=3",
+	);
+	render(withProviders(<App />));
+
+	await waitFor(() => {
+		expect(window.location.search).not.toContain("replace");
+	});
+	expect(screen.queryByRole("status")).not.toBeInTheDocument();
+});
+
+test("keeps the replacement budget when applying a filter preset", async () => {
+	window.history.replaceState(
+		null,
+		"",
+		"/?fpl_team=123&bank=0&squad=not-owned&position=MID&max_price=6&replace=2&sell=6",
+	);
+	render(withProviders(<App />));
+	await screen.findByRole("status");
+	openMoreFilters();
+
+	for (const name of ["Value Attack", "Nailed Starters"]) {
+		fireEvent.click(screen.getByRole("button", { name }));
+		expect(screen.getByLabelText("Max Price")).toHaveValue(6);
+	}
+	expect(screen.getByRole("status")).toBeInTheDocument();
+});
+
+test("preserves a restored replacement budget when a preset is clicked before squad context loads", async () => {
+	vi.mocked(fetch).mockImplementation((input) => {
+		if (String(input).includes("/players/current-context")) {
+			return new Promise<Response>(() => {});
+		}
+		return mockApiFetch(input);
+	});
+	window.history.replaceState(
+		null,
+		"",
+		"/?fpl_team=123&bank=0&squad=not-owned&position=MID&max_price=6&replace=2&sell=6",
+	);
+	render(withProviders(<App />));
+	await screen.findByRole("table");
+	expect(screen.queryByRole("status")).not.toBeInTheDocument();
+	openMoreFilters();
+
+	for (const name of ["Nailed Starters", "Value Attack"]) {
+		fireEvent.click(screen.getByRole("button", { name }));
+		expect(screen.getByLabelText("Max Price")).toHaveValue(6);
+		expect(new URLSearchParams(window.location.search).get("max_price")).toBe(
+			"6",
+		);
+	}
+});
+
+test.each([
+	[
+		"the position filter changes",
+		() =>
+			fireEvent.change(screen.getByLabelText("Position"), {
+				target: { value: "DEF" },
+			}),
+	],
+	[
+		"the position chip is cleared",
+		() => fireEvent.click(screen.getByRole("button", { name: /Position MID/ })),
+	],
+	[
+		"ownership switches to all players",
+		() => fireEvent.click(screen.getByRole("button", { name: "All" })),
+	],
+	[
+		"ownership switches to owned players",
+		() => fireEvent.click(screen.getByRole("button", { name: "In Picks (2)" })),
+	],
+])("exits replacement mode when %s", async (_label, contradict) => {
+	window.history.replaceState(
+		null,
+		"",
+		"/?fpl_team=123&squad=not-owned&position=MID&replace=2&sell=9",
+	);
+	render(withProviders(<App />));
+	await screen.findByRole("status");
+
+	contradict();
+	expect(screen.queryByRole("status")).not.toBeInTheDocument();
+	const params = new URLSearchParams(window.location.search);
+	expect(params.get("replace")).toBeNull();
+	expect(params.get("sell")).toBeNull();
 });
 
 test("keeps an outgoing squad player without form history selected in Compare-from-Replace", async () => {
@@ -5268,7 +5710,7 @@ test("preserves replacement banner, club limit, and live price filter across Def
 	});
 
 	// Switching to DefCon Form preserves the banner and 3-club exclusion.
-	fireEvent.click(screen.getByRole("button", { name: "DefCon Form" }));
+	fireEvent.click(screen.getByRole("tab", { name: "DefCon Form" }));
 	await waitFor(() => {
 		expect(screen.getByRole("status")).toHaveTextContent(
 			"3-club limit: Liverpool excluded",
@@ -5279,7 +5721,7 @@ test("preserves replacement banner, club limit, and live price filter across Def
 	});
 
 	// Switching to DefCon Probability also preserves the banner and exclusion.
-	fireEvent.click(screen.getByRole("button", { name: "DefCon Probability" }));
+	fireEvent.click(screen.getByRole("tab", { name: "DefCon Probability" }));
 	await waitFor(() => {
 		expect(screen.getByRole("status")).toHaveTextContent(
 			"3-club limit: Liverpool excluded",
@@ -5290,7 +5732,7 @@ test("preserves replacement banner, club limit, and live price filter across Def
 	});
 
 	// Switching to a non-player tab (Club Form) clears replacement mode.
-	fireEvent.click(screen.getByRole("button", { name: "Club Form" }));
+	fireEvent.click(screen.getByRole("tab", { name: "Club Form" }));
 	await waitFor(() => {
 		expect(screen.queryByRole("status")).not.toBeInTheDocument();
 	});

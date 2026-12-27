@@ -164,6 +164,36 @@ test("uses the historical season's latest cutoff and restores the current cutoff
 	expect(screen.getByText(/As Of GW 2/)).toBeInTheDocument();
 });
 
+test.each([
+	[0, 1],
+	[1, 1],
+	[12, 12],
+	[25, 20],
+])("clamps a window of %i to the API bounds and lists it as an option", async (window, expected) => {
+	render(
+		<QueryClientProvider
+			client={
+				new QueryClient({ defaultOptions: { queries: { retry: false } } })
+			}
+		>
+			<PlayerPanel
+				element={7}
+				window={window}
+				season={null}
+				asOfGw={null}
+				onWindowChange={() => {}}
+				onSeasonChange={() => {}}
+				onClose={() => {}}
+			/>
+		</QueryClientProvider>,
+	);
+	await screen.findByRole("heading", { name: `${currentSeason} by Gameweek` });
+	expect(requestedUrls()).toContain(`/api/players/7?window=${expected}`);
+	expect(screen.getByLabelText("Rolling Window (Gameweeks)")).toHaveValue(
+		String(expected),
+	);
+});
+
 test("omits an unknown club from the header", async () => {
 	vi.mocked(fetch).mockImplementation(async (input) => {
 		const response = await mockApiFetch(input);
@@ -554,6 +584,18 @@ test("exposes dialog semantics and closes on Escape", async () => {
 	expect(dialog).toHaveAttribute("aria-modal", "true");
 	fireEvent.keyDown(document, { key: "Escape" });
 	expect(onClose).toHaveBeenCalledTimes(1);
+
+	const table = await within(dialog).findByRole("region", {
+		name: `${currentSeason} Gameweek Table`,
+	});
+	table.focus();
+	fireEvent.keyDown(table, { key: "Tab" });
+	expect(within(dialog).getByRole("button", { name: "Close" })).toHaveFocus();
+	fireEvent.keyDown(document.activeElement as Element, {
+		key: "Tab",
+		shiftKey: true,
+	});
+	expect(table).toHaveFocus();
 });
 
 test("shows upcoming fixture strip on live season and match context or dashes by season", async () => {

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
 	CartesianGrid,
 	Line,
@@ -11,6 +11,7 @@ import {
 	YAxis,
 } from "recharts";
 import { fetchMeta, type PlayerGameweek } from "../api";
+import { useModalDialog } from "../hooks/useModalDialog";
 import { fmtNum, fmtPct, fmtPctPoints, fmtPrice } from "../lib/format";
 import { playerDetailQuery } from "../lib/playerDetailQuery";
 import {
@@ -23,10 +24,14 @@ import {
 	meanDefensiveContribution,
 	rollingChartRows,
 } from "../lib/playerTrends";
+import { clampPlayerWindow, PLAYER_WINDOW_MIN, WINDOW_MAX } from "../state";
 import { FixtureStrip } from "./FixtureStrip";
 import { PlayerStatusBadges } from "./PlayerStatusBadges";
 
-const WINDOWS = [3, 4, 5, 6, 7, 8];
+const WINDOWS = Array.from(
+	{ length: WINDOW_MAX - PLAYER_WINDOW_MIN + 1 },
+	(_, index) => index + PLAYER_WINDOW_MIN,
+);
 
 // Expected stats only cover GW16-38 in the 2022-23 archive, so its attacking
 // rates are scoped to that window rather than the full season.
@@ -152,7 +157,7 @@ function Chart({
 
 export function PlayerPanel({
 	element,
-	window: rollingWindow,
+	window,
 	season,
 	asOfGw,
 	onWindowChange,
@@ -167,6 +172,7 @@ export function PlayerPanel({
 	onSeasonChange: (season: string) => void;
 	onClose: () => void;
 }) {
+	const rollingWindow = clampPlayerWindow(window);
 	const meta = useQuery({
 		queryKey: ["meta"],
 		queryFn: ({ signal }) => fetchMeta(signal),
@@ -219,28 +225,7 @@ export function PlayerPanel({
 		liveDetail !== undefined &&
 		(duties.length > 0 || liveDetail.yellow_cards !== null);
 
-	const dialogRef = useRef<HTMLDivElement>(null);
-	const onCloseRef = useRef(onClose);
-	onCloseRef.current = onClose;
-
-	useEffect(() => {
-		const previousFocus =
-			document.activeElement instanceof HTMLElement
-				? document.activeElement
-				: null;
-		dialogRef.current?.focus();
-
-		function onKeyDown(event: KeyboardEvent) {
-			if (event.key === "Escape" && !event.defaultPrevented) {
-				onCloseRef.current();
-			}
-		}
-		document.addEventListener("keydown", onKeyDown);
-		return () => {
-			document.removeEventListener("keydown", onKeyDown);
-			previousFocus?.focus();
-		};
-	}, []);
+	const dialogRef = useModalDialog(onClose);
 
 	return (
 		<div className="fixed inset-0 z-40 overflow-y-auto p-4">
@@ -504,7 +489,14 @@ export function PlayerPanel({
 						<h3 className="mb-2 font-medium text-sm text-zinc-700 dark:text-zinc-200">
 							{detail.selected_season} by Gameweek
 						</h3>
-						<div className="max-h-64 overflow-auto rounded-md border border-zinc-200 dark:border-zinc-800">
+						{/* Browsers that focus scroll containers would otherwise treat this as
+						    a tab stop beyond the dialog's last control. */}
+						<section
+							aria-label={`${detail.selected_season} Gameweek Table`}
+							// biome-ignore lint/a11y/noNoninteractiveTabindex: Allow keyboard scrolling.
+							tabIndex={0}
+							className="max-h-64 overflow-auto rounded-md border border-zinc-200 focus-visible:outline-2 focus-visible:outline-blue-600 dark:border-zinc-800 dark:focus-visible:outline-blue-400"
+						>
 							<table className="w-full min-w-max text-sm">
 								<thead className="sticky top-0 bg-zinc-100 text-left text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
 									<tr>
@@ -567,7 +559,7 @@ export function PlayerPanel({
 									})}
 								</tbody>
 							</table>
-						</div>
+						</section>
 					</>
 				)}
 			</div>

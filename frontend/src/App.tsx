@@ -18,6 +18,7 @@ import { DataTable } from "./components/DataTable";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { FormScatter } from "./components/FormScatter";
 import { PlayerToolbar } from "./components/PlayerToolbar";
+import { PresentDayFilterNotice } from "./components/PresentDayFilterNotice";
 import { ReplacementBanner } from "./components/ReplacementBanner";
 import { SeasonStatus } from "./components/SeasonStatus";
 import {
@@ -46,7 +47,12 @@ import {
 	filterShortlistedPlayers,
 	filterTransferCandidates,
 	formatPlayerCount,
+	presentDayFilterLabels,
 } from "./lib/filters";
+import {
+	matchesReplacementPosition,
+	resolveReplacement,
+} from "./lib/replacement";
 import { sortingFromParam, sortingToParam } from "./lib/tableSort";
 import {
 	type AttackingMetric,
@@ -58,6 +64,7 @@ import {
 	DEFAULT_FPL_TEAM_ID,
 	DEFAULT_MIN_HIT_RATE,
 	DEFAULT_OWNERSHIP_FILTER,
+	DEFAULT_PLAYER_AS_OF_GW,
 	DEFAULT_PLAYER_SEARCH,
 	DEFAULT_PLAYER_SEASON,
 	DEFAULT_PLAYER_WINDOW,
@@ -69,6 +76,7 @@ import {
 	defaultTransferFilters,
 	type FilterPreset,
 	isPlayerTab,
+	nailedMinMinutes,
 	POSITIONS,
 	parseOptionalInputNumber,
 	roundTo1Decimal,
@@ -114,18 +122,15 @@ export default function App() {
 	const { theme, setTheme } = useTheme();
 	const [tablePageSize, setTablePageSize] = useState(25);
 	const [showMoreFilters, setShowMoreFilters] = useState(false);
-	const [replacingPlayer, setReplacingPlayer] =
-		useState<ReplacementRequest | null>(null);
-	const [sellingPriceInput, setSellingPriceInput] = useState("");
+	// Hold in-progress typing only; the applied selling price lives in the URL.
+	const [sellingPriceDraft, setSellingPriceDraft] = useState<string | null>(
+		null,
+	);
 	const [enforceClubLimit, setEnforceClubLimit] = useState(true);
-	function clearReplacingPlayer() {
-		setReplacingPlayer(null);
-		setSellingPriceInput("");
-		setEnforceClubLimit(true);
-	}
 	const [urlState, setUrlState] = useUrlState((restored) => {
 		setFplTeamInput(restored.fplTeamId?.toString() ?? "");
-		clearReplacingPlayer();
+		setSellingPriceDraft(null);
+		setEnforceClubLimit(true);
 	});
 	const {
 		tab,
@@ -138,10 +143,13 @@ export default function App() {
 		selectedElement,
 		playerWindow,
 		playerSeason,
+		playerAsOfGw,
 		fplTeamId,
 		squadBank,
 		ownershipFilter,
 		showSquadView,
+		replaceElement,
+		sellPrice,
 		compareOpen,
 		compareLeftElement,
 		compareRightElement,
@@ -167,10 +175,13 @@ export default function App() {
 		selectedElement: setSelectedElement,
 		playerWindow: setPlayerWindow,
 		playerSeason: setPlayerSeason,
+		playerAsOfGw: setPlayerAsOfGw,
 		fplTeamId: setFplTeamId,
 		squadBank: setSquadBank,
 		ownershipFilter: setOwnershipFilter,
 		showSquadView: setShowSquadView,
+		replaceElement: setReplaceElement,
+		sellPrice: setSellPrice,
 		compareOpen: setCompareOpen,
 		compareLeftElement: setCompareLeftElement,
 		compareRightElement: setCompareRightElement,
@@ -185,6 +196,12 @@ export default function App() {
 		evidenceSeason: setEvidenceSeasonChoice,
 		sort: setSort,
 	} = setUrlState;
+	function clearReplacingPlayer() {
+		setReplaceElement(null);
+		setSellPrice(null);
+		setSellingPriceDraft(null);
+		setEnforceClubLimit(true);
+	}
 	// The team ID input is a draft until imported, so it stays out of the URL.
 	const [fplTeamInput, setFplTeamInput] = useState(
 		urlState.fplTeamId?.toString() ?? "",
@@ -233,13 +250,55 @@ export default function App() {
 		active,
 		teamOptions,
 	} = useDashboardQueries(urlState, {
-		isReplacing: replacingPlayer !== null,
+		isReplacing: replaceElement !== null,
 		formHorizon,
 	});
 	// Earlier seasons only have a form backtest, so ignore the other queries.
 	const evidenceQueries = seasonHasDefconAndClub(evidenceSeason)
 		? [defconValidationQuery, clubValidationQuery, formValidationQuery]
 		: [formValidationQuery];
+
+	// Resolve the outgoing player once the squad and live prices load, so a
+	// refreshed or shared URL restores replacement mode without a stale price.
+	const replacementRequest = useMemo(() => {
+		const pick = squadPicks.find((item) => item.element === replaceElement);
+		if (pick === undefined || squadCurrentContextQuery.isPending) {
+			return null;
+		}
+		return resolveReplacement({
+			pick,
+			current: squadCurrentContextQuery.data?.find(
+				(item) => item.element === replaceElement,
+			),
+			bank: squadBank ?? importedTeamBank ?? 0,
+			sellPrice,
+		});
+	}, [
+		replaceElement,
+		sellPrice,
+		squadPicks,
+		squadBank,
+		importedTeamBank,
+		squadCurrentContextQuery.data,
+		squadCurrentContextQuery.isPending,
+	]);
+	// Leave replacement mode when the filters stop describing it, or when the
+	// imported squad no longer contains the outgoing player.
+	const isReplacementAbandoned =
+		replaceElement !== null &&
+		(ownershipFilter !== "not-owned" ||
+			(hasImportedTeam &&
+				!squadPicks.some((item) => item.element === replaceElement)) ||
+			(replacementRequest !== null &&
+				!matchesReplacementPosition(replacementRequest, position)));
+	const replacingPlayer = isReplacementAbandoned ? null : replacementRequest;
+
+	useEffect(() => {
+		if (isReplacementAbandoned) {
+			setReplaceElement(null);
+			setSellPrice(null);
+		}
+	}, [isReplacementAbandoned, setReplaceElement, setSellPrice]);
 
 	useEffect(() => {
 		if (shortlist.length === 0 && showShortlistedOnly) {
@@ -307,6 +366,10 @@ export default function App() {
 		[effectiveComparePlayerOptions],
 	);
 
+	// Fill empty Compare sides only. A selected player can be missing from the
+	// options because they have no appearances by the Compare cutoff, so absence
+	// alone must not clear the selection; PlayerComparePanel clears unknown IDs
+	// once their detail returns 404.
 	useEffect(() => {
 		if (!compareOpen || comparePlayerOptions.length === 0) {
 			return;
@@ -315,11 +378,7 @@ export default function App() {
 		const defaultElement = defaults.find((element) =>
 			effectiveCompareOptionElements.has(element),
 		);
-		setCompareLeftElement((current) =>
-			current !== null && effectiveCompareOptionElements.has(current)
-				? current
-				: (defaultElement ?? null),
-		);
+		setCompareLeftElement((current) => current ?? defaultElement ?? null);
 	}, [
 		compareOpen,
 		comparePlayerOptions.length,
@@ -334,11 +393,7 @@ export default function App() {
 			return;
 		}
 		setCompareRightElement((current) => {
-			if (
-				current !== null &&
-				current !== compareLeftElement &&
-				effectiveCompareOptionElements.has(current)
-			) {
+			if (current !== null && current !== compareLeftElement) {
 				return current;
 			}
 			const defaults = shortlist.length > 0 ? shortlist : ownedElementList;
@@ -431,55 +486,57 @@ export default function App() {
 	function applyFilterPreset(preset: FilterPreset) {
 		setTab("form");
 		setAttackingMetrics({ ...DEFAULT_ATTACKING_METRICS });
-		setAttackingThreatFilters((current) => {
-			const next = defaultAttackingThreatFilters();
-			if (preset === "value") {
-				next.xgi = { window: 0.35, season: 0.25 };
-			} else if (preset === "differential") {
-				next.xgi = { ...current.xgi, window: 0.3 };
-			} else if (preset === "fixture") {
-				next.xgi = { ...current.xgi, window: 0.25 };
-			}
-			return next;
-		});
-		setTransferFilters((current) => {
-			if (preset === "nailed") {
-				return {
-					...current,
-					minMinsPerAppearance: 70,
-					minStartPct: 80,
-				};
-			}
-			if (preset === "value") {
-				return { ...current, maxPrice: 7.5 };
-			}
-			if (preset === "differential") {
-				return { ...current, maxOwnership: 10 };
-			}
-			return { ...current, maxFdr: 3 };
-		});
+		// Start each preset from clean filters so presets never stack, but keep an
+		// active replacement search within its budget.
+		const threats = defaultAttackingThreatFilters();
+		const transfers = defaultTransferFilters();
+		const budget =
+			replacingPlayer !== null
+				? (replacingPlayer.maxPrice ?? null)
+				: replaceElement !== null && !isReplacementAbandoned
+					? transferFilters.maxPrice
+					: null;
+		transfers.maxPrice = budget;
 		if (preset === "nailed") {
-			setMinMinutes(270);
+			transfers.minMinsPerAppearance = 70;
+			transfers.minStartPct = 80;
+		} else if (preset === "value") {
+			threats.xgi = { window: 0.35, season: 0.25 };
+			transfers.maxPrice = Math.min(7.5, budget ?? 7.5);
+		} else if (preset === "differential") {
+			threats.xgi.window = 0.3;
+			transfers.maxOwnership = 10;
+		} else {
+			threats.xgi.window = 0.25;
+			transfers.maxFdr = 3;
 		}
+		setAttackingThreatFilters(threats);
+		setTransferFilters(transfers);
+		setMinMinutes(
+			preset === "nailed"
+				? nailedMinMinutes(gameweeksPlayed, windowSize)
+				: null,
+		);
 	}
 
 	function closePlayerDetail() {
 		setSelectedElement(null);
 		setPlayerWindow(DEFAULT_PLAYER_WINDOW);
 		setPlayerSeason(DEFAULT_PLAYER_SEASON);
+		setPlayerAsOfGw(DEFAULT_PLAYER_AS_OF_GW);
 	}
 
 	function openPlayerDetail(element: number) {
 		setSelectedElement(element);
 		setPlayerWindow(DEFAULT_PLAYER_WINDOW);
 		setPlayerSeason(DEFAULT_PLAYER_SEASON);
+		setPlayerAsOfGw(DEFAULT_PLAYER_AS_OF_GW);
 	}
 
 	function findReplacement(request: ReplacementRequest) {
-		setReplacingPlayer(request);
-		setSellingPriceInput(
-			request.sellingPrice !== undefined ? request.sellingPrice.toFixed(1) : "",
-		);
+		setReplaceElement(request.element);
+		setSellPrice(null);
+		setSellingPriceDraft(null);
 		setEnforceClubLimit(true);
 		if (tab !== "form") {
 			setTab("form");
@@ -503,25 +560,21 @@ export default function App() {
 			return;
 		}
 		const nextMaxPrice = roundTo1Decimal(sellingPrice + replacingPlayer.bank);
-		setReplacingPlayer((current) =>
-			current ? { ...current, sellingPrice, maxPrice: nextMaxPrice } : null,
+		setSellPrice(
+			sellingPrice === replacingPlayer.marketPrice ? null : sellingPrice,
 		);
 		setTransferFilters((current) => ({ ...current, maxPrice: nextMaxPrice }));
 	}
 
 	function handleSellingPriceChange(value: string) {
-		setSellingPriceInput(value);
+		setSellingPriceDraft(value);
 		if (replacingPlayer === null) {
 			return;
 		}
 		const trimmed = value.trim();
 		if (trimmed === "") {
 			if (replacingPlayer.marketPrice === undefined) {
-				setReplacingPlayer((current) =>
-					current
-						? { ...current, sellingPrice: undefined, maxPrice: undefined }
-						: null,
-				);
+				setSellPrice(null);
 				setTransferFilters((current) => ({ ...current, maxPrice: null }));
 			}
 			return;
@@ -537,43 +590,28 @@ export default function App() {
 	}
 
 	function handleSellingPriceBlur() {
-		if (replacingPlayer === null) {
+		// Drop the draft so the input shows the applied price again.
+		setSellingPriceDraft(null);
+		if (replacingPlayer === null || sellingPriceDraft === null) {
 			return;
 		}
-		const trimmed = sellingPriceInput.trim();
-		const parsed =
-			trimmed === ""
-				? null
-				: parseOptionalInputNumber(trimmed, {
-						min: SELLING_PRICE_MIN,
-						max: SELLING_PRICE_MAX,
-					});
-		if (parsed === null) {
-			if (replacingPlayer.marketPrice !== undefined) {
-				const marketPrice = replacingPlayer.marketPrice;
-				setSellingPriceInput(marketPrice.toFixed(1));
-				if (replacingPlayer.sellingPrice !== marketPrice) {
-					applySellingPrice(marketPrice);
-				}
-			} else {
-				setSellingPriceInput("");
-			}
-			return;
-		}
-		const rounded = roundTo1Decimal(parsed);
-		setSellingPriceInput(rounded.toFixed(1));
-		if (rounded !== replacingPlayer.sellingPrice) {
-			applySellingPrice(rounded);
+		const parsed = parseOptionalInputNumber(sellingPriceDraft.trim(), {
+			min: SELLING_PRICE_MIN,
+			max: SELLING_PRICE_MAX,
+		});
+		const next =
+			parsed === null ? replacingPlayer.marketPrice : roundTo1Decimal(parsed);
+		if (next !== undefined && next !== replacingPlayer.sellingPrice) {
+			applySellingPrice(next);
 		}
 	}
 
 	function handleResetSellingPrice() {
-		if (replacingPlayer === null || replacingPlayer.marketPrice === undefined) {
+		if (replacingPlayer?.marketPrice === undefined) {
 			return;
 		}
-		const marketPrice = replacingPlayer.marketPrice;
-		setSellingPriceInput(marketPrice.toFixed(1));
-		applySellingPrice(marketPrice);
+		setSellingPriceDraft(null);
+		applySellingPrice(replacingPlayer.marketPrice);
 	}
 
 	function returnToSquadView() {
@@ -616,6 +654,21 @@ export default function App() {
 		}
 	}
 
+	function clearInvalidComparePlayer(side: "left" | "right") {
+		const other = side === "left" ? compareRightElement : compareLeftElement;
+		const defaults = shortlist.length > 0 ? shortlist : ownedElementList;
+		const replacement =
+			defaults.find(
+				(element) =>
+					element !== other && effectiveCompareOptionElements.has(element),
+			) ?? null;
+		if (side === "left") {
+			setCompareLeftElement(replacement);
+		} else {
+			setCompareRightElement(replacement);
+		}
+	}
+
 	function swapComparePlayers() {
 		setCompareLeftElement(compareRightElement);
 		setCompareRightElement(compareLeftElement);
@@ -624,6 +677,12 @@ export default function App() {
 	function openPlayerFromCompare(element: number) {
 		setCompareOpen(false);
 		openPlayerDetail(element);
+		// Keep Compare's window and cutoff so Detail shows the same figures and
+		// reuses the cached response.
+		setPlayerWindow(effectiveCompareWindow);
+		if (compareAsOfGw !== asOfGw) {
+			setPlayerAsOfGw(compareAsOfGw ?? "latest");
+		}
 	}
 
 	function toggleShortlist(element: number) {
@@ -651,6 +710,8 @@ export default function App() {
 		}));
 	}
 
+	const detailAsOfGw =
+		playerAsOfGw === "latest" ? null : (playerAsOfGw ?? asOfGw);
 	const hasPlayerSearch = playerSearch.trim() !== "";
 	const parsedFplTeamInput = Number(fplTeamInput);
 	const canImportFplTeam =
@@ -1045,6 +1106,11 @@ export default function App() {
 			: hasActiveFilters
 				? "Try clearing active filters or lowering the strongest thresholds"
 				: undefined;
+	// Squad View lists every pick, so these filters only matter in the tables.
+	const presentDayFilters =
+		isPlayerTab(tab) && !isSquadViewActive
+			? presentDayFilterLabels(transferFilters, ownershipFilter)
+			: [];
 	// A window spanning every gameweek played makes recent form identical to the
 	// season baseline, so every delta is zero.
 	const windowCoversSeason =
@@ -1150,11 +1216,17 @@ export default function App() {
 
 				{/* Scroll the tabs sideways on narrow screens rather than widening the page;
 				    the padding keeps the focus rings from being clipped. */}
-				<div className="mb-4 flex gap-2 overflow-x-auto p-px">
+				<div
+					role="tablist"
+					aria-label="Dashboard Views"
+					className="mb-4 flex gap-2 overflow-x-auto p-px"
+				>
 					{TABS.map((value) => (
 						<button
 							key={value}
 							type="button"
+							role="tab"
+							aria-selected={tab === value}
 							onClick={() => {
 								// Each tab has different columns, so a sort does not carry over.
 								if (value !== tab) {
@@ -1232,6 +1304,10 @@ export default function App() {
 						chips={activeFilterChips}
 						clearAllButton={clearActiveFiltersButton}
 					/>
+				) : null}
+
+				{asOfGw !== null && presentDayFilters.length > 0 ? (
+					<PresentDayFilterNotice labels={presentDayFilters} asOfGw={asOfGw} />
 				) : null}
 
 				{windowCoversSeason ? (
@@ -1426,7 +1502,11 @@ export default function App() {
 						{isPlayerTab(tab) && replacingPlayer !== null ? (
 							<ReplacementBanner
 								replacingPlayer={replacingPlayer}
-								sellingPriceInput={sellingPriceInput}
+								sellingPriceInput={
+									sellingPriceDraft ??
+									replacingPlayer.sellingPrice?.toFixed(1) ??
+									""
+								}
 								activeMaxPrice={transferFilters.maxPrice}
 								blockedClubs={blockedClubs}
 								enforceClubLimit={enforceClubLimit}
@@ -1490,7 +1570,7 @@ export default function App() {
 			{selectedElement !== null ? (
 				<ErrorBoundary
 					variant="modal"
-					resetKey={`player-${selectedElement}-${playerSeason ?? "live"}-${asOfGw ?? "latest"}`}
+					resetKey={`player-${selectedElement}-${playerSeason ?? "live"}-${detailAsOfGw ?? "latest"}`}
 					title="Unable to load Player Detail"
 					onClose={closePlayerDetail}
 				>
@@ -1500,7 +1580,7 @@ export default function App() {
 							element={selectedElement}
 							window={playerWindow}
 							season={playerSeason}
-							asOfGw={asOfGw}
+							asOfGw={detailAsOfGw}
 							onWindowChange={setPlayerWindow}
 							onSeasonChange={setPlayerSeason}
 							onClose={closePlayerDetail}
@@ -1551,6 +1631,7 @@ export default function App() {
 							onAsOfGwChange={setCompareAsOfGw}
 							onLeftChange={updateCompareLeft}
 							onRightChange={updateCompareRight}
+							onInvalidElement={clearInvalidComparePlayer}
 							onSwap={swapComparePlayers}
 							onOpenPlayer={openPlayerFromCompare}
 							onRetryContext={() => {

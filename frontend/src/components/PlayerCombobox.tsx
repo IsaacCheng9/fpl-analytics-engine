@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormPlayer } from "../api";
 
 export type PlayerOption = Pick<
@@ -49,6 +49,18 @@ export function PlayerCombobox({
 		};
 	}, [input, options, selectedLabel]);
 
+	const activeOptionRef = useRef<HTMLDivElement>(null);
+	// Scroll for arrow keys only, so hovering never moves the list under the
+	// pointer.
+	const scrollToActiveRef = useRef(false);
+	useEffect(() => {
+		if (open && activeIndex >= 0 && scrollToActiveRef.current) {
+			scrollToActiveRef.current = false;
+			// jsdom does not implement scrollIntoView.
+			activeOptionRef.current?.scrollIntoView?.({ block: "nearest" });
+		}
+	}, [open, activeIndex]);
+
 	function selectOption(option: PlayerOption) {
 		setInput(playerOptionLabel(option));
 		setOpen(false);
@@ -77,6 +89,9 @@ export function PlayerCombobox({
 	}
 
 	function handleKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
+		scrollToActiveRef.current =
+			(event.key === "ArrowDown" || event.key === "ArrowUp") &&
+			(!open || filtered.length > 1);
 		if (event.key === "ArrowDown") {
 			event.preventDefault();
 			if (!open) {
@@ -144,13 +159,18 @@ export function PlayerCombobox({
 				className="mt-1 rounded-md border border-zinc-300 bg-white px-2 py-1.5 text-sm text-zinc-900 placeholder:text-zinc-400 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500"
 				value={input}
 				onFocus={() => {
+					scrollToActiveRef.current = false;
 					setActiveIndex(0);
 					setOpen(true);
 				}}
-				onClick={() => setOpen(true)}
+				onClick={() => {
+					scrollToActiveRef.current = false;
+					setOpen(true);
+				}}
 				onChange={(event) => handleInputChange(event.target.value)}
 				onKeyDown={handleKeyDown}
 				onBlur={() => {
+					scrollToActiveRef.current = false;
 					setOpen(false);
 					setInput(selectedLabel);
 				}}
@@ -174,6 +194,7 @@ export function PlayerCombobox({
 								return (
 									<div
 										key={option.element}
+										ref={isActive ? activeOptionRef : undefined}
 										id={`${id}-option-${option.element}`}
 										role="option"
 										tabIndex={-1}
@@ -185,7 +206,10 @@ export function PlayerCombobox({
 													? "bg-zinc-50 font-medium text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100"
 													: "text-zinc-800 hover:bg-zinc-50 dark:text-zinc-200 dark:hover:bg-zinc-800/70"
 										}`}
-										onMouseEnter={() => setActiveIndex(index)}
+										onMouseEnter={() => {
+											scrollToActiveRef.current = false;
+											setActiveIndex(index);
+										}}
 										onMouseDown={(event) => {
 											event.preventDefault();
 											selectOption(option);

@@ -205,6 +205,28 @@ export function filterBlockedClubPlayers<
 	});
 }
 
+// Name the active filters that always read the present-day snapshot, so a
+// historical view can flag them.
+export function presentDayFilterLabels(
+	filters: TransferFilters,
+	ownershipFilter: OwnershipFilter,
+): string[] {
+	const labels: string[] = [];
+	if (filters.minOwnership !== null || filters.maxOwnership !== null) {
+		labels.push("Ownership %");
+	}
+	if (filters.excludeUnavailable) {
+		labels.push("Exclude Unavailable");
+	}
+	if (filters.penaltiesOnly) {
+		labels.push("Penalties Only");
+	}
+	if (ownershipFilter !== "all") {
+		labels.push(ownershipFilter === "owned" ? "In Picks" : "Not in Picks");
+	}
+	return labels;
+}
+
 export function formatPlayerCount(count: number): string {
 	return `${count} ${count === 1 ? "player" : "players"}`;
 }

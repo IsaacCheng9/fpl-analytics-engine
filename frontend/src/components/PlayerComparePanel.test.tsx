@@ -193,6 +193,8 @@ function renderCompare({
 	rightElement = 2,
 	asOfGw = 5,
 	clubForms = [],
+	onLeftChange,
+	onRightChange,
 	onSwap,
 	onOpenPlayer = vi.fn(),
 }: {
@@ -200,6 +202,8 @@ function renderCompare({
 	rightElement?: number | null;
 	asOfGw?: number | null;
 	clubForms?: ClubForm[];
+	onLeftChange?: (element: number | null) => void;
+	onRightChange?: (element: number | null) => void;
 	onSwap?: () => void;
 	onOpenPlayer?: (element: number) => void;
 } = {}) {
@@ -226,8 +230,14 @@ function renderCompare({
 				latestGw={5}
 				onWindowChange={() => {}}
 				onAsOfGwChange={() => {}}
-				onLeftChange={setLeft}
-				onRightChange={setRight}
+				onLeftChange={(element) => {
+					onLeftChange?.(element);
+					setLeft(element);
+				}}
+				onRightChange={(element) => {
+					onRightChange?.(element);
+					setRight(element);
+				}}
 				onSwap={() => {
 					onSwap?.();
 					setLeft(right);
@@ -357,6 +367,37 @@ test("shows an empty note when neither player has rolling data and plots only th
 	).toHaveLength(0);
 });
 
+test("breaks a trend line across gameweeks the player missed", async () => {
+	vi.stubGlobal(
+		"fetch",
+		vi.fn((input: RequestInfo | URL) => {
+			const isLeft = String(input).includes("/api/players/1?");
+			const rounds = isLeft ? [1, 2, 4, 5] : [1, 2, 3, 4, 5];
+			return Promise.resolve(
+				Response.json(
+					makeDetail(
+						isLeft ? 1 : 2,
+						isLeft ? "Mbeumo" : "Saka",
+						"Arsenal",
+						rounds.map((round) =>
+							makeGameweek(round, { rolling_xgi90: 0.4, rolling_defcon: 7 }),
+						),
+					),
+				),
+			);
+		}),
+	);
+	renderCompare();
+
+	const heading = await screen.findByRole("heading", {
+		name: "Rolling xGI Per 90",
+	});
+	const segments = Array.from(
+		heading.parentElement?.querySelectorAll("path.recharts-line-curve") ?? [],
+	).map((path) => path.getAttribute("d")?.match(/M/g)?.length);
+	expect(segments).toEqual([2, 1]);
+});
+
 test("swaps left and right players", async () => {
 	const onSwap = vi.fn();
 	renderCompare({ onSwap });
@@ -388,6 +429,26 @@ test("swaps left and right players", async () => {
 	const headers = within(dialog).getAllByRole("columnheader");
 	expect(headers[1]).toHaveTextContent("Saka");
 	expect(headers[2]).toHaveTextContent("Mbeumo");
+});
+
+test("traps Tab inside the dialog", async () => {
+	renderCompare();
+	const dialog = await screen.findByRole("dialog", { name: "Compare Players" });
+	const lastButton = await within(dialog).findByRole("button", {
+		name: "Saka",
+	});
+	const close = within(dialog).getByRole("button", { name: "Close" });
+
+	close.focus();
+	fireEvent.keyDown(close, { key: "Tab", shiftKey: true });
+	expect(dialog).toContainElement(document.activeElement as HTMLElement);
+	expect(close).not.toHaveFocus();
+	expect(
+		lastButton.compareDocumentPosition(document.activeElement as Element) &
+			Node.DOCUMENT_POSITION_PRECEDING,
+	).toBe(0);
+	fireEvent.keyDown(document.activeElement as Element, { key: "Tab" });
+	expect(close).toHaveFocus();
 });
 
 test("disables Swap when only one player is selected", () => {
@@ -756,6 +817,45 @@ test("handles an independent 404 on one side without failing the comparison moda
 		xgiHeading.parentElement?.querySelectorAll("circle.recharts-dot") ?? [],
 	).map((dot) => dot.getAttribute("fill"));
 	expect(xgiDotFills).toEqual(["#ea580c"]);
+});
+
+test("clears an unknown Compare player ID via onLeftChange when detail returns 404", async () => {
+	vi.stubGlobal(
+		"fetch",
+		vi.fn((input: RequestInfo | URL) => {
+			if (String(input).includes("/api/players/999999?")) {
+				return Promise.resolve(
+					new Response(JSON.stringify({ detail: "Player not found" }), {
+						status: 404,
+						headers: { "Content-Type": "application/json" },
+					}),
+				);
+			}
+			return Promise.resolve(
+				new Response(
+					JSON.stringify(makeDetail(2, "Saka", "Arsenal", [makeGameweek(1)])),
+					{
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					},
+				),
+			);
+		}),
+	);
+
+	const onLeftChange = vi.fn();
+	const onRightChange = vi.fn();
+	renderCompare({
+		leftElement: 999999,
+		rightElement: 2,
+		onLeftChange,
+		onRightChange,
+	});
+
+	await waitFor(() => {
+		expect(onLeftChange).toHaveBeenCalledWith(null);
+	});
+	expect(onRightChange).not.toHaveBeenCalled();
 });
 
 test("still renders the whole-panel error state on non-404 player detail failures", async () => {

@@ -29,11 +29,14 @@ import {
 	DEFAULT_FPL_TEAM_ID,
 	DEFAULT_MIN_HIT_RATE,
 	DEFAULT_OWNERSHIP_FILTER,
+	DEFAULT_PLAYER_AS_OF_GW,
 	DEFAULT_PLAYER_SEARCH,
 	DEFAULT_PLAYER_SEASON,
 	DEFAULT_PLAYER_WINDOW,
 	DEFAULT_POSITION,
+	DEFAULT_REPLACE_ELEMENT,
 	DEFAULT_SELECTED_ELEMENT,
+	DEFAULT_SELL_PRICE,
 	DEFAULT_SHOW_SQUAD_VIEW,
 	DEFAULT_SQUAD_BANK,
 	DEFAULT_TAB,
@@ -42,7 +45,11 @@ import {
 	isPlayerTab,
 	metricsMatchDefault,
 	type OwnershipFilter,
+	PLAYER_WINDOW_MIN,
+	type PlayerAsOfGw,
 	POSITIONS,
+	SELLING_PRICE_MAX,
+	SELLING_PRICE_MIN,
 	SQUAD_BANK_MAX,
 	SQUAD_BANK_MIN,
 	type Tab,
@@ -81,10 +88,13 @@ export type UrlState = {
 	selectedElement: number | null;
 	playerWindow: number;
 	playerSeason: string | null;
+	playerAsOfGw: PlayerAsOfGw;
 	fplTeamId: number | null;
 	squadBank: number | null;
 	ownershipFilter: OwnershipFilter;
 	showSquadView: boolean;
+	replaceElement: number | null;
+	sellPrice: number | null;
 	compareOpen: boolean;
 	compareLeftElement: number | null;
 	compareRightElement: number | null;
@@ -113,10 +123,13 @@ export const DEFAULT_URL_STATE: UrlState = {
 	selectedElement: DEFAULT_SELECTED_ELEMENT,
 	playerWindow: DEFAULT_PLAYER_WINDOW,
 	playerSeason: DEFAULT_PLAYER_SEASON,
+	playerAsOfGw: DEFAULT_PLAYER_AS_OF_GW,
 	fplTeamId: DEFAULT_FPL_TEAM_ID,
 	squadBank: DEFAULT_SQUAD_BANK,
 	ownershipFilter: DEFAULT_OWNERSHIP_FILTER,
 	showSquadView: DEFAULT_SHOW_SQUAD_VIEW,
+	replaceElement: DEFAULT_REPLACE_ELEMENT,
+	sellPrice: DEFAULT_SELL_PRICE,
 	compareOpen: DEFAULT_COMPARE_OPEN,
 	compareLeftElement: DEFAULT_COMPARE_ELEMENT,
 	compareRightElement: DEFAULT_COMPARE_ELEMENT,
@@ -133,10 +146,80 @@ export const DEFAULT_URL_STATE: UrlState = {
 };
 
 const SEASON_PATTERN = /^(\d{4})-(\d{2})$/;
-const MIN_EVIDENCE_SEASON_YEAR = 2025;
+const MIN_EVIDENCE_SEASON_YEAR = 2023;
+const HISTORY_STATE_KEY = "fplUrlState";
 
 function isBrowser() {
 	return typeof window !== "undefined";
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+function isValidHistoryUrlState(value: unknown): value is UrlState {
+	if (!isRecord(value)) {
+		return false;
+	}
+	for (const key of Object.keys(DEFAULT_URL_STATE)) {
+		if (!(key in value)) {
+			return false;
+		}
+	}
+	const {
+		tab,
+		shortlist,
+		attackingMetrics,
+		attackingThreatFilters,
+		clubColumnVisibility,
+		transferFilters,
+	} = value;
+	if (
+		typeof tab !== "string" ||
+		!(tab in TAB_QUERY_VALUES) ||
+		!Array.isArray(shortlist) ||
+		!shortlist.every(
+			(element) =>
+				typeof element === "number" && Number.isInteger(element) && element > 0,
+		) ||
+		!isRecord(attackingMetrics) ||
+		!ATTACKING_METRICS.every(
+			(metric) => typeof attackingMetrics[metric] === "boolean",
+		) ||
+		!isRecord(attackingThreatFilters) ||
+		!ATTACKING_METRICS.every((metric) => {
+			const group = attackingThreatFilters[metric];
+			return (
+				isRecord(group) &&
+				ATTACKING_THREAT_PERIODS.every((period) => {
+					const threshold = group[period];
+					return (
+						threshold === null ||
+						(typeof threshold === "number" && Number.isFinite(threshold))
+					);
+				})
+			);
+		}) ||
+		!isRecord(clubColumnVisibility) ||
+		!CLUB_COLUMN_GROUPS.every(
+			(group) => typeof clubColumnVisibility[group] === "boolean",
+		) ||
+		!isRecord(transferFilters) ||
+		!Object.keys(DEFAULT_TRANSFER_FILTERS).every(
+			(key) => key in transferFilters,
+		)
+	) {
+		return false;
+	}
+	return true;
+}
+
+export function readHistoryUrlState(historyState: unknown): UrlState | null {
+	if (!isRecord(historyState)) {
+		return null;
+	}
+	const candidate = historyState[HISTORY_STATE_KEY];
+	return isValidHistoryUrlState(candidate) ? candidate : null;
 }
 
 function parseNumber(
@@ -295,6 +378,11 @@ export function readUrlState(): UrlState {
 	const tab = parseTab(params.get("tab"));
 	const showSquadView =
 		fplTeamId !== null && isPlayerTab(tab) && params.get("squad_view") === "1";
+	// Replacement mode searches the player tables for an imported squad's pick.
+	const replaceElement =
+		fplTeamId !== null && isPlayerTab(tab) && !showSquadView
+			? parseOptionalNumber(params.get("replace"), { min: 1, integer: true })
+			: DEFAULT_REPLACE_ELEMENT;
 	const windowSize = parseOptionalNumber(params.get("window"), {
 		integer: true,
 	});
@@ -338,6 +426,14 @@ export function readUrlState(): UrlState {
 			? DEFAULT_OWNERSHIP_FILTER
 			: parseOwnershipFilter(params.get("squad")),
 		showSquadView,
+		replaceElement,
+		sellPrice:
+			replaceElement !== null
+				? parseOptionalNumber(params.get("sell"), {
+						min: SELLING_PRICE_MIN,
+						max: SELLING_PRICE_MAX,
+					})
+				: DEFAULT_SELL_PRICE,
 		compareOpen:
 			params.get("compare") === "1" ||
 			compareLeftElement !== null ||
@@ -371,9 +467,16 @@ export function readUrlState(): UrlState {
 		playerWindow: parseNumber(
 			params.get("player_window"),
 			DEFAULT_PLAYER_WINDOW,
-			{ min: 1, max: WINDOW_MAX, integer: true },
+			{ min: PLAYER_WINDOW_MIN, max: WINDOW_MAX, integer: true },
 		),
 		playerSeason: params.get("season") ?? DEFAULT_PLAYER_SEASON,
+		playerAsOfGw:
+			params.get("player_as_of_gw") === "latest"
+				? "latest"
+				: parseOptionalNumber(params.get("player_as_of_gw"), {
+						min: 1,
+						integer: true,
+					}),
 		attackingMetrics: parseAttackingMetrics(params.get("metrics")),
 		attackingThreatFilters: parseAttackingThreatFilters(params),
 		clubColumnVisibility: params.has("club_columns")
@@ -394,7 +497,21 @@ export function readUrlState(): UrlState {
 	};
 }
 
-export function writeUrlState(state: UrlState) {
+// Identify the view a user navigates between, as opposed to the filters they
+// adjust within it.
+function navigationKey(state: UrlState): string {
+	return [
+		state.tab,
+		state.showSquadView,
+		state.selectedElement,
+		state.compareOpen,
+	].join("|");
+}
+
+export function writeUrlState(
+	state: UrlState,
+	{ push = false }: { push?: boolean } = {},
+) {
 	if (!isBrowser()) {
 		return;
 	}
@@ -517,6 +634,9 @@ export function writeUrlState(state: UrlState) {
 		if (state.playerSeason !== null) {
 			params.set("season", state.playerSeason);
 		}
+		if (state.playerAsOfGw !== DEFAULT_PLAYER_AS_OF_GW) {
+			params.set("player_as_of_gw", String(state.playerAsOfGw));
+		}
 	}
 	if (state.fplTeamId !== DEFAULT_FPL_TEAM_ID) {
 		params.set("fpl_team", String(state.fplTeamId));
@@ -528,6 +648,14 @@ export function writeUrlState(state: UrlState) {
 		}
 		if (isPlayerTab(state.tab) && state.showSquadView) {
 			params.set("squad_view", "1");
+		} else if (
+			isPlayerTab(state.tab) &&
+			state.replaceElement !== DEFAULT_REPLACE_ELEMENT
+		) {
+			params.set("replace", String(state.replaceElement));
+			if (state.sellPrice !== DEFAULT_SELL_PRICE) {
+				params.set("sell", String(state.sellPrice));
+			}
 		}
 	}
 	if (state.compareOpen) {
@@ -556,8 +684,11 @@ export function writeUrlState(state: UrlState) {
 	const search = params.toString();
 	const nextUrl = `${window.location.pathname}${search ? `?${search}` : ""}${window.location.hash}`;
 	const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-	if (nextUrl !== currentUrl) {
-		window.history.replaceState(null, "", nextUrl);
+	const historyState = { [HISTORY_STATE_KEY]: state };
+	if (push && nextUrl !== currentUrl) {
+		window.history.pushState(historyState, "", nextUrl);
+	} else {
+		window.history.replaceState(historyState, "", nextUrl);
 	}
 }
 
@@ -566,7 +697,8 @@ export type UrlStateSetters = {
 };
 
 // Hold the shareable dashboard state, mirror it into the query string, and
-// restore it on back/forward navigation. Each field gets a stable setter with
+// restore it on back/forward navigation. Moving between views adds a history
+// entry, while filter edits update the current one. Each field gets a stable setter with
 // useState semantics, so call sites read like ordinary component state.
 export function useUrlState(
 	onRestore?: (state: UrlState) => void,
@@ -574,10 +706,17 @@ export function useUrlState(
 	const [state, setState] = useState(readUrlState);
 	const onRestoreRef = useRef(onRestore);
 	onRestoreRef.current = onRestore;
+	const navigationRef = useRef(navigationKey(state));
 
 	useEffect(() => {
-		function restore() {
-			const next = readUrlState();
+		function restore(event: PopStateEvent) {
+			const next =
+				readHistoryUrlState(event.state) ??
+				readHistoryUrlState(window.history.state) ??
+				readUrlState();
+			// Mark the restored view as current so normalising its URL never pushes
+			// an entry and discards the forward history.
+			navigationRef.current = navigationKey(next);
 			setState(next);
 			onRestoreRef.current?.(next);
 		}
@@ -586,7 +725,9 @@ export function useUrlState(
 	}, []);
 
 	useEffect(() => {
-		writeUrlState(state);
+		const navigation = navigationKey(state);
+		writeUrlState(state, { push: navigation !== navigationRef.current });
+		navigationRef.current = navigation;
 	}, [state]);
 
 	const setters = useMemo(() => {

@@ -34,9 +34,13 @@ function OverlayTrendChart({
 	rightName: string;
 	title: string;
 }) {
-	// Drop rounds where neither player has a value so the X-axis fits real data.
-	const chartData = points.filter(
-		(point) => point[leftKey] !== null || point[rightKey] !== null,
+	// Trim empty rounds from the ends so the X-axis fits real data, but keep those
+	// in between so the lines break there.
+	const hasValue = (point: CompareTrendPoint) =>
+		point[leftKey] !== null || point[rightKey] !== null;
+	const chartData = points.slice(
+		Math.max(points.findIndex(hasValue), 0),
+		points.findLastIndex(hasValue) + 1,
 	);
 	const hasLeftData = chartData.some((point) => point[leftKey] !== null);
 	const hasRightData = chartData.some((point) => point[rightKey] !== null);
@@ -57,7 +61,8 @@ function OverlayTrendChart({
 						margin={{ top: 6, right: 12, bottom: 16, left: -8 }}
 					>
 						<CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" />
-						{/* A numeric axis keeps blank gameweeks as visible gaps. */}
+						{/* A numeric axis spaces gameweeks evenly, and null rounds break the
+						    lines. */}
 						<XAxis
 							dataKey="round"
 							type="number"
@@ -109,7 +114,6 @@ function OverlayTrendChart({
 									fill: COMPARE_LEFT_COLOR,
 									stroke: "var(--chart-tooltip-bg)",
 								}}
-								connectNulls
 								isAnimationActive={false}
 							/>
 						) : null}
@@ -126,7 +130,6 @@ function OverlayTrendChart({
 									fill: COMPARE_RIGHT_COLOR,
 									stroke: "var(--chart-tooltip-bg)",
 								}}
-								connectNulls
 								isAnimationActive={false}
 							/>
 						) : null}

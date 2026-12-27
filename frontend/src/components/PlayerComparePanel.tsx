@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeftRight } from "lucide-react";
-import { Fragment, useEffect, useMemo, useRef } from "react";
+import { Fragment, useEffect, useMemo } from "react";
 import {
 	ApiError,
 	type ClubForm,
@@ -8,6 +8,7 @@ import {
 	type DefconProbabilityPlayer,
 	type FormPlayer,
 } from "../api";
+import { useModalDialog } from "../hooks/useModalDialog";
 import {
 	buildCompareRows,
 	type CompareRow,
@@ -53,6 +54,7 @@ export function PlayerComparePanel({
 	onAsOfGwChange,
 	onLeftChange,
 	onRightChange,
+	onInvalidElement,
 	onSwap,
 	onOpenPlayer,
 	onRetryContext,
@@ -75,6 +77,7 @@ export function PlayerComparePanel({
 	onAsOfGwChange: (gameweek: number | null) => void;
 	onLeftChange: (element: number | null) => void;
 	onRightChange: (element: number | null) => void;
+	onInvalidElement?: (side: "left" | "right") => void;
 	onSwap: () => void;
 	onOpenPlayer: (element: number) => void;
 	onRetryContext?: () => void;
@@ -175,6 +178,65 @@ export function PlayerComparePanel({
 		() => buildCompareRows(left, right, effectiveWindow, asOfGw, latestGw),
 		[left, right, effectiveWindow, asOfGw, latestGw],
 	);
+	// Label a selected player with no appearances by the cutoff from their detail,
+	// because the point-in-time options omit them.
+	const selectorOptions = useMemo(() => {
+		const known = new Set(playerOptions.map((player) => player.element));
+		const missing: PlayerOption[] = [];
+		for (const detail of [leftDetail, rightDetail]) {
+			if (detail === undefined || known.has(detail.element)) {
+				continue;
+			}
+			known.add(detail.element);
+			missing.push({
+				element: detail.element,
+				web_name: detail.web_name,
+				position: detail.position,
+				team_name: detail.team_name,
+			});
+		}
+		return missing.length === 0
+			? playerOptions
+			: [...playerOptions, ...missing].sort((first, second) => {
+					const name = first.web_name.localeCompare(second.web_name);
+					return name !== 0
+						? name
+						: (first.team_name ?? "").localeCompare(second.team_name ?? "");
+				});
+	}, [playerOptions, leftDetail, rightDetail]);
+	// Clear stale or nonexistent URL IDs once the detail returns 404 and the
+	// loaded context options do not recognise them.
+	useEffect(() => {
+		if (contextLoading || contextError) {
+			return;
+		}
+		if (leftElement !== null && leftNotFound && left.option === undefined) {
+			if (onInvalidElement) {
+				onInvalidElement("left");
+			} else {
+				onLeftChange(null);
+			}
+		}
+		if (rightElement !== null && rightNotFound && right.option === undefined) {
+			if (onInvalidElement) {
+				onInvalidElement("right");
+			} else {
+				onRightChange(null);
+			}
+		}
+	}, [
+		contextLoading,
+		contextError,
+		leftElement,
+		leftNotFound,
+		left.option,
+		rightElement,
+		rightNotFound,
+		right.option,
+		onInvalidElement,
+		onLeftChange,
+		onRightChange,
+	]);
 	const canCompare = leftElement !== null && rightElement !== null;
 	const leftName = left.detail?.web_name ?? left.option?.web_name ?? "Player 1";
 	const rightName =
@@ -194,28 +256,7 @@ export function PlayerComparePanel({
 		contextError ||
 		(leftFatalError && leftQuery.data === undefined) ||
 		(rightFatalError && rightQuery.data === undefined);
-	const dialogRef = useRef<HTMLDivElement>(null);
-	const onCloseRef = useRef(onClose);
-	onCloseRef.current = onClose;
-
-	useEffect(() => {
-		const previousFocus =
-			document.activeElement instanceof HTMLElement
-				? document.activeElement
-				: null;
-		dialogRef.current?.focus();
-
-		function onKeyDown(event: KeyboardEvent) {
-			if (event.key === "Escape" && !event.defaultPrevented) {
-				onCloseRef.current();
-			}
-		}
-		document.addEventListener("keydown", onKeyDown);
-		return () => {
-			document.removeEventListener("keydown", onKeyDown);
-			previousFocus?.focus();
-		};
-	}, []);
+	const dialogRef = useModalDialog(onClose);
 
 	return (
 		<div className="fixed inset-0 z-40 overflow-y-auto p-4">
@@ -255,7 +296,7 @@ export function PlayerComparePanel({
 					<PlayerCombobox
 						id="compare-left-player"
 						label="First Player"
-						options={playerOptions}
+						options={selectorOptions}
 						value={leftElement}
 						onChange={onLeftChange}
 					/>
@@ -272,7 +313,7 @@ export function PlayerComparePanel({
 					<PlayerCombobox
 						id="compare-right-player"
 						label="Second Player"
-						options={playerOptions}
+						options={selectorOptions}
 						value={rightElement}
 						onChange={onRightChange}
 					/>

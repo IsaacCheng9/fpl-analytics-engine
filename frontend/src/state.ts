@@ -105,11 +105,18 @@ const DEFAULT_WINDOW_SIZE = 5;
 export const DEFAULT_POSITION: Position | "" = "";
 const DEFAULT_MIN_MINUTES = 180;
 export const MIN_MINUTES_PER_GAMEWEEK = 45;
+const NAILED_MIN_MINUTES = 270;
+const NAILED_MINUTES_PER_GAMEWEEK = 60;
 export const DEFAULT_MIN_HIT_RATE = 0;
 const DEFAULT_MIN_GAMES = 5;
 export const DEFAULT_AS_OF_GW: number | null = null;
 export const DEFAULT_SELECTED_ELEMENT: number | null = null;
 export const DEFAULT_PLAYER_WINDOW = 5;
+// Player Detail accepts a single-gameweek window, matching its API bounds.
+export const PLAYER_WINDOW_MIN = 1;
+// Null follows the dashboard cutoff, while "latest" overrides a historical one.
+export type PlayerAsOfGw = number | "latest" | null;
+export const DEFAULT_PLAYER_AS_OF_GW: PlayerAsOfGw = null;
 export const DEFAULT_PLAYER_SEASON: string | null = null;
 export const DEFAULT_FPL_TEAM_ID: number | null = null;
 export const DEFAULT_SQUAD_BANK: number | null = null;
@@ -117,6 +124,8 @@ export const SQUAD_BANK_MIN = 0;
 export const SQUAD_BANK_MAX = 100;
 export const SELLING_PRICE_MIN = 0;
 export const SELLING_PRICE_MAX = 100;
+export const DEFAULT_REPLACE_ELEMENT: number | null = null;
+export const DEFAULT_SELL_PRICE: number | null = null;
 export const DEFAULT_OWNERSHIP_FILTER: OwnershipFilter = "all";
 export const DEFAULT_SHOW_SQUAD_VIEW = false;
 export const DEFAULT_COMPARE_OPEN = false;
@@ -332,6 +341,14 @@ export function clampWindowSize(value: number, max = WINDOW_MAX): number {
 	return Math.min(Math.max(Math.round(value), WINDOW_MIN), upper);
 }
 
+// Keep the Player Detail window within the API's [1, 20] bounds.
+export function clampPlayerWindow(value: number): number {
+	if (!Number.isFinite(value)) {
+		return DEFAULT_PLAYER_WINDOW;
+	}
+	return Math.min(Math.max(Math.round(value), PLAYER_WINDOW_MIN), WINDOW_MAX);
+}
+
 // Default to a window shorter than the gameweeks played, so the recent window
 // differs from the season baseline; fall back to the cap while meta loads.
 export function defaultWindowSize(gameweeksPlayed: number): number {
@@ -350,6 +367,18 @@ export function defaultMinMinutes(gameweeksPlayed: number): number {
 	return Math.min(
 		DEFAULT_MIN_MINUTES,
 		(gameweeksPlayed - 1) * MIN_MINUTES_PER_GAMEWEEK,
+	);
+}
+
+// Ask nailed starters for most of the minutes available, up to a full-season
+// ceiling, so a short window early in the season never empties the table.
+export function nailedMinMinutes(
+	gameweeksPlayed: number,
+	windowSize: number,
+): number {
+	return Math.min(
+		NAILED_MIN_MINUTES,
+		Math.min(gameweeksPlayed, windowSize) * NAILED_MINUTES_PER_GAMEWEEK,
 	);
 }
 

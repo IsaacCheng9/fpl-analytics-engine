@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, test } from "vitest";
 import { DEFAULT_PLAYER_WINDOW } from "./state";
-import { DEFAULT_URL_STATE, readUrlState, writeUrlState } from "./urlState";
+import {
+	DEFAULT_URL_STATE,
+	readHistoryUrlState,
+	readUrlState,
+	writeUrlState,
+} from "./urlState";
 
 beforeEach(() => {
 	window.history.replaceState(null, "", "/");
@@ -26,6 +31,18 @@ describe("urlState integer parsing and evidence season sync", () => {
 		expect(state.windowSize).toBeNull();
 		expect(state.minMinutes).toBeNull();
 		expect(state.playerWindow).toBe(DEFAULT_PLAYER_WINDOW);
+	});
+
+	test("round-trips the Player Detail cutoff override only while Detail is open", () => {
+		for (const playerAsOfGw of ["latest", 12] as const) {
+			writeUrlState({ ...DEFAULT_URL_STATE, selectedElement: 7, playerAsOfGw });
+			expect(readUrlState().playerAsOfGw).toBe(playerAsOfGw);
+		}
+		writeUrlState({ ...DEFAULT_URL_STATE, playerAsOfGw: 12 });
+		expect(window.location.search).toBe("");
+
+		window.history.replaceState(null, "", "/?player=7&player_as_of_gw=1.5");
+		expect(readUrlState().playerAsOfGw).toBeNull();
 	});
 
 	test("still allows decimals for float threshold parameters", () => {
@@ -57,16 +74,14 @@ describe("urlState integer parsing and evidence season sync", () => {
 		expect(readUrlState().minMinutes).toBeNull();
 	});
 
-	test("round-trips valid evidence_season only on the evidence tab and rejects non-consecutive or pre-2025 seasons", () => {
-		writeUrlState({
-			...DEFAULT_URL_STATE,
-			tab: "evidence",
-			evidenceSeason: "2025-26",
-		});
-		expect(
-			new URLSearchParams(window.location.search).get("evidence_season"),
-		).toBe("2025-26");
-		expect(readUrlState().evidenceSeason).toBe("2025-26");
+	test("round-trips valid evidence_season only on the evidence tab and rejects non-consecutive or pre-2023 seasons", () => {
+		for (const evidenceSeason of ["2023-24", "2024-25", "2025-26"]) {
+			writeUrlState({ ...DEFAULT_URL_STATE, tab: "evidence", evidenceSeason });
+			expect(
+				new URLSearchParams(window.location.search).get("evidence_season"),
+			).toBe(evidenceSeason);
+			expect(readUrlState().evidenceSeason).toBe(evidenceSeason);
+		}
 
 		writeUrlState({
 			...DEFAULT_URL_STATE,
@@ -77,7 +92,7 @@ describe("urlState integer parsing and evidence season sync", () => {
 			new URLSearchParams(window.location.search).get("evidence_season"),
 		).toBeNull();
 
-		for (const invalid of ["bad", "2025-99", "2019-20", "2024-25"]) {
+		for (const invalid of ["bad", "2025-99", "2019-20", "2022-23"]) {
 			window.history.replaceState(
 				null,
 				"",
@@ -128,6 +143,39 @@ describe("urlState integer parsing and evidence season sync", () => {
 		expect(invalid.transferFilters.penaltiesOnly).toBe(false);
 	});
 
+	test("round-trips replacement mode only in an imported squad's player tables", () => {
+		const replacing = {
+			...DEFAULT_URL_STATE,
+			fplTeamId: 123,
+			replaceElement: 7,
+			sellPrice: 6.4,
+		};
+		writeUrlState(replacing);
+		expect(readUrlState()).toMatchObject({ replaceElement: 7, sellPrice: 6.4 });
+
+		for (const inactive of [
+			{ fplTeamId: null },
+			{ showSquadView: true },
+			{ tab: "clubs" as const },
+		]) {
+			writeUrlState({ ...replacing, ...inactive });
+			const params = new URLSearchParams(window.location.search);
+			expect(params.get("replace")).toBeNull();
+			expect(params.get("sell")).toBeNull();
+		}
+
+		for (const [query, replaceElement] of [
+			["replace=7&sell=6.4", null],
+			["fpl_team=123&squad_view=1&replace=7&sell=6.4", null],
+			["fpl_team=123&replace=0&sell=6.4", null],
+			["fpl_team=123&replace=7&sell=-1", 7],
+			["fpl_team=123&replace=7&sell=101", 7],
+		] as const) {
+			window.history.replaceState(null, "", `/?${query}`);
+			expect(readUrlState()).toMatchObject({ replaceElement, sellPrice: null });
+		}
+	});
+
 	test("round-trips squad bank only when fpl_team is set and validates [0, 100] bounds", () => {
 		writeUrlState({
 			...DEFAULT_URL_STATE,
@@ -159,5 +207,34 @@ describe("urlState integer parsing and evidence season sync", () => {
 			window.history.replaceState(null, "", `/?fpl_team=123&bank=${invalid}`);
 			expect(readUrlState().squadBank).toBeNull();
 		}
+	});
+
+	test("stores a validated UrlState snapshot in history.state and rejects malformed snapshots", () => {
+		const stateWithOffTabFilter = {
+			...DEFAULT_URL_STATE,
+			tab: "defcon" as const,
+			attackingThreatFilters: {
+				...DEFAULT_URL_STATE.attackingThreatFilters,
+				xgi: { window: 0.3, season: null },
+			},
+		};
+		writeUrlState(stateWithOffTabFilter, { push: true });
+		expect(window.location.search).toBe("?tab=defcon");
+		expect(readHistoryUrlState(window.history.state)).toEqual(
+			stateWithOffTabFilter,
+		);
+
+		expect(readHistoryUrlState(null)).toBeNull();
+		expect(readHistoryUrlState({ fplUrlState: { tab: "form" } })).toBeNull();
+		expect(
+			readHistoryUrlState({
+				fplUrlState: { ...DEFAULT_URL_STATE, tab: "unknown" },
+			}),
+		).toBeNull();
+		expect(
+			readHistoryUrlState({
+				fplUrlState: { ...DEFAULT_URL_STATE, shortlist: ["1"] },
+			}),
+		).toBeNull();
 	});
 });

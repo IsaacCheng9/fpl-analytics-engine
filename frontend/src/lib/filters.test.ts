@@ -144,6 +144,16 @@ describe("replacement club limit and current-price helpers", () => {
 		]);
 	});
 
+	test("computeBlockedClubs keeps a four-player club blocked after selling one of them", () => {
+		const picks = [
+			...[1, 2, 3, 4].map((element) => makePick(element, "Arsenal")),
+			makePick(5, "Chelsea"),
+		];
+
+		expect(computeBlockedClubs(picks, 1, new Map())).toEqual(["Arsenal"]);
+		expect(computeBlockedClubs(picks, 5, new Map())).toEqual(["Arsenal"]);
+	});
+
 	test("filterBlockedClubPlayers uses current club snapshot when present and falls back to row club", () => {
 		const rows = [
 			{ element: 10, web_name: "MovedToBlocked", team_name: "Fulham" },

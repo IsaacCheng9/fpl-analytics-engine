@@ -35,23 +35,40 @@ export interface CompareTrendPoint {
 	rightDefcon: number | null;
 }
 
-// Align two players' deduplicated gameweeks onto a sorted shared round timeline
-// so blank gameweeks stay absent and show as gaps on a numeric X-axis.
+// Index end-of-gameweek rows by round, omitting rounds the player sat out. Their
+// rolling figures still carry over from earlier games, so plotting them would
+// draw a trend across gameweeks without an appearance.
+function playedRowsByRound(
+	gameweeks: PlayerGameweek[],
+): Map<number, PlayerGameweek> {
+	const playedRounds = new Set(
+		gameweeks.filter((row) => row.minutes > 0).map((row) => row.round),
+	);
+	return new Map(
+		rollingChartRows(gameweeks)
+			.filter((row) => playedRounds.has(row.round))
+			.map((row) => [row.round, row]),
+	);
+}
+
+// Align two players onto a shared timeline covering every round between their
+// first and last appearances, with nulls wherever a player did not play so the
+// chart lines break instead of joining across the gap.
 export function alignCompareTrends(
 	leftGameweeks: PlayerGameweek[],
 	rightGameweeks: PlayerGameweek[],
 ): CompareTrendPoint[] {
-	const leftByRound = new Map(
-		rollingChartRows(leftGameweeks).map((row) => [row.round, row]),
-	);
-	const rightByRound = new Map(
-		rollingChartRows(rightGameweeks).map((row) => [row.round, row]),
-	);
-	const rounds = Array.from(
-		new Set([...leftByRound.keys(), ...rightByRound.keys()]),
-	).sort((a, b) => a - b);
+	const leftByRound = playedRowsByRound(leftGameweeks);
+	const rightByRound = playedRowsByRound(rightGameweeks);
+	const rounds = [...leftByRound.keys(), ...rightByRound.keys()];
+	if (rounds.length === 0) {
+		return [];
+	}
+	const firstRound = Math.min(...rounds);
+	const lastRound = Math.max(...rounds);
 
-	return rounds.map((round) => {
+	return Array.from({ length: lastRound - firstRound + 1 }, (_, index) => {
+		const round = firstRound + index;
 		const left = leftByRound.get(round);
 		const right = rightByRound.get(round);
 		return {
