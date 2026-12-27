@@ -110,6 +110,11 @@ const DEFAULT_MIN_GAMES = 5;
 export const DEFAULT_AS_OF_GW: number | null = null;
 export const DEFAULT_SELECTED_ELEMENT: number | null = null;
 export const DEFAULT_PLAYER_WINDOW = 5;
+// Player Detail accepts a single-gameweek window, matching its API bounds.
+export const PLAYER_WINDOW_MIN = 1;
+// Null follows the dashboard cutoff, while "latest" overrides a historical one.
+export type PlayerAsOfGw = number | "latest" | null;
+export const DEFAULT_PLAYER_AS_OF_GW: PlayerAsOfGw = null;
 export const DEFAULT_PLAYER_SEASON: string | null = null;
 export const DEFAULT_FPL_TEAM_ID: number | null = null;
 export const DEFAULT_SQUAD_BANK: number | null = null;
@@ -330,6 +335,14 @@ export function clampWindowSize(value: number, max = WINDOW_MAX): number {
 		return WINDOW_MIN;
 	}
 	return Math.min(Math.max(Math.round(value), WINDOW_MIN), upper);
+}
+
+// Keep the Player Detail window within the API's [1, 20] bounds.
+export function clampPlayerWindow(value: number): number {
+	if (!Number.isFinite(value)) {
+		return DEFAULT_PLAYER_WINDOW;
+	}
+	return Math.min(Math.max(Math.round(value), PLAYER_WINDOW_MIN), WINDOW_MAX);
 }
 
 // Default to a window shorter than the gameweeks played, so the recent window

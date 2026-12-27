@@ -29,6 +29,7 @@ import {
 	DEFAULT_FPL_TEAM_ID,
 	DEFAULT_MIN_HIT_RATE,
 	DEFAULT_OWNERSHIP_FILTER,
+	DEFAULT_PLAYER_AS_OF_GW,
 	DEFAULT_PLAYER_SEARCH,
 	DEFAULT_PLAYER_SEASON,
 	DEFAULT_PLAYER_WINDOW,
@@ -42,6 +43,8 @@ import {
 	isPlayerTab,
 	metricsMatchDefault,
 	type OwnershipFilter,
+	PLAYER_WINDOW_MIN,
+	type PlayerAsOfGw,
 	POSITIONS,
 	SQUAD_BANK_MAX,
 	SQUAD_BANK_MIN,
@@ -81,6 +84,7 @@ export type UrlState = {
 	selectedElement: number | null;
 	playerWindow: number;
 	playerSeason: string | null;
+	playerAsOfGw: PlayerAsOfGw;
 	fplTeamId: number | null;
 	squadBank: number | null;
 	ownershipFilter: OwnershipFilter;
@@ -113,6 +117,7 @@ export const DEFAULT_URL_STATE: UrlState = {
 	selectedElement: DEFAULT_SELECTED_ELEMENT,
 	playerWindow: DEFAULT_PLAYER_WINDOW,
 	playerSeason: DEFAULT_PLAYER_SEASON,
+	playerAsOfGw: DEFAULT_PLAYER_AS_OF_GW,
 	fplTeamId: DEFAULT_FPL_TEAM_ID,
 	squadBank: DEFAULT_SQUAD_BANK,
 	ownershipFilter: DEFAULT_OWNERSHIP_FILTER,
@@ -371,9 +376,16 @@ export function readUrlState(): UrlState {
 		playerWindow: parseNumber(
 			params.get("player_window"),
 			DEFAULT_PLAYER_WINDOW,
-			{ min: 1, max: WINDOW_MAX, integer: true },
+			{ min: PLAYER_WINDOW_MIN, max: WINDOW_MAX, integer: true },
 		),
 		playerSeason: params.get("season") ?? DEFAULT_PLAYER_SEASON,
+		playerAsOfGw:
+			params.get("player_as_of_gw") === "latest"
+				? "latest"
+				: parseOptionalNumber(params.get("player_as_of_gw"), {
+						min: 1,
+						integer: true,
+					}),
 		attackingMetrics: parseAttackingMetrics(params.get("metrics")),
 		attackingThreatFilters: parseAttackingThreatFilters(params),
 		clubColumnVisibility: params.has("club_columns")
@@ -516,6 +528,9 @@ export function writeUrlState(state: UrlState) {
 		}
 		if (state.playerSeason !== null) {
 			params.set("season", state.playerSeason);
+		}
+		if (state.playerAsOfGw !== DEFAULT_PLAYER_AS_OF_GW) {
+			params.set("player_as_of_gw", String(state.playerAsOfGw));
 		}
 	}
 	if (state.fplTeamId !== DEFAULT_FPL_TEAM_ID) {

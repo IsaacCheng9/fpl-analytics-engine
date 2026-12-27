@@ -14,7 +14,7 @@ import type { ComponentProps, ReactNode } from "react";
 import { beforeEach, expect, test, vi } from "vitest";
 import App from "./App";
 import type { CurrentPlayerContext } from "./api";
-import { LIVE_OVERLAY_STALE_TIME_MS } from "./queryClient";
+import { createQueryClient, LIVE_OVERLAY_STALE_TIME_MS } from "./queryClient";
 
 const playerPanelFailure = vi.hoisted(() => ({ enabled: false }));
 
@@ -2100,6 +2100,53 @@ test("swaps compared players and opens player detail from a compare column heade
 	const params = new URLSearchParams(window.location.search);
 	expect(params.get("compare")).toBeNull();
 	expect(params.get("player")).toBe("2");
+});
+
+test.each([
+	["a historical cutoff", "&compare_as_of_gw=20", "20", "20"],
+	["the latest gameweek over a historical table", "&as_of_gw=30", "latest", ""],
+])("carries Compare's window and cutoff into Player Detail for %s", async (_label, query, urlCutoff, selectedCutoff) => {
+	window.history.replaceState(
+		null,
+		"",
+		`/?compare=1&compare_a=1&compare_b=2&compare_window=12${query}`,
+	);
+	render(
+		<QueryClientProvider client={createQueryClient()}>
+			<App />
+		</QueryClientProvider>,
+	);
+
+	const compareDialog = await screen.findByRole("dialog", {
+		name: "Compare Players",
+	});
+	expect(within(compareDialog).getByLabelText("As Of GW")).toHaveValue(
+		selectedCutoff,
+	);
+	const saka = await within(compareDialog).findByRole("button", {
+		name: "Saka",
+	});
+	const detailRequests = () =>
+		vi
+			.mocked(fetch)
+			.mock.calls.map(([input]) => String(input))
+			.filter((url) => url.includes("/players/2?"));
+	expect(detailRequests()).toHaveLength(1);
+	fireEvent.click(saka);
+
+	const detail = await screen.findByRole("dialog", { name: "Saka" });
+	expect(
+		within(detail).getByLabelText("Rolling Window (Gameweeks)"),
+	).toHaveValue("12");
+	const params = new URLSearchParams(window.location.search);
+	expect(params.get("player_window")).toBe("12");
+	expect(params.get("player_as_of_gw")).toBe(urlCutoff);
+	expect(detailRequests()).toHaveLength(1);
+
+	fireEvent.click(within(detail).getByRole("button", { name: "Close" }));
+	await waitFor(() => {
+		expect(window.location.search).not.toContain("player");
+	});
 });
 
 test("hides stale comparison rows while a new as-of context is loading", async () => {

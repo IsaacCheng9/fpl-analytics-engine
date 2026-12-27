@@ -23,10 +23,14 @@ import {
 	meanDefensiveContribution,
 	rollingChartRows,
 } from "../lib/playerTrends";
+import { clampPlayerWindow, PLAYER_WINDOW_MIN, WINDOW_MAX } from "../state";
 import { FixtureStrip } from "./FixtureStrip";
 import { PlayerStatusBadges } from "./PlayerStatusBadges";
 
-const WINDOWS = [3, 4, 5, 6, 7, 8];
+const WINDOWS = Array.from(
+	{ length: WINDOW_MAX - PLAYER_WINDOW_MIN + 1 },
+	(_, index) => index + PLAYER_WINDOW_MIN,
+);
 
 // Expected stats only cover GW16-38 in the 2022-23 archive, so its attacking
 // rates are scoped to that window rather than the full season.
@@ -152,7 +156,7 @@ function Chart({
 
 export function PlayerPanel({
 	element,
-	window: rollingWindow,
+	window,
 	season,
 	asOfGw,
 	onWindowChange,
@@ -167,6 +171,7 @@ export function PlayerPanel({
 	onSeasonChange: (season: string) => void;
 	onClose: () => void;
 }) {
+	const rollingWindow = clampPlayerWindow(window);
 	const meta = useQuery({
 		queryKey: ["meta"],
 		queryFn: ({ signal }) => fetchMeta(signal),

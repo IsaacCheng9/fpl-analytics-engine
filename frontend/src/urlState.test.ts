@@ -28,6 +28,18 @@ describe("urlState integer parsing and evidence season sync", () => {
 		expect(state.playerWindow).toBe(DEFAULT_PLAYER_WINDOW);
 	});
 
+	test("round-trips the Player Detail cutoff override only while Detail is open", () => {
+		for (const playerAsOfGw of ["latest", 12] as const) {
+			writeUrlState({ ...DEFAULT_URL_STATE, selectedElement: 7, playerAsOfGw });
+			expect(readUrlState().playerAsOfGw).toBe(playerAsOfGw);
+		}
+		writeUrlState({ ...DEFAULT_URL_STATE, playerAsOfGw: 12 });
+		expect(window.location.search).toBe("");
+
+		window.history.replaceState(null, "", "/?player=7&player_as_of_gw=1.5");
+		expect(readUrlState().playerAsOfGw).toBeNull();
+	});
+
 	test("still allows decimals for float threshold parameters", () => {
 		window.history.replaceState(
 			null,

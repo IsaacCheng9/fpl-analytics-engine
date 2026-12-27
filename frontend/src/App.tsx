@@ -58,6 +58,7 @@ import {
 	DEFAULT_FPL_TEAM_ID,
 	DEFAULT_MIN_HIT_RATE,
 	DEFAULT_OWNERSHIP_FILTER,
+	DEFAULT_PLAYER_AS_OF_GW,
 	DEFAULT_PLAYER_SEARCH,
 	DEFAULT_PLAYER_SEASON,
 	DEFAULT_PLAYER_WINDOW,
@@ -138,6 +139,7 @@ export default function App() {
 		selectedElement,
 		playerWindow,
 		playerSeason,
+		playerAsOfGw,
 		fplTeamId,
 		squadBank,
 		ownershipFilter,
@@ -167,6 +169,7 @@ export default function App() {
 		selectedElement: setSelectedElement,
 		playerWindow: setPlayerWindow,
 		playerSeason: setPlayerSeason,
+		playerAsOfGw: setPlayerAsOfGw,
 		fplTeamId: setFplTeamId,
 		squadBank: setSquadBank,
 		ownershipFilter: setOwnershipFilter,
@@ -462,12 +465,14 @@ export default function App() {
 		setSelectedElement(null);
 		setPlayerWindow(DEFAULT_PLAYER_WINDOW);
 		setPlayerSeason(DEFAULT_PLAYER_SEASON);
+		setPlayerAsOfGw(DEFAULT_PLAYER_AS_OF_GW);
 	}
 
 	function openPlayerDetail(element: number) {
 		setSelectedElement(element);
 		setPlayerWindow(DEFAULT_PLAYER_WINDOW);
 		setPlayerSeason(DEFAULT_PLAYER_SEASON);
+		setPlayerAsOfGw(DEFAULT_PLAYER_AS_OF_GW);
 	}
 
 	function findReplacement(request: ReplacementRequest) {
@@ -619,6 +624,12 @@ export default function App() {
 	function openPlayerFromCompare(element: number) {
 		setCompareOpen(false);
 		openPlayerDetail(element);
+		// Keep Compare's window and cutoff so Detail shows the same figures and
+		// reuses the cached response.
+		setPlayerWindow(effectiveCompareWindow);
+		if (compareAsOfGw !== asOfGw) {
+			setPlayerAsOfGw(compareAsOfGw ?? "latest");
+		}
 	}
 
 	function toggleShortlist(element: number) {
@@ -646,6 +657,8 @@ export default function App() {
 		}));
 	}
 
+	const detailAsOfGw =
+		playerAsOfGw === "latest" ? null : (playerAsOfGw ?? asOfGw);
 	const hasPlayerSearch = playerSearch.trim() !== "";
 	const parsedFplTeamInput = Number(fplTeamInput);
 	const canImportFplTeam =
@@ -1485,7 +1498,7 @@ export default function App() {
 			{selectedElement !== null ? (
 				<ErrorBoundary
 					variant="modal"
-					resetKey={`player-${selectedElement}-${playerSeason ?? "live"}-${asOfGw ?? "latest"}`}
+					resetKey={`player-${selectedElement}-${playerSeason ?? "live"}-${detailAsOfGw ?? "latest"}`}
 					title="Unable to load Player Detail"
 					onClose={closePlayerDetail}
 				>
@@ -1495,7 +1508,7 @@ export default function App() {
 							element={selectedElement}
 							window={playerWindow}
 							season={playerSeason}
-							asOfGw={asOfGw}
+							asOfGw={detailAsOfGw}
 							onWindowChange={setPlayerWindow}
 							onSeasonChange={setPlayerSeason}
 							onClose={closePlayerDetail}
