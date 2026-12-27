@@ -210,6 +210,21 @@ test("starts collapsed by default and hides mode switcher until expanded", async
 	await screen.findByText("Projected xGI");
 });
 
+test("skips chart computation until the chart is expanded", async () => {
+	const readProjectedXgi = vi.fn(() => 0.69);
+	const player = Object.defineProperty(makePlayer(), "projected_xgi", {
+		get: readProjectedXgi,
+	});
+
+	const view = render(<FormScatter players={[player]} />);
+	view.rerender(<FormScatter players={[player, ...samplePlayers]} />);
+	expect(readProjectedXgi).not.toHaveBeenCalled();
+
+	fireEvent.click(screen.getByRole("button", { name: "Show Chart" }));
+	expect(readProjectedXgi).toHaveBeenCalled();
+	await screen.findByText("Projected xGI");
+});
+
 test("contains a chart failure and recovers when the mode changes", async () => {
 	window.localStorage.setItem("fpl-form-scatter-collapsed", "false");
 	const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});

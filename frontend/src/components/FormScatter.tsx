@@ -19,6 +19,7 @@ const FormScatterPlot = lazy(() =>
 const COLLAPSED_STORAGE_KEY = "fpl-form-scatter-collapsed";
 const MODE_STORAGE_KEY = "fpl-form-scatter-mode";
 const CHART_BODY_ID = "form-scatter-chart";
+const EMPTY_PLAYERS: FormPlayer[] = [];
 const EMPTY_OWNED_ELEMENTS: ReadonlySet<number> = new Set();
 const EMPTY_SHORTLIST: readonly number[] = [];
 
@@ -399,9 +400,12 @@ export function FormScatter({
 	const modeConfig =
 		MODE_OPTIONS.find((option) => option.value === mode) ?? MODE_OPTIONS[0];
 
+	// Plot nothing while collapsed, so filtering the table never recomputes the
+	// points, series and geometry of a hidden chart.
+	const plottedPlayers = isCollapsed ? EMPTY_PLAYERS : players;
 	const points = useMemo(
-		() => buildScatterPoints(players, mode, ownedElements, shortlistSet),
-		[players, mode, ownedElements, shortlistSet],
+		() => buildScatterPoints(plottedPlayers, mode, ownedElements, shortlistSet),
+		[plottedPlayers, mode, ownedElements, shortlistSet],
 	);
 
 	const { series, legendItems } = useMemo(

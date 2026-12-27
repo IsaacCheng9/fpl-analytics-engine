@@ -922,8 +922,9 @@ export default function App() {
 			? `Showing ${visiblePlayerRowCount} shortlisted ${visiblePlayerRowCount === 1 ? "player" : "players"}`
 			: `Showing ${visiblePlayerRowCount} of ${formatPlayerCount(shortlist.length)} shortlisted`;
 
+	const shortlistSet = useMemo(() => new Set(shortlist), [shortlist]);
 	const playerRowClassName = (row: ShortlistablePlayer) => {
-		const isShortlisted = shortlist.includes(row.element);
+		const isShortlisted = shortlistSet.has(row.element);
 		const isOwned = ownedElements.has(row.element);
 		if (isShortlisted && isOwned) {
 			return "bg-teal-50/60 dark:bg-teal-950/40";
@@ -934,7 +935,7 @@ export default function App() {
 		return isOwned ? "bg-sky-50/50 dark:bg-sky-950/35" : "";
 	};
 	const playerStickyClassName = (row: ShortlistablePlayer) => {
-		const isShortlisted = shortlist.includes(row.element);
+		const isShortlisted = shortlistSet.has(row.element);
 		const isOwned = ownedElements.has(row.element);
 		if (isShortlisted && isOwned) {
 			return "bg-teal-50 group-hover:bg-teal-100/70 dark:bg-teal-950 dark:group-hover:bg-teal-900";
@@ -947,7 +948,7 @@ export default function App() {
 			: "bg-white group-hover:bg-zinc-50 dark:bg-zinc-900 dark:group-hover:bg-zinc-800";
 	};
 	const renderShortlistAction = (row: ShortlistablePlayer) => {
-		const isShortlisted = shortlist.includes(row.element);
+		const isShortlisted = shortlistSet.has(row.element);
 		return (
 			<button
 				type="button"
