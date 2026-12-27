@@ -680,6 +680,14 @@ describe("TransferPlanner persistence and Clear Plan", () => {
 			planner.getByRole("button", { name: "Triple Captain" }),
 		).toHaveAttribute("aria-pressed", "true");
 
+		// User edits after mount persist to the active storageKey.
+		choose(planner, "In 1", /^Winger /);
+		fireEvent.click(planner.getByRole("button", { name: "Wildcard" }));
+		expect(loadTransferPlan(teamAKey)).toEqual({
+			chip: "wildcard",
+			drafts: [{ outElement: 8, inElement: 22 }],
+		});
+
 		// Switch storageKey to Team B: loads Team B without overwriting it with Team A.
 		rerender(
 			<TransferPlanner
@@ -704,6 +712,18 @@ describe("TransferPlanner persistence and Clear Plan", () => {
 			drafts: [{ outElement: 9, inElement: 21 }],
 		});
 
+		// User edits after switching storageKey persist to Team B without touching Team A.
+		choose(planner, "In 1", /^Creator /);
+		fireEvent.click(planner.getByRole("button", { name: "Free Hit" }));
+		expect(loadTransferPlan(teamBKey)).toEqual({
+			chip: "freehit",
+			drafts: [{ outElement: 9, inElement: 23 }],
+		});
+		expect(loadTransferPlan(teamAKey)).toEqual({
+			chip: "wildcard",
+			drafts: [{ outElement: 8, inElement: 22 }],
+		});
+
 		// Clicking Clear Plan resets drafts + chip and removes the storage entry.
 		fireEvent.click(planner.getByRole("button", { name: "Clear Plan" }));
 		expect(planner.getByRole("combobox", { name: "Out 1" })).toHaveValue("");
@@ -717,8 +737,8 @@ describe("TransferPlanner persistence and Clear Plan", () => {
 		expect(loadTransferPlan(teamBKey)).toBeNull();
 		// Team A's persisted plan stays intact.
 		expect(loadTransferPlan(teamAKey)).toEqual({
-			chip: "3xc",
-			drafts: [{ outElement: 8, inElement: 20 }],
+			chip: "wildcard",
+			drafts: [{ outElement: 8, inElement: 22 }],
 		});
 	});
 });
@@ -846,6 +866,126 @@ describe("TransferPlanner external pendingTransfer hook", () => {
 		);
 		expect(planner.getByRole("combobox", { name: "In 3" })).toHaveValue(
 			"Striker - Brentford - FWD",
+		);
+	});
+
+	test("clears duplicate inElement from existing drafts across pendingTransfer injections", () => {
+		const { planner, fixtures, rerender } = renderPlanner({
+			bank: 5,
+			freeTransfers: 2,
+			pendingTransfer: {
+				outElement: 8,
+				inElement: 20,
+				nonce: 1,
+			},
+		});
+
+		expect(planner.getByRole("combobox", { name: "Out 1" })).toHaveValue(
+			"Player 8 - Club 8 - MID",
+		);
+		expect(planner.getByRole("combobox", { name: "In 1" })).toHaveValue(
+			"Star - Leeds - MID",
+		);
+
+		// Appending a transfer with the same inElement clears In 1 so row 2 holds Star cleanly.
+		rerender(
+			<TransferPlanner
+				{...fixtures}
+				bank={5}
+				freeTransfers={2}
+				nextGw={NEXT_GW}
+				pendingTransfer={{
+					outElement: 9,
+					inElement: 20,
+					nonce: 2,
+				}}
+			/>,
+		);
+
+		expect(planner.getByRole("combobox", { name: "Out 1" })).toHaveValue(
+			"Player 8 - Club 8 - MID",
+		);
+		expect(planner.getByRole("combobox", { name: "In 1" })).toHaveValue("");
+		expect(planner.getByRole("combobox", { name: "Out 2" })).toHaveValue(
+			"Player 9 - Club 9 - MID",
+		);
+		expect(planner.getByRole("combobox", { name: "In 2" })).toHaveValue(
+			"Star - Leeds - MID",
+		);
+		// Roll: 11 x 3 + 3 = 36.0. Planned (only row 2 complete): 10 x 3 + 8 + 8 = 46.0 (+10.0).
+		expect(
+			planner.getByRole("columnheader", { name: "1 FT" }),
+		).toBeInTheDocument();
+		expect(comparisonRow(planner, "Best XI xPts")).toEqual(["36.0", "46.0"]);
+		expect(comparisonRow(planner, "Optimal Captain")).toEqual([
+			"Player 1 (3.0)",
+			"Star (8.0)",
+		]);
+		expect(comparisonRow(planner, "Net xPts Change")).toEqual(["-", "+10.0"]);
+
+		// Updating existing outElement (row 1) with Star clears In 2.
+		rerender(
+			<TransferPlanner
+				{...fixtures}
+				bank={5}
+				freeTransfers={2}
+				nextGw={NEXT_GW}
+				pendingTransfer={{
+					outElement: 8,
+					inElement: 20,
+					nonce: 3,
+				}}
+			/>,
+		);
+		expect(planner.getByRole("combobox", { name: "In 1" })).toHaveValue(
+			"Star - Leeds - MID",
+		);
+		expect(planner.getByRole("combobox", { name: "In 2" })).toHaveValue("");
+
+		// Filling an empty draft (row 3) with Star clears In 1.
+		fireEvent.click(planner.getByRole("button", { name: "Add Transfer" }));
+		rerender(
+			<TransferPlanner
+				{...fixtures}
+				bank={5}
+				freeTransfers={2}
+				nextGw={NEXT_GW}
+				pendingTransfer={{
+					outElement: 10,
+					inElement: 20,
+					nonce: 4,
+				}}
+			/>,
+		);
+		expect(planner.getByRole("combobox", { name: "In 1" })).toHaveValue("");
+		expect(planner.getByRole("combobox", { name: "Out 3" })).toHaveValue(
+			"Player 10 - Club 10 - MID",
+		);
+		expect(planner.getByRole("combobox", { name: "In 3" })).toHaveValue(
+			"Star - Leeds - MID",
+		);
+
+		// Replacing the last draft at cap (3) with an incoming player held on row 1 clears In 1.
+		choose(planner, "In 1", /^Budget /);
+		rerender(
+			<TransferPlanner
+				{...fixtures}
+				bank={5}
+				freeTransfers={2}
+				nextGw={NEXT_GW}
+				pendingTransfer={{
+					outElement: 11,
+					inElement: 21,
+					nonce: 5,
+				}}
+			/>,
+		);
+		expect(planner.getByRole("combobox", { name: "In 1" })).toHaveValue("");
+		expect(planner.getByRole("combobox", { name: "Out 3" })).toHaveValue(
+			"Player 11 - Club 11 - MID",
+		);
+		expect(planner.getByRole("combobox", { name: "In 3" })).toHaveValue(
+			"Budget - Fulham - MID",
 		);
 	});
 });

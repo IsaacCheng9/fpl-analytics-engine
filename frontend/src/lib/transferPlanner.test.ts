@@ -865,6 +865,7 @@ describe("transfer plan persistence", () => {
 	});
 
 	afterEach(() => {
+		vi.unstubAllGlobals();
 		vi.restoreAllMocks();
 	});
 
@@ -930,6 +931,36 @@ describe("transfer plan persistence", () => {
 		}));
 		saveTransferPlan(KEY, { chip: "freehit", drafts: oversized });
 		expect(loadTransferPlan(KEY)?.drafts).toHaveLength(MAX_CHIP_TRANSFERS);
+
+		// Bypass saveTransferPlan to verify loadTransferPlan enforces the cap on raw JSON.
+		window.localStorage.setItem(
+			KEY,
+			JSON.stringify({ chip: "wildcard", drafts: oversized }),
+		);
+		const loadedRaw = loadTransferPlan(KEY);
+		expect(loadedRaw?.chip).toBe("wildcard");
+		expect(loadedRaw?.drafts).toHaveLength(MAX_CHIP_TRANSFERS);
+		expect(loadedRaw?.drafts[0]).toEqual({ outElement: 1, inElement: 100 });
+		expect(loadedRaw?.drafts[MAX_CHIP_TRANSFERS - 1]).toEqual({
+			outElement: MAX_CHIP_TRANSFERS,
+			inElement: MAX_CHIP_TRANSFERS + 99,
+		});
+	});
+
+	test("handles SSR environments where window is undefined", () => {
+		vi.stubGlobal("window", undefined);
+		try {
+			expect(loadTransferPlan(KEY)).toBeNull();
+			expect(() =>
+				saveTransferPlan(KEY, {
+					chip: "wildcard",
+					drafts: [{ outElement: 8, inElement: 20 }],
+				}),
+			).not.toThrow();
+			expect(() => clearTransferPlan(KEY)).not.toThrow();
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 
 	test("swallows localStorage security and quota errors safely", () => {

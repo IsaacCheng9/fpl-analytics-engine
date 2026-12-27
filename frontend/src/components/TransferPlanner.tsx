@@ -252,18 +252,21 @@ export function TransferPlanner({
 		}
 		lastHandledNonceRef.current = pendingTransfer.nonce;
 		setDrafts((current) => {
+			const incoming = pendingTransfer.inElement;
+			const clearDuplicateIncoming = (draft: KeyedDraft): KeyedDraft =>
+				incoming !== null && draft.inElement === incoming
+					? { ...draft, inElement: null }
+					: draft;
+
 			const existingIndex = current.findIndex(
 				(draft) => draft.outElement === pendingTransfer.outElement,
 			);
 			if (existingIndex !== -1) {
 				return current.map((draft, index) => {
 					if (index !== existingIndex) {
-						return draft;
+						return clearDuplicateIncoming(draft);
 					}
-					const nextInElement =
-						pendingTransfer.inElement !== null
-							? pendingTransfer.inElement
-							: draft.inElement;
+					const nextInElement = incoming !== null ? incoming : draft.inElement;
 					const base = { ...draft, inElement: nextInElement };
 					if (pendingTransfer.sellingPriceOverride !== undefined) {
 						return {
@@ -289,13 +292,13 @@ export function TransferPlanner({
 									{
 										...draft,
 										outElement: pendingTransfer.outElement,
-										inElement: pendingTransfer.inElement,
+										inElement: incoming,
 									},
 									pendingTransfer.sellingPriceOverride,
 								),
 								sellPriceInput: null,
 							}
-						: draft,
+						: clearDuplicateIncoming(draft),
 				);
 			}
 
@@ -303,11 +306,11 @@ export function TransferPlanner({
 				const base: KeyedDraft = {
 					id: nextDraftId(current),
 					outElement: pendingTransfer.outElement,
-					inElement: pendingTransfer.inElement,
+					inElement: incoming,
 					sellPriceInput: null,
 				};
 				return [
-					...current,
+					...current.map(clearDuplicateIncoming),
 					setTransferSellingPriceOverride(
 						base,
 						pendingTransfer.sellingPriceOverride,
@@ -323,13 +326,13 @@ export function TransferPlanner({
 								{
 									...draft,
 									outElement: pendingTransfer.outElement,
-									inElement: pendingTransfer.inElement,
+									inElement: incoming,
 								},
 								pendingTransfer.sellingPriceOverride,
 							),
 							sellPriceInput: null,
 						}
-					: draft,
+					: clearDuplicateIncoming(draft),
 			);
 		});
 		onPendingTransferHandled?.();
