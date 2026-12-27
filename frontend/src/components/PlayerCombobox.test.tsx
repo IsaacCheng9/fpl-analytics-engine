@@ -87,6 +87,41 @@ describe("PlayerCombobox", () => {
 		).toBeInTheDocument();
 	});
 
+	test("scrolls the active option into view for arrow keys but not hover", () => {
+		const scrolled: Array<string | null> = [];
+		const original = HTMLElement.prototype.scrollIntoView;
+		HTMLElement.prototype.scrollIntoView = vi.fn(function (this: HTMLElement) {
+			scrolled.push(this.textContent);
+		});
+		try {
+			render(
+				<PlayerCombobox
+					id="player-a"
+					label="First Player"
+					options={options}
+					value={null}
+					onChange={() => {}}
+				/>,
+			);
+			const input = screen.getByRole("combobox", { name: "First Player" });
+			fireEvent.focus(input);
+			fireEvent.mouseEnter(screen.getAllByRole("option")[1]);
+			expect(scrolled).toEqual([]);
+
+			fireEvent.keyDown(input, { key: "ArrowUp" });
+			fireEvent.keyDown(input, { key: "ArrowUp" });
+			const labels = screen
+				.getAllByRole("option")
+				.map((option) => option.textContent);
+			expect(scrolled).toEqual([labels[0], labels[labels.length - 1]]);
+			expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalledWith({
+				block: "nearest",
+			});
+		} finally {
+			HTMLElement.prototype.scrollIntoView = original;
+		}
+	});
+
 	test("closes open dropdown on Escape without propagating to parent dialogs", () => {
 		const onDialogEscape = vi.fn();
 		render(
