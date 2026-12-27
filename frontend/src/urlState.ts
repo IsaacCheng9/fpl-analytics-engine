@@ -146,7 +146,7 @@ export const DEFAULT_URL_STATE: UrlState = {
 };
 
 const SEASON_PATTERN = /^(\d{4})-(\d{2})$/;
-const MIN_EVIDENCE_SEASON_YEAR = 2025;
+const MIN_EVIDENCE_SEASON_YEAR = 2023;
 
 function isBrowser() {
 	return typeof window !== "undefined";

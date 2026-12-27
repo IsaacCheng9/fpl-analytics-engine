@@ -69,16 +69,14 @@ describe("urlState integer parsing and evidence season sync", () => {
 		expect(readUrlState().minMinutes).toBeNull();
 	});
 
-	test("round-trips valid evidence_season only on the evidence tab and rejects non-consecutive or pre-2025 seasons", () => {
-		writeUrlState({
-			...DEFAULT_URL_STATE,
-			tab: "evidence",
-			evidenceSeason: "2025-26",
-		});
-		expect(
-			new URLSearchParams(window.location.search).get("evidence_season"),
-		).toBe("2025-26");
-		expect(readUrlState().evidenceSeason).toBe("2025-26");
+	test("round-trips valid evidence_season only on the evidence tab and rejects non-consecutive or pre-2023 seasons", () => {
+		for (const evidenceSeason of ["2023-24", "2024-25", "2025-26"]) {
+			writeUrlState({ ...DEFAULT_URL_STATE, tab: "evidence", evidenceSeason });
+			expect(
+				new URLSearchParams(window.location.search).get("evidence_season"),
+			).toBe(evidenceSeason);
+			expect(readUrlState().evidenceSeason).toBe(evidenceSeason);
+		}
 
 		writeUrlState({
 			...DEFAULT_URL_STATE,
@@ -89,7 +87,7 @@ describe("urlState integer parsing and evidence season sync", () => {
 			new URLSearchParams(window.location.search).get("evidence_season"),
 		).toBeNull();
 
-		for (const invalid of ["bad", "2025-99", "2019-20", "2024-25"]) {
+		for (const invalid of ["bad", "2025-99", "2019-20", "2022-23"]) {
 			window.history.replaceState(
 				null,
 				"",
