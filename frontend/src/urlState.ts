@@ -34,7 +34,9 @@ import {
 	DEFAULT_PLAYER_SEASON,
 	DEFAULT_PLAYER_WINDOW,
 	DEFAULT_POSITION,
+	DEFAULT_REPLACE_ELEMENT,
 	DEFAULT_SELECTED_ELEMENT,
+	DEFAULT_SELL_PRICE,
 	DEFAULT_SHOW_SQUAD_VIEW,
 	DEFAULT_SQUAD_BANK,
 	DEFAULT_TAB,
@@ -46,6 +48,8 @@ import {
 	PLAYER_WINDOW_MIN,
 	type PlayerAsOfGw,
 	POSITIONS,
+	SELLING_PRICE_MAX,
+	SELLING_PRICE_MIN,
 	SQUAD_BANK_MAX,
 	SQUAD_BANK_MIN,
 	type Tab,
@@ -89,6 +93,8 @@ export type UrlState = {
 	squadBank: number | null;
 	ownershipFilter: OwnershipFilter;
 	showSquadView: boolean;
+	replaceElement: number | null;
+	sellPrice: number | null;
 	compareOpen: boolean;
 	compareLeftElement: number | null;
 	compareRightElement: number | null;
@@ -122,6 +128,8 @@ export const DEFAULT_URL_STATE: UrlState = {
 	squadBank: DEFAULT_SQUAD_BANK,
 	ownershipFilter: DEFAULT_OWNERSHIP_FILTER,
 	showSquadView: DEFAULT_SHOW_SQUAD_VIEW,
+	replaceElement: DEFAULT_REPLACE_ELEMENT,
+	sellPrice: DEFAULT_SELL_PRICE,
 	compareOpen: DEFAULT_COMPARE_OPEN,
 	compareLeftElement: DEFAULT_COMPARE_ELEMENT,
 	compareRightElement: DEFAULT_COMPARE_ELEMENT,
@@ -300,6 +308,11 @@ export function readUrlState(): UrlState {
 	const tab = parseTab(params.get("tab"));
 	const showSquadView =
 		fplTeamId !== null && isPlayerTab(tab) && params.get("squad_view") === "1";
+	// Replacement mode searches the player tables for an imported squad's pick.
+	const replaceElement =
+		fplTeamId !== null && isPlayerTab(tab) && !showSquadView
+			? parseOptionalNumber(params.get("replace"), { min: 1, integer: true })
+			: DEFAULT_REPLACE_ELEMENT;
 	const windowSize = parseOptionalNumber(params.get("window"), {
 		integer: true,
 	});
@@ -343,6 +356,14 @@ export function readUrlState(): UrlState {
 			? DEFAULT_OWNERSHIP_FILTER
 			: parseOwnershipFilter(params.get("squad")),
 		showSquadView,
+		replaceElement,
+		sellPrice:
+			replaceElement !== null
+				? parseOptionalNumber(params.get("sell"), {
+						min: SELLING_PRICE_MIN,
+						max: SELLING_PRICE_MAX,
+					})
+				: DEFAULT_SELL_PRICE,
 		compareOpen:
 			params.get("compare") === "1" ||
 			compareLeftElement !== null ||
@@ -543,6 +564,14 @@ export function writeUrlState(state: UrlState) {
 		}
 		if (isPlayerTab(state.tab) && state.showSquadView) {
 			params.set("squad_view", "1");
+		} else if (
+			isPlayerTab(state.tab) &&
+			state.replaceElement !== DEFAULT_REPLACE_ELEMENT
+		) {
+			params.set("replace", String(state.replaceElement));
+			if (state.sellPrice !== DEFAULT_SELL_PRICE) {
+				params.set("sell", String(state.sellPrice));
+			}
 		}
 	}
 	if (state.compareOpen) {

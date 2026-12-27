@@ -140,6 +140,38 @@ describe("urlState integer parsing and evidence season sync", () => {
 		expect(invalid.transferFilters.penaltiesOnly).toBe(false);
 	});
 
+	test("round-trips replacement mode only in an imported squad's player tables", () => {
+		const replacing = {
+			...DEFAULT_URL_STATE,
+			fplTeamId: 123,
+			replaceElement: 7,
+			sellPrice: 6.4,
+		};
+		writeUrlState(replacing);
+		expect(readUrlState()).toMatchObject({ replaceElement: 7, sellPrice: 6.4 });
+
+		for (const inactive of [
+			{ fplTeamId: null },
+			{ showSquadView: true },
+			{ tab: "clubs" as const },
+		]) {
+			writeUrlState({ ...replacing, ...inactive });
+			const params = new URLSearchParams(window.location.search);
+			expect(params.get("replace")).toBeNull();
+			expect(params.get("sell")).toBeNull();
+		}
+
+		for (const [query, replaceElement] of [
+			["replace=7", null],
+			["fpl_team=123&squad_view=1&replace=7", null],
+			["fpl_team=123&replace=0", null],
+			["fpl_team=123&replace=7&sell=-1", 7],
+		] as const) {
+			window.history.replaceState(null, "", `/?${query}&sell=101`);
+			expect(readUrlState()).toMatchObject({ replaceElement, sellPrice: null });
+		}
+	});
+
 	test("round-trips squad bank only when fpl_team is set and validates [0, 100] bounds", () => {
 		writeUrlState({
 			...DEFAULT_URL_STATE,

@@ -47,6 +47,10 @@ import {
 	filterTransferCandidates,
 	formatPlayerCount,
 } from "./lib/filters";
+import {
+	matchesReplacementPosition,
+	resolveReplacement,
+} from "./lib/replacement";
 import { sortingFromParam, sortingToParam } from "./lib/tableSort";
 import {
 	type AttackingMetric,
@@ -116,18 +120,15 @@ export default function App() {
 	const { theme, setTheme } = useTheme();
 	const [tablePageSize, setTablePageSize] = useState(25);
 	const [showMoreFilters, setShowMoreFilters] = useState(false);
-	const [replacingPlayer, setReplacingPlayer] =
-		useState<ReplacementRequest | null>(null);
-	const [sellingPriceInput, setSellingPriceInput] = useState("");
+	// Hold in-progress typing only; the applied selling price lives in the URL.
+	const [sellingPriceDraft, setSellingPriceDraft] = useState<string | null>(
+		null,
+	);
 	const [enforceClubLimit, setEnforceClubLimit] = useState(true);
-	function clearReplacingPlayer() {
-		setReplacingPlayer(null);
-		setSellingPriceInput("");
-		setEnforceClubLimit(true);
-	}
 	const [urlState, setUrlState] = useUrlState((restored) => {
 		setFplTeamInput(restored.fplTeamId?.toString() ?? "");
-		clearReplacingPlayer();
+		setSellingPriceDraft(null);
+		setEnforceClubLimit(true);
 	});
 	const {
 		tab,
@@ -145,6 +146,8 @@ export default function App() {
 		squadBank,
 		ownershipFilter,
 		showSquadView,
+		replaceElement,
+		sellPrice,
 		compareOpen,
 		compareLeftElement,
 		compareRightElement,
@@ -175,6 +178,8 @@ export default function App() {
 		squadBank: setSquadBank,
 		ownershipFilter: setOwnershipFilter,
 		showSquadView: setShowSquadView,
+		replaceElement: setReplaceElement,
+		sellPrice: setSellPrice,
 		compareOpen: setCompareOpen,
 		compareLeftElement: setCompareLeftElement,
 		compareRightElement: setCompareRightElement,
@@ -189,6 +194,12 @@ export default function App() {
 		evidenceSeason: setEvidenceSeasonChoice,
 		sort: setSort,
 	} = setUrlState;
+	function clearReplacingPlayer() {
+		setReplaceElement(null);
+		setSellPrice(null);
+		setSellingPriceDraft(null);
+		setEnforceClubLimit(true);
+	}
 	// The team ID input is a draft until imported, so it stays out of the URL.
 	const [fplTeamInput, setFplTeamInput] = useState(
 		urlState.fplTeamId?.toString() ?? "",
@@ -237,13 +248,55 @@ export default function App() {
 		active,
 		teamOptions,
 	} = useDashboardQueries(urlState, {
-		isReplacing: replacingPlayer !== null,
+		isReplacing: replaceElement !== null,
 		formHorizon,
 	});
 	// Earlier seasons only have a form backtest, so ignore the other queries.
 	const evidenceQueries = seasonHasDefconAndClub(evidenceSeason)
 		? [defconValidationQuery, clubValidationQuery, formValidationQuery]
 		: [formValidationQuery];
+
+	// Resolve the outgoing player once the squad and live prices load, so a
+	// refreshed or shared URL restores replacement mode without a stale price.
+	const replacementRequest = useMemo(() => {
+		const pick = squadPicks.find((item) => item.element === replaceElement);
+		if (pick === undefined || squadCurrentContextQuery.isPending) {
+			return null;
+		}
+		return resolveReplacement({
+			pick,
+			current: squadCurrentContextQuery.data?.find(
+				(item) => item.element === replaceElement,
+			),
+			bank: squadBank ?? importedTeamBank ?? 0,
+			sellPrice,
+		});
+	}, [
+		replaceElement,
+		sellPrice,
+		squadPicks,
+		squadBank,
+		importedTeamBank,
+		squadCurrentContextQuery.data,
+		squadCurrentContextQuery.isPending,
+	]);
+	// Leave replacement mode when the filters stop describing it, or when the
+	// imported squad no longer contains the outgoing player.
+	const isReplacementAbandoned =
+		replaceElement !== null &&
+		(ownershipFilter !== "not-owned" ||
+			(hasImportedTeam &&
+				!squadPicks.some((item) => item.element === replaceElement)) ||
+			(replacementRequest !== null &&
+				!matchesReplacementPosition(replacementRequest, position)));
+	const replacingPlayer = isReplacementAbandoned ? null : replacementRequest;
+
+	useEffect(() => {
+		if (isReplacementAbandoned) {
+			setReplaceElement(null);
+			setSellPrice(null);
+		}
+	}, [isReplacementAbandoned, setReplaceElement, setSellPrice]);
 
 	useEffect(() => {
 		if (shortlist.length === 0 && showShortlistedOnly) {
@@ -473,10 +526,9 @@ export default function App() {
 	}
 
 	function findReplacement(request: ReplacementRequest) {
-		setReplacingPlayer(request);
-		setSellingPriceInput(
-			request.sellingPrice !== undefined ? request.sellingPrice.toFixed(1) : "",
-		);
+		setReplaceElement(request.element);
+		setSellPrice(null);
+		setSellingPriceDraft(null);
 		setEnforceClubLimit(true);
 		if (tab !== "form") {
 			setTab("form");
@@ -500,25 +552,21 @@ export default function App() {
 			return;
 		}
 		const nextMaxPrice = roundTo1Decimal(sellingPrice + replacingPlayer.bank);
-		setReplacingPlayer((current) =>
-			current ? { ...current, sellingPrice, maxPrice: nextMaxPrice } : null,
+		setSellPrice(
+			sellingPrice === replacingPlayer.marketPrice ? null : sellingPrice,
 		);
 		setTransferFilters((current) => ({ ...current, maxPrice: nextMaxPrice }));
 	}
 
 	function handleSellingPriceChange(value: string) {
-		setSellingPriceInput(value);
+		setSellingPriceDraft(value);
 		if (replacingPlayer === null) {
 			return;
 		}
 		const trimmed = value.trim();
 		if (trimmed === "") {
 			if (replacingPlayer.marketPrice === undefined) {
-				setReplacingPlayer((current) =>
-					current
-						? { ...current, sellingPrice: undefined, maxPrice: undefined }
-						: null,
-				);
+				setSellPrice(null);
 				setTransferFilters((current) => ({ ...current, maxPrice: null }));
 			}
 			return;
@@ -534,43 +582,28 @@ export default function App() {
 	}
 
 	function handleSellingPriceBlur() {
-		if (replacingPlayer === null) {
+		// Drop the draft so the input shows the applied price again.
+		setSellingPriceDraft(null);
+		if (replacingPlayer === null || sellingPriceDraft === null) {
 			return;
 		}
-		const trimmed = sellingPriceInput.trim();
-		const parsed =
-			trimmed === ""
-				? null
-				: parseOptionalInputNumber(trimmed, {
-						min: SELLING_PRICE_MIN,
-						max: SELLING_PRICE_MAX,
-					});
-		if (parsed === null) {
-			if (replacingPlayer.marketPrice !== undefined) {
-				const marketPrice = replacingPlayer.marketPrice;
-				setSellingPriceInput(marketPrice.toFixed(1));
-				if (replacingPlayer.sellingPrice !== marketPrice) {
-					applySellingPrice(marketPrice);
-				}
-			} else {
-				setSellingPriceInput("");
-			}
-			return;
-		}
-		const rounded = roundTo1Decimal(parsed);
-		setSellingPriceInput(rounded.toFixed(1));
-		if (rounded !== replacingPlayer.sellingPrice) {
-			applySellingPrice(rounded);
+		const parsed = parseOptionalInputNumber(sellingPriceDraft.trim(), {
+			min: SELLING_PRICE_MIN,
+			max: SELLING_PRICE_MAX,
+		});
+		const next =
+			parsed === null ? replacingPlayer.marketPrice : roundTo1Decimal(parsed);
+		if (next !== undefined && next !== replacingPlayer.sellingPrice) {
+			applySellingPrice(next);
 		}
 	}
 
 	function handleResetSellingPrice() {
-		if (replacingPlayer === null || replacingPlayer.marketPrice === undefined) {
+		if (replacingPlayer?.marketPrice === undefined) {
 			return;
 		}
-		const marketPrice = replacingPlayer.marketPrice;
-		setSellingPriceInput(marketPrice.toFixed(1));
-		applySellingPrice(marketPrice);
+		setSellingPriceDraft(null);
+		applySellingPrice(replacingPlayer.marketPrice);
 	}
 
 	function returnToSquadView() {
@@ -1431,7 +1464,11 @@ export default function App() {
 						{isPlayerTab(tab) && replacingPlayer !== null ? (
 							<ReplacementBanner
 								replacingPlayer={replacingPlayer}
-								sellingPriceInput={sellingPriceInput}
+								sellingPriceInput={
+									sellingPriceDraft ??
+									replacingPlayer.sellingPrice?.toFixed(1) ??
+									""
+								}
 								activeMaxPrice={transferFilters.maxPrice}
 								blockedClubs={blockedClubs}
 								enforceClubLimit={enforceClubLimit}

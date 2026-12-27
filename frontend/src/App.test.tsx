@@ -3986,20 +3986,6 @@ test("compares replacement candidates directly against the outgoing squad player
 		).not.toBeInTheDocument();
 	});
 
-	// Switching to All Players still suppresses self-compare on Saka's own row.
-	fireEvent.click(screen.getByRole("button", { name: "All" }));
-	await waitFor(() => {
-		expect(
-			within(screen.getByRole("table")).getByText("Saka"),
-		).toBeInTheDocument();
-	});
-	expect(
-		screen.queryByRole("button", { name: "Compare Saka with Saka" }),
-	).not.toBeInTheDocument();
-	expect(
-		screen.getByRole("button", { name: "Compare Saka with Mbeumo" }),
-	).toBeInTheDocument();
-
 	// Dismiss hides the replacement banner and Compare buttons without wiping filters.
 	fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
 	expect(screen.queryByRole("status")).not.toBeInTheDocument();
@@ -4043,6 +4029,102 @@ test("compares replacement candidates directly against the outgoing squad player
 	await screen.findByRole("status");
 	fireEvent.click(screen.getByRole("button", { name: "Clear Active Filters" }));
 	expect(screen.queryByRole("status")).not.toBeInTheDocument();
+});
+
+test("restores replacement mode and its selling price from the URL", async () => {
+	window.history.replaceState(
+		null,
+		"",
+		"/?fpl_team=123&bank=1.5&squad=not-owned&position=MID&max_price=11&replace=2&sell=9.5",
+	);
+	render(withProviders(<App />));
+
+	const banner = await screen.findByRole("status");
+	expect(banner).toHaveTextContent(
+		"Finding replacements for Saka up to \u00a311.0m",
+	);
+	const sellingPrice = within(banner).getByLabelText(/Selling Price/);
+	expect(sellingPrice).toHaveDisplayValue("9.5");
+
+	// The market price is the default, so resetting to it drops the parameter.
+	fireEvent.click(within(banner).getByRole("button", { name: "Reset" }));
+	expect(sellingPrice).toHaveDisplayValue("10.0");
+	let params = new URLSearchParams(window.location.search);
+	expect(params.get("replace")).toBe("2");
+	expect(params.get("sell")).toBeNull();
+	expect(params.get("max_price")).toBe("11.5");
+
+	fireEvent.click(within(banner).getByRole("button", { name: "Dismiss" }));
+	params = new URLSearchParams(window.location.search);
+	expect(params.get("replace")).toBeNull();
+	expect(params.get("max_price")).toBe("11.5");
+});
+
+test("drops a restored replacement once the squad no longer holds the player", async () => {
+	window.history.replaceState(
+		null,
+		"",
+		"/?fpl_team=123&squad=not-owned&position=MID&replace=3",
+	);
+	render(withProviders(<App />));
+
+	await waitFor(() => {
+		expect(window.location.search).not.toContain("replace");
+	});
+	expect(screen.queryByRole("status")).not.toBeInTheDocument();
+});
+
+test("keeps the replacement budget when applying a filter preset", async () => {
+	window.history.replaceState(
+		null,
+		"",
+		"/?fpl_team=123&bank=0&squad=not-owned&position=MID&max_price=6&replace=2&sell=6",
+	);
+	render(withProviders(<App />));
+	await screen.findByRole("status");
+	openMoreFilters();
+
+	for (const name of ["Value Attack", "Nailed Starters"]) {
+		fireEvent.click(screen.getByRole("button", { name }));
+		expect(screen.getByLabelText("Max Price")).toHaveValue(6);
+	}
+	expect(screen.getByRole("status")).toBeInTheDocument();
+});
+
+test.each([
+	[
+		"the position filter changes",
+		() =>
+			fireEvent.change(screen.getByLabelText("Position"), {
+				target: { value: "DEF" },
+			}),
+	],
+	[
+		"the position chip is cleared",
+		() => fireEvent.click(screen.getByRole("button", { name: /Position MID/ })),
+	],
+	[
+		"ownership switches to all players",
+		() => fireEvent.click(screen.getByRole("button", { name: "All" })),
+	],
+	[
+		"ownership switches to owned players",
+		() => fireEvent.click(screen.getByRole("button", { name: "In Picks (2)" })),
+	],
+])("exits replacement mode when %s", async (_label, contradict) => {
+	window.history.replaceState(
+		null,
+		"",
+		"/?fpl_team=123&squad=not-owned&position=MID&replace=2&sell=9",
+	);
+	render(withProviders(<App />));
+	await screen.findByRole("status");
+
+	contradict();
+	expect(screen.queryByRole("status")).not.toBeInTheDocument();
+	const params = new URLSearchParams(window.location.search);
+	expect(params.get("replace")).toBeNull();
+	expect(params.get("sell")).toBeNull();
 });
 
 test("keeps an outgoing squad player without form history selected in Compare-from-Replace", async () => {
