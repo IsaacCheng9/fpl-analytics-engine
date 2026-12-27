@@ -470,7 +470,10 @@ export function PlayerComparePanel({
 													</tr>
 												) : null}
 												<tr className="border-zinc-100 border-t dark:border-zinc-800">
-													<th className="px-3 py-2 text-left font-medium text-zinc-600 dark:text-zinc-400">
+													<th
+														title={row.tooltip}
+														className="px-3 py-2 text-left font-medium text-zinc-600 dark:text-zinc-400"
+													>
 														{row.label}
 													</th>
 													<td

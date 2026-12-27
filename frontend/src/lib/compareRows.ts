@@ -31,6 +31,7 @@ export type CompareRow = {
 	label: string;
 	left: string;
 	right: string;
+	tooltip?: string;
 	leftValue?: number | null;
 	rightValue?: number | null;
 	lowerIsBetter?: boolean;
@@ -41,6 +42,7 @@ export type CompareRow = {
 
 type CompareRowOptions = Pick<
 	CompareRow,
+	| "tooltip"
 	| "leftValue"
 	| "rightValue"
 	| "lowerIsBetter"
@@ -441,6 +443,40 @@ function sideTeamName(side: CompareSide): string | null | undefined {
 	);
 }
 
+function matchingForm(
+	side: CompareSide,
+	comparisonGw: number,
+): FormPlayer | undefined {
+	return side.form?.as_of_gw === comparisonGw ? side.form : undefined;
+}
+
+function sideExpectedPoints(
+	side: CompareSide,
+	comparisonGw: number,
+): number | null {
+	return comparable(matchingForm(side, comparisonGw)?.expected_points);
+}
+
+function sideExpectedPointsGw(
+	side: CompareSide,
+	comparisonGw: number,
+): number | null {
+	return comparable(matchingForm(side, comparisonGw)?.expected_points_gw);
+}
+
+function sideExpectedPointsPerMillion(
+	side: CompareSide,
+	comparisonGw: number,
+): number | null {
+	const form = matchingForm(side, comparisonGw);
+	const points = comparable(form?.expected_points);
+	const price = comparable(form?.price);
+	if (points === null || price === null || price <= 0) {
+		return null;
+	}
+	return points / price;
+}
+
 function sideUpcomingFixtures(
 	side: CompareSide,
 	comparisonGw: number,
@@ -549,12 +585,15 @@ export function buildCompareRows(
 		{
 			format = fmtNum,
 			lowerIsBetter = false,
+			tooltip,
 		}: {
 			format?: (value: number | null | undefined) => string;
 			lowerIsBetter?: boolean;
+			tooltip?: string;
 		} = {},
 	) {
 		add(section, label, format(leftValue), format(rightValue), {
+			tooltip,
 			leftValue: comparable(leftValue),
 			rightValue: comparable(rightValue),
 			lowerIsBetter,
@@ -743,6 +782,43 @@ export function buildCompareRows(
 		"Set Pieces",
 		formatSetPiecesSummary(leftLive),
 		formatSetPiecesSummary(rightLive),
+	);
+	const leftExpectedPoints = sideExpectedPoints(left, comparisonGw);
+	const rightExpectedPoints = sideExpectedPoints(right, comparisonGw);
+	const leftExpectedPointsGw = sideExpectedPointsGw(left, comparisonGw);
+	const rightExpectedPointsGw = sideExpectedPointsGw(right, comparisonGw);
+	const expectedPointsGw =
+		leftExpectedPointsGw !== null && rightExpectedPointsGw !== null
+			? leftExpectedPointsGw === rightExpectedPointsGw
+				? leftExpectedPointsGw
+				: null
+			: (leftExpectedPointsGw ?? rightExpectedPointsGw);
+	const expectedPointsLabel =
+		expectedPointsGw !== null
+			? `Expected Points (GW${expectedPointsGw})`
+			: "Expected Points";
+
+	addNumber(
+		"Projection",
+		expectedPointsLabel,
+		leftExpectedPoints,
+		rightExpectedPoints,
+		{
+			format: (value) => fmtNum(value, 1),
+			tooltip:
+				"Expected FPL points for the next gameweek across scheduled fixtures, modelling goals, assists, appearance, clean sheets, goals conceded, DefCon, bonus, and saves; 0 for blanks or ruled-out players",
+		},
+	);
+	addNumber(
+		"Projection",
+		"Expected Points Per \u00a3m",
+		sideExpectedPointsPerMillion(left, comparisonGw),
+		sideExpectedPointsPerMillion(right, comparisonGw),
+		{
+			format: (value) => fmtNum(value, 2),
+			tooltip:
+				"Next-gameweek expected FPL points divided by price. Higher indicates stronger short-term value per million",
+		},
 	);
 	addNumber(
 		"Projection",

@@ -500,4 +500,110 @@ describe("buildCompareRows", () => {
 		expect(nfByLabel("Season Points").right).toBe("8");
 		expect(winningSide(nfByLabel("Season Points"))).toBeNull();
 	});
+
+	test("places Expected Points and Expected Points Per £m in Projection above Projected xGI with GW labels and stale-cutoff protection", () => {
+		const left = makeSide({
+			form: makeForm({
+				as_of_gw: 10,
+				price: 12.5,
+				expected_points: 7.5,
+				expected_points_gw: 11,
+			}),
+		});
+		const right = makeSide({
+			form: makeForm({
+				as_of_gw: 10,
+				price: 5.0,
+				expected_points: 5.0,
+				expected_points_gw: 11,
+			}),
+		});
+
+		const rows = buildCompareRows(left, right, 5, 10, 10);
+		const projectionRows = rows.filter((row) => row.section === "Projection");
+		expect(projectionRows.map((row) => row.label)).toEqual([
+			"Expected Points (GW11)",
+			"Expected Points Per \u00a3m",
+			"Projected xGI",
+			"Projected Mins",
+			"Est. xGI Per 90",
+		]);
+
+		const xptsRow = projectionRows[0];
+		const xptsPerMRow = projectionRows[1];
+		expect(xptsRow).toMatchObject({ left: "7.5", right: "5.0" });
+		expect(winningSide(xptsRow)).toBe("left");
+		expect(xptsPerMRow).toMatchObject({ left: "0.60", right: "1.00" });
+		expect(winningSide(xptsPerMRow)).toBe("right");
+
+		// Single-sided GW still labels GW11 and avoids picking a winner against "-".
+		const oneSided = buildCompareRows(left, makeSide(), 5, 10, 10).filter(
+			(row) => row.section === "Projection",
+		);
+		expect(oneSided[0]).toMatchObject({
+			label: "Expected Points (GW11)",
+			left: "7.5",
+			right: "-",
+		});
+		expect(winningSide(oneSided[0])).toBeNull();
+		expect(oneSided[1]).toMatchObject({
+			label: "Expected Points Per \u00a3m",
+			left: "0.60",
+			right: "-",
+		});
+		expect(winningSide(oneSided[1])).toBeNull();
+
+		// Mismatched expected_points_gw falls back to plain "Expected Points".
+		const mismatchedRight = makeSide({
+			form: makeForm({
+				as_of_gw: 10,
+				price: 5.0,
+				expected_points: 5.0,
+				expected_points_gw: 12,
+			}),
+		});
+		const mismatchedRows = buildCompareRows(
+			left,
+			mismatchedRight,
+			5,
+			10,
+			10,
+		).filter((row) => row.section === "Projection");
+		expect(mismatchedRows[0].label).toBe("Expected Points");
+
+		// Stale form (as_of_gw !== comparisonGw) never leaks expected_points or GW.
+		const staleRows = buildCompareRows(left, right, 5, 5, 10).filter(
+			(row) => row.section === "Projection",
+		);
+		expect(staleRows[0]).toMatchObject({
+			label: "Expected Points",
+			left: "-",
+			right: "-",
+		});
+		expect(staleRows[1]).toMatchObject({
+			label: "Expected Points Per \u00a3m",
+			left: "-",
+			right: "-",
+		});
+
+		// Zero price yields "-" for Expected Points Per £m while keeping Expected Points.
+		const zeroPriceLeft = makeSide({
+			form: makeForm({
+				as_of_gw: 10,
+				price: 0,
+				expected_points: 4.2,
+				expected_points_gw: 11,
+			}),
+		});
+		const zeroPriceRows = buildCompareRows(
+			zeroPriceLeft,
+			right,
+			5,
+			10,
+			10,
+		).filter((row) => row.section === "Projection");
+		expect(zeroPriceRows[0]).toMatchObject({ left: "4.2", right: "5.0" });
+		expect(zeroPriceRows[1]).toMatchObject({ left: "-", right: "1.00" });
+		expect(winningSide(zeroPriceRows[1])).toBeNull();
+	});
 });
