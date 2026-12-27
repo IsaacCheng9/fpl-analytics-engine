@@ -359,7 +359,8 @@ test("keeps selectors usable while loading and aborts a superseded request", asy
 		resolvePrevious(await mockApiFetch("/api/players/7?season=2025-26"));
 	});
 	expect(
-		client.getQueryState(["player", 7, 5, previousSeason, null])?.status,
+		client.getQueryState(["player", 7, 5, previousSeason, null, currentSeason])
+			?.status,
 	).toBe("pending");
 	expect(screen.getByLabelText("Season")).toHaveValue(olderSeason);
 	expect(
@@ -909,6 +910,51 @@ test("refetches live-season detail when meta advances latest_gw without refetche
 	});
 	await screen.findByRole("heading", { name: `${previousSeason} by Gameweek` });
 	expect(archivedFetches).toBe(1);
+
+	client.clear();
+});
+
+test("refetches archived detail after a season rollover but not after a gameweek advance", async () => {
+	let liveMeta = {
+		season: currentSeason,
+		latest_gw: 16,
+		data_status: "ready",
+	};
+	let archivedFetches = 0;
+	vi.mocked(fetch).mockImplementation(async (input) => {
+		const url = new URL(String(input), "http://test");
+		if (url.pathname === "/api/") {
+			return new Response(JSON.stringify(liveMeta), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			});
+		}
+		archivedFetches += 1;
+		const detail = (await (await mockApiFetch(input)).json()) as PlayerDetail;
+		// The API resolves the element through the live season, so the same ID
+		// can identify a different player after a rollover.
+		return new Response(
+			JSON.stringify({
+				...detail,
+				web_name: liveMeta.season === currentSeason ? "Saka" : "Palmer",
+			}),
+			{ status: 200, headers: { "Content-Type": "application/json" } },
+		);
+	});
+
+	const client = renderPanel(previousSeason, createQueryClient());
+	expect(await screen.findByRole("heading", { name: "Saka" })).toBeVisible();
+	expect(archivedFetches).toBe(1);
+
+	liveMeta = { ...liveMeta, latest_gw: 17 };
+	await act(() => client.invalidateQueries({ queryKey: ["meta"] }));
+	expect(client.getQueryData(["meta"])).toMatchObject({ latest_gw: 17 });
+	expect(archivedFetches).toBe(1);
+
+	liveMeta = { ...liveMeta, season: "2027-28" };
+	await act(() => client.invalidateQueries({ queryKey: ["meta"] }));
+	expect(await screen.findByRole("heading", { name: "Palmer" })).toBeVisible();
+	expect(archivedFetches).toBe(2);
 
 	client.clear();
 });

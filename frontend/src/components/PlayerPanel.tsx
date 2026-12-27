@@ -180,8 +180,17 @@ export function PlayerPanel({
 		season !== null && meta.data !== undefined && season !== meta.data.season;
 	// Include snapshot identity on live-season detail queries so an open tab
 	// never serves mixed gameweek details after a deployment advances latest_gw.
+	// Archived seasons need only the live season, since the API resolves element
+	// IDs through it and a rollover can reassign them.
 	const queryKey = isArchivedSeason
-		? (["player", element, rollingWindow, season, requestAsOfGw] as const)
+		? ([
+				"player",
+				element,
+				rollingWindow,
+				season,
+				requestAsOfGw,
+				meta.data?.season ?? null,
+			] as const)
 		: ([
 				"player",
 				element,
