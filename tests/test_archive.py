@@ -51,12 +51,14 @@ def _enrichable_bootstrap() -> dict:
                 "deadline_time": "2025-08-15T17:30:00Z",
                 "finished": True,
                 "data_checked": True,
+                "is_next": False,
             },
             {
                 "id": 2,
                 "deadline_time": "2025-08-22T17:30:00Z",
                 "finished": False,
                 "data_checked": False,
+                "is_next": True,
             },
         ],
     }
@@ -127,6 +129,7 @@ def refresh_events(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
                 "deadline_time": f"2026-08-{7 * gw:02d}T17:30:00Z",
                 "finished": gw == 1,
                 "data_checked": gw == 1,
+                "is_next": gw == 2,
             }
             for gw in range(1, 4)
         ],
@@ -203,10 +206,10 @@ def test_refresh_preserves_observations_across_a_skipped_gameweek(
     first = refresh.run_refresh(options)
     assert all(step.ok for step in first), first
     original = data.load_fixture_snapshots(season)
-    original_players = data.load_player_snapshots("2026-27", data_dir=tmp_path)
+    original_players = data.load_player_snapshots(season)
 
     for event in refresh_events[1:]:
-        event.update(finished=True, data_checked=True)
+        event.update(finished=True, data_checked=True, is_next=False)
     second = refresh.run_refresh(options)
     assert all(step.ok for step in second), second
 
@@ -215,7 +218,7 @@ def test_refresh_preserves_observations_across_a_skipped_gameweek(
     assert set(snapshots["as_of_gw"]) == {1, 3}
     assert snapshots.filter(pl.col("as_of_gw") == 1).equals(original)
     assert fixtures.fixtures_as_of(data.load_fixtures(season), snapshots, 2).is_empty()
-    players = data.load_player_snapshots("2026-27", data_dir=tmp_path)
+    players = data.load_player_snapshots(season)
     assert set(players["as_of_gw"]) == {1, 3}
     assert data.player_snapshots_as_of(players, 1).equals(original_players)
     assert data.player_snapshots_as_of(players, 2).is_empty()
@@ -788,23 +791,28 @@ def player_archive(monkeypatch: pytest.MonkeyPatch) -> dict:
     return _enrichable_bootstrap()
 
 
-def _load_player_snapshots(season_dir: Path) -> pl.DataFrame:
-    """Load the player snapshots written into an arbitrary season directory."""
-    return data.load_player_snapshots(season_dir.name, data_dir=season_dir.parent)
-
-
-def test_archive_season_upserts_current_player_snapshot(
-    tmp_path: Path, player_archive: dict
+def test_archive_season_records_immutable_per_gw_player_snapshots(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, player_archive: dict
 ) -> None:
+    player_archive["events"].append(
+        {
+            "id": 3,
+            "deadline_time": "2025-08-29T17:30:00Z",
+            "finished": False,
+            "data_checked": False,
+            "is_next": False,
+        }
+    )
     paths = archive.archive_season(tmp_path, bootstrap=player_archive)
 
     assert paths["player_snapshots"] == tmp_path / "player_snapshots.parquet"
-    first = _load_player_snapshots(tmp_path)
+    first = data.load_player_snapshots(tmp_path)
     assert first.schema == data.PLAYER_SNAPSHOT_SCHEMA
     observed_at = first["observed_at"].unique().item()
     assert datetime.fromisoformat(observed_at).tzinfo == UTC
     assert first.drop("observed_at").row(0, named=True) == {
         "as_of_gw": 1,
+        "ep_next_gw": 2,
         "element": 1,
         "code": 101,
         "team": 10,
@@ -820,17 +828,109 @@ def test_archive_season_upserts_current_player_snapshot(
         "direct_freekicks_order": 2,
     }
 
-    # Refreshing within the same gameweek replaces only that observation.
-    prior = first.with_columns(pl.lit(0, dtype=pl.Int64).alias("as_of_gw"))
-    pl.concat([prior, first]).write_parquet(paths["player_snapshots"])
+    # Crossing the GW2 deadline while GW1 is still the latest completed GW must
+    # update players.parquet without overwriting the pre-deadline GW1 snapshot.
     player_archive["elements"][0]["now_cost"] = 61
+    player_archive["elements"][0]["ep_next"] = "6.2"
+    player_archive["elements"][0]["news"] = "Knock"
+    player_archive["events"][1]["is_next"] = False
+    player_archive["events"][2]["is_next"] = True
     archive.archive_season(tmp_path, bootstrap=player_archive)
 
-    updated = _load_player_snapshots(tmp_path)
-    assert data.player_snapshots_as_of(updated, 0).equals(prior)
-    current = data.player_snapshots_as_of(updated, 1)
-    assert current["now_cost"].to_list() == [61, 60]
-    assert current["observed_at"].unique().item() > observed_at
+    current_players = data.load_players(tmp_path)
+    assert current_players.filter(pl.col("id") == 1)["now_cost"].to_list() == [61]
+    after_midweek = data.load_player_snapshots(tmp_path)
+    assert after_midweek.equals(first)
+
+    # Completing GW2 appends a new observation with ep_next_gw == 3 while
+    # preserving GW1 unchanged.
+    player_archive["events"][1].update(finished=True, data_checked=True)
+    monkeypatch.setattr(
+        app,
+        "get_fixtures",
+        lambda: [
+            *_fixtures(),
+            {**_fixtures()[0], "id": 2, "event": 2},
+        ],
+    )
+    monkeypatch.setattr(
+        app,
+        "get_player_history",
+        lambda _id: [_history_row(1, 12), _history_row(2, 10)],
+    )
+    archive.archive_season(tmp_path, bootstrap=player_archive)
+
+    after_gw2 = data.load_player_snapshots(tmp_path)
+    assert after_gw2["as_of_gw"].unique().sort().to_list() == [1, 2]
+    assert data.player_snapshots_as_of(after_gw2, 1).equals(first)
+    gw2 = data.player_snapshots_as_of(after_gw2, 2)
+    assert gw2["ep_next_gw"].unique().to_list() == [3]
+    assert gw2["now_cost"].to_list() == [61, 60]
+    assert gw2["ep_next"].to_list() == [6.2, 4.5]
+
+    # When no event is flagged is_next (e.g. after GW38), ep_next_gw is null.
+    player_archive["events"][2].update(finished=True, data_checked=True, is_next=False)
+    monkeypatch.setattr(
+        app,
+        "get_fixtures",
+        lambda: [
+            *_fixtures(),
+            {**_fixtures()[0], "id": 2, "event": 2},
+            {**_fixtures()[0], "id": 3, "event": 3},
+        ],
+    )
+    monkeypatch.setattr(
+        app,
+        "get_player_history",
+        lambda _id: [_history_row(1, 12), _history_row(2, 10), _history_row(3, 8)],
+    )
+    archive.archive_season(tmp_path, bootstrap=player_archive)
+    gw3 = data.player_snapshots_as_of(data.load_player_snapshots(tmp_path), 3)
+    assert gw3["ep_next_gw"].to_list() == [None, None]
+
+
+def test_archive_season_aligns_narrower_existing_player_snapshots(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, player_archive: dict
+) -> None:
+    archive.archive_season(tmp_path, bootstrap=player_archive)
+    path = tmp_path / "player_snapshots.parquet"
+    # Simulate an older archive written before ep_next_gw and free-kick columns.
+    narrower = data.load_player_snapshots(tmp_path).drop(
+        "ep_next_gw", "direct_freekicks_order"
+    )
+    narrower.write_parquet(path)
+
+    player_archive["events"][1].update(finished=True, data_checked=True, is_next=False)
+    player_archive["events"].append(
+        {
+            "id": 3,
+            "deadline_time": "2025-08-29T17:30:00Z",
+            "finished": False,
+            "data_checked": False,
+            "is_next": True,
+        }
+    )
+    monkeypatch.setattr(
+        app,
+        "get_fixtures",
+        lambda: [*_fixtures(), {**_fixtures()[0], "id": 2, "event": 2}],
+    )
+    monkeypatch.setattr(
+        app,
+        "get_player_history",
+        lambda _id: [_history_row(1, 12), _history_row(2, 10)],
+    )
+
+    archive.archive_season(tmp_path, bootstrap=player_archive)
+
+    combined = data.load_player_snapshots(tmp_path)
+    assert combined.schema == data.PLAYER_SNAPSHOT_SCHEMA
+    gw1 = data.player_snapshots_as_of(combined, 1)
+    gw2 = data.player_snapshots_as_of(combined, 2)
+    assert gw1["ep_next_gw"].to_list() == [None, None]
+    assert gw1["direct_freekicks_order"].to_list() == [None, None]
+    assert gw2["ep_next_gw"].to_list() == [3, 3]
+    assert gw2["direct_freekicks_order"].to_list() == [2, 2]
 
 
 def test_archive_season_nulls_malformed_player_decimals(
@@ -843,7 +943,7 @@ def test_archive_season_nulls_malformed_player_decimals(
 
     archive.archive_season(tmp_path, bootstrap=player_archive)
 
-    snapshots = _load_player_snapshots(tmp_path)
+    snapshots = data.load_player_snapshots(tmp_path)
     assert snapshots["ep_next"].to_list() == [None, 4.5]
     assert snapshots["ep_this"].to_list() == [None, 3.0]
     assert snapshots["selected_by_percent"].to_list() == [12.5, None]

@@ -1142,7 +1142,7 @@ def _check_player_snapshots(
             return []
         return [_fail(subject, "Snapshot is missing.")]
     try:
-        snapshots = data.load_player_snapshots(data_dir.name, data_dir.parent)
+        snapshots = data.load_player_snapshots(data_dir)
         if events is None:
             events = data.load_events(data_dir)
         completed = archive.completed_gameweek_ids(

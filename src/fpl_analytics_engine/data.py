@@ -6,8 +6,6 @@ import polars as pl
 
 from fpl_analytics_engine.domain import DEFCON_THRESHOLDS, ELEMENT_TYPE_TO_POSITION
 
-DEFAULT_DATA_DIR = Path("data")
-
 # Expected-stat columns arrive from the FPL API as strings and need casting.
 EXPECTED_STAT_COLUMNS = [
     "expected_goals",
@@ -153,6 +151,7 @@ FIXTURE_SNAPSHOT_SCHEMA: dict[str, type[pl.DataType]] = {
 PLAYER_SNAPSHOT_SCHEMA: dict[str, type[pl.DataType]] = {
     "as_of_gw": pl.Int64,
     "observed_at": pl.String,
+    "ep_next_gw": pl.Int64,
     "element": pl.Int64,
     "code": pl.Int64,
     "team": pl.Int64,
@@ -214,20 +213,17 @@ def load_fixture_snapshots(data_dir: Path) -> pl.DataFrame:
     return snapshots
 
 
-def load_player_snapshots(
-    season: str, data_dir: Path = DEFAULT_DATA_DIR
-) -> pl.DataFrame:
-    """Read a season's player snapshots, or an empty typed frame if absent.
+def load_player_snapshots(data_dir: Path) -> pl.DataFrame:
+    """Read point-in-time player snapshots, or an empty typed frame if absent.
 
     Args:
-        season: Season label in ``YYYY-YY`` form.
-        data_dir: Root directory holding per-season folders.
+        data_dir: Directory holding the archived Parquet files.
 
     Returns:
         The player context records keyed by ``as_of_gw`` and ``element``, or
         an empty frame with :data:`PLAYER_SNAPSHOT_SCHEMA`.
     """
-    path = data_dir / season / "player_snapshots.parquet"
+    path = data_dir / "player_snapshots.parquet"
     if not path.exists():
         return pl.DataFrame(schema=PLAYER_SNAPSHOT_SCHEMA)
     return pl.read_parquet(path)
@@ -238,9 +234,11 @@ def player_snapshots_as_of(snapshots: pl.DataFrame, as_of_gw: int) -> pl.DataFra
 
     Never substitute another gameweek or the live player records, because
     either could leak information published after the cutoff. Rows can still
-    postdate the next deadline when a refresh ran late, so compare
-    ``observed_at`` with that deadline before treating them as pre-deadline
-    context.
+    postdate the next deadline when a refresh ran late, so filter for
+    ``ep_next_gw == as_of_gw + 1`` before using ``ep_next`` or treating rows
+    as pre-deadline context. Backfilled ``observed_at`` values record commit
+    timestamps rather than API fetch times, so prefer ``ep_next_gw`` over
+    timestamp comparisons.
 
     Args:
         snapshots: Archived observations from :func:`load_player_snapshots`.

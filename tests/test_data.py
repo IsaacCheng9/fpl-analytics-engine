@@ -53,7 +53,7 @@ def test_load_fixture_snapshots_reads_archived_file(tmp_path: Path) -> None:
 def test_load_player_snapshots_returns_empty_typed_frame_when_absent(
     tmp_path: Path,
 ) -> None:
-    snapshots = data.load_player_snapshots("2026-27", data_dir=tmp_path)
+    snapshots = data.load_player_snapshots(tmp_path)
     assert snapshots.is_empty()
     assert snapshots.schema == data.PLAYER_SNAPSHOT_SCHEMA
 
@@ -63,8 +63,8 @@ def test_player_snapshots_as_of_matches_only_the_exact_gameweek(
 ) -> None:
     written = pl.DataFrame(
         [
-            {"as_of_gw": 1, "element": 7, "now_cost": 50},
-            {"as_of_gw": 3, "element": 7, "now_cost": 52},
+            {"as_of_gw": 1, "ep_next_gw": 2, "element": 7, "now_cost": 50},
+            {"as_of_gw": 3, "ep_next_gw": 4, "element": 7, "now_cost": 52},
         ],
         schema=data.PLAYER_SNAPSHOT_SCHEMA,
     )
@@ -76,7 +76,7 @@ def test_player_snapshots_as_of_matches_only_the_exact_gameweek(
         season / "players.parquet"
     )
 
-    loaded = data.load_player_snapshots("2026-27", data_dir=tmp_path)
+    loaded = data.load_player_snapshots(season)
     assert loaded.equals(written)
     assert data.player_snapshots_as_of(loaded, 3)["now_cost"].to_list() == [52]
     for snapshots, gw in [(loaded, 2), (loaded, 4), (pl.DataFrame(), 1)]:
