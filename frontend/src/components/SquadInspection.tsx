@@ -49,6 +49,7 @@ import {
 } from "./FixtureStrip";
 import { PlayerStatusBadges } from "./PlayerStatusBadges";
 import { SquadStateBar } from "./SquadStateBar";
+import { TransferPlanner } from "./TransferPlanner";
 
 // Carry player identity alongside position, club, and budget inputs so callers
 // can enforce the 3-club limit and let users refine the selling price. Set
@@ -1399,6 +1400,16 @@ export function SquadInspection({
 						seasonOver={isSeasonOver(planningGw)}
 						onPlayerClick={onPlayerClick}
 					/>
+					{isSeasonOver(planningGw) ? null : (
+						<TransferPlanner
+							squadRows={allRows}
+							currentPlayers={currentPlayers}
+							formPlayers={formPlayers}
+							bank={bank}
+							freeTransfers={freeTransfers}
+							nextGw={planningGw}
+						/>
+					)}
 					<SquadTable
 						startingRows={startingRows}
 						benchRows={benchRows}

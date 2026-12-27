@@ -2872,12 +2872,196 @@ describe("SquadInspection", () => {
 			renderState({ freeTransfers: null, chipsRemaining: [] });
 			expect(screen.getByText("Chips Remaining")).toBeInTheDocument();
 			expect(screen.getByText("None")).toBeInTheDocument();
-			expect(screen.queryByText(/Free Transfers/)).not.toBeInTheDocument();
+			expect(
+				screen.queryByText(/Free Transfers \(Est/),
+			).not.toBeInTheDocument();
 		});
 
 		test("hides the bar when the history is unavailable", () => {
 			renderState({});
 			expect(screen.queryByText("Chips Remaining")).not.toBeInTheDocument();
+		});
+	});
+
+	describe("transfer planner", () => {
+		const positions = [
+			...Array(2).fill("GK"),
+			...Array(5).fill("DEF"),
+			...Array(5).fill("MID"),
+			...Array(3).fill("FWD"),
+		] as string[];
+		const squad = positions.map((position, index) =>
+			makePick({
+				element: index + 1,
+				position,
+				team_name: `Club ${index + 1}`,
+				squad_position: index + 1,
+				is_starting: index < 11,
+				...(index === 7 ? { purchase_price: 7, selling_price: 7.2 } : {}),
+			}),
+		);
+		const market = [
+			...squad,
+			makePick({ element: 20, web_name: "Star", team_name: "Leeds" }),
+			makePick({ element: 21, web_name: "Budget", team_name: "Fulham" }),
+			makePick({ element: 22, web_name: "Striker", position: "FWD" }),
+		].map(({ element, web_name, position, team_name }) => ({
+			element,
+			web_name,
+			position,
+			team_name,
+		}));
+
+		function renderPlanner(
+			props: Partial<React.ComponentProps<typeof SquadInspection>> = {},
+		) {
+			render(
+				<SquadInspection
+					picks={squad}
+					formPlayers={market.map((player) =>
+						makeForm({
+							...player,
+							web_name: player.web_name ?? "",
+							expected_points: player.element === 20 ? 8 : 3,
+							expected_points_gw: 18,
+						}),
+					)}
+					currentPlayers={market.map((player) =>
+						makeCurrent({
+							...player,
+							price: player.element === 20 ? 8.2 : 7.5,
+							next_fixture_gw: 18,
+							scheduled_fixture_gws: [18],
+						}),
+					)}
+					defconPlayers={[]}
+					window={5}
+					asOfGw={null}
+					latestGw={17}
+					picksGw={17}
+					nextGw={18}
+					importedBank={0.5}
+					freeTransfers={1}
+					loading={false}
+					error={false}
+					onPlayerClick={() => {}}
+					onFindReplacement={() => {}}
+					{...props}
+				/>,
+			);
+			return within(screen.getByRole("region", { name: "Transfer Planner" }));
+		}
+
+		function choose(
+			planner: ReturnType<typeof within>,
+			label: string,
+			option: RegExp,
+		) {
+			fireEvent.focus(planner.getByRole("combobox", { name: label }));
+			fireEvent.mouseDown(planner.getByRole("option", { name: option }));
+		}
+
+		function comparison(planner: ReturnType<typeof within>, label: string) {
+			const row = planner.getByRole("rowheader", { name: label }).closest("tr");
+			return within(row as HTMLElement)
+				.getAllByRole("cell")
+				.map((cell) => cell.textContent);
+		}
+
+		test("compares a planned transfer with rolling", () => {
+			const planner = renderPlanner();
+			expect(comparison(planner, "Best XI xPts")).toEqual(["33.0", "-"]);
+			expect(comparison(planner, "Free Transfers Next GW")).toEqual(["2", "-"]);
+
+			choose(planner, "Out 1", /^Player 8 /);
+			fireEvent.focus(planner.getByRole("combobox", { name: "In 1" }));
+			// Offer unowned players in the same position, best projection first.
+			expect(
+				planner.getAllByRole("option").map((option) => option.textContent),
+			).toEqual(["Star - Leeds - MID", "Budget - Fulham - MID"]);
+			choose(planner, "In 1", /^Star/);
+
+			expect(
+				planner.getByRole("columnheader", { name: "1 FT" }),
+			).toBeInTheDocument();
+			expect(
+				planner.getByText("Sell \u00a37.2m \u00b7 Buy \u00a38.2m"),
+			).toBeInTheDocument();
+			expect(comparison(planner, "Best XI xPts")).toEqual(["33.0", "38.0"]);
+			expect(comparison(planner, "Net xPts Change")).toEqual(["-", "+5.0"]);
+			expect(comparison(planner, "Free Transfers Next GW")).toEqual(["2", "1"]);
+			// The exact 7.2m sale leaves this 0.5m short of 8.2m.
+			expect(
+				planner.getByText("Over budget by \u00a30.5m."),
+			).toBeInTheDocument();
+		});
+
+		test("charges a hit for extra transfers and caps them at three", () => {
+			const planner = renderPlanner({ importedBank: 5 });
+			choose(planner, "Out 1", /^Player 8 /);
+			choose(planner, "In 1", /^Star/);
+			fireEvent.click(planner.getByRole("button", { name: "Add Transfer" }));
+			fireEvent.focus(planner.getByRole("combobox", { name: "Out 2" }));
+			expect(
+				planner.queryByRole("option", { name: /^Player 8 / }),
+			).not.toBeInTheDocument();
+			choose(planner, "Out 2", /^Player 9 /);
+			choose(planner, "In 2", /^Budget/);
+
+			expect(
+				planner.getByRole("columnheader", { name: "2 Transfers (-4)" }),
+			).toBeInTheDocument();
+			expect(comparison(planner, "Gross xPts Change")).toEqual(["-", "+5.0"]);
+			expect(comparison(planner, "Hit Cost")).toEqual(["0", "-4 pts"]);
+			expect(comparison(planner, "Net xPts Change")).toEqual(["-", "+1.0"]);
+
+			fireEvent.click(planner.getByRole("button", { name: "Add Transfer" }));
+			expect(
+				planner.queryByRole("button", { name: "Add Transfer" }),
+			).not.toBeInTheDocument();
+
+			fireEvent.click(
+				planner.getByRole("button", { name: "Remove transfer 1" }),
+			);
+			// Player 9's transfer moves up intact and no longer costs a hit.
+			expect(planner.getByRole("combobox", { name: "Out 1" })).toHaveValue(
+				"Player 9 - Club 9 - MID",
+			);
+			expect(comparison(planner, "Hit Cost")).toEqual(["0", "0"]);
+		});
+
+		test("clears the replacement when the outgoing position changes", () => {
+			const planner = renderPlanner();
+			choose(planner, "Out 1", /^Player 8 /);
+			choose(planner, "In 1", /^Star/);
+			choose(planner, "Out 1", /^Player 9 /);
+			expect(planner.getByRole("combobox", { name: "In 1" })).toHaveValue(
+				"Star - Leeds - MID",
+			);
+
+			choose(planner, "Out 1", /^Player 13 /);
+			expect(planner.getByRole("combobox", { name: "In 1" })).toHaveValue("");
+			expect(comparison(planner, "Best XI xPts")).toEqual(["33.0", "-"]);
+		});
+
+		test("hides the planner once the season is over", () => {
+			render(
+				<SquadInspection
+					picks={squad}
+					formPlayers={[]}
+					currentPlayers={[]}
+					defconPlayers={[]}
+					window={5}
+					asOfGw={null}
+					latestGw={38}
+					nextGw={null}
+					loading={false}
+					error={false}
+					onPlayerClick={() => {}}
+					onFindReplacement={() => {}}
+				/>,
+			);
+			expect(screen.queryByText("Transfer Planner")).not.toBeInTheDocument();
 		});
 	});
 

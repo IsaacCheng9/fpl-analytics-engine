@@ -1436,6 +1436,7 @@ export default function App() {
 						}
 					>
 						<SquadInspection
+							key={fplTeamId}
 							picks={squadPicks}
 							formPlayers={squadFormQuery.data ?? []}
 							currentPlayers={squadCurrentContextQuery.data ?? []}
