@@ -12,21 +12,28 @@ import {
 import {
 	compareTransferScenarios,
 	MAX_PLANNED_TRANSFERS,
+	normaliseSellingPriceOverride,
 	resolveTransfers,
 	sellingPrice,
+	setTransferSellingPriceOverride,
 	type TransferDraft,
 	type TransferScenario,
 } from "../lib/transferPlanner";
+import { SELLING_PRICE_MAX, SELLING_PRICE_MIN } from "../state";
 import { PlayerCombobox, type PlayerOption } from "./PlayerCombobox";
 
 // Give each draft a stable key, so removing one keeps the others' inputs.
-type KeyedDraft = TransferDraft & { id: number };
+// Keep raw sell-price text while typing so intermediate values do not jump.
+type KeyedDraft = TransferDraft & {
+	id: number;
+	sellPriceInput: string | null;
+};
 
 const buttonClass =
 	"cursor-pointer rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 font-medium text-xs text-zinc-700 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800";
 
 function emptyDraft(id: number): KeyedDraft {
-	return { id, outElement: null, inElement: null };
+	return { id, outElement: null, inElement: null, sellPriceInput: null };
 }
 
 function scenarioLabel({ transferCount, hitCost }: TransferScenario): string {
@@ -125,7 +132,13 @@ export function TransferPlanner({
 			(scenario) => (scenario.hitCost > 0 ? `-${scenario.hitCost} pts` : "0"),
 		],
 		[`Net ${unit} Change`, (scenario) => fmtDelta(scenario.netDelta, digits)],
-		["Bank", (scenario) => fmtPrice(scenario.bank)],
+		[
+			"Bank",
+			(scenario) =>
+				scenario.bank === null
+					? "-"
+					: `${fmtPrice(scenario.bank)}${scenario.estimatedBudget ? " (est.)" : ""}`,
+		],
 		[
 			"Free Transfers Next GW",
 			(scenario) => scenario.nextFreeTransfers?.toString() ?? "-",
@@ -149,10 +162,62 @@ export function TransferPlanner({
 				: currentByElement.get(draft.inElement);
 		const keepsIncoming =
 			outgoing !== undefined && incoming?.position === playerPosition(outgoing);
-		updateDraft(draft.id, {
-			outElement,
-			inElement: keepsIncoming ? draft.inElement : null,
-		});
+		setDrafts((current) =>
+			current.map((item) =>
+				item.id === draft.id
+					? {
+							...setTransferSellingPriceOverride(item, null),
+							outElement,
+							inElement: keepsIncoming ? item.inElement : null,
+							sellPriceInput: null,
+						}
+					: item,
+			),
+		);
+	}
+
+	function handleSellPriceChange(id: number, rawValue: string) {
+		const trimmed = rawValue.trim();
+		const parsed = trimmed === "" ? null : Number(trimmed);
+		setDrafts((current) =>
+			current.map((draft) =>
+				draft.id === id
+					? {
+							...setTransferSellingPriceOverride(draft, parsed),
+							sellPriceInput: rawValue,
+						}
+					: draft,
+			),
+		);
+	}
+
+	function normaliseSellPriceInput(id: number) {
+		setDrafts((current) =>
+			current.map((draft) =>
+				draft.id === id
+					? {
+							...draft,
+							sellPriceInput:
+								draft.sellingPriceOverride != null
+									? draft.sellingPriceOverride.toFixed(1)
+									: null,
+						}
+					: draft,
+			),
+		);
+	}
+
+	function resetSellPrice(id: number) {
+		setDrafts((current) =>
+			current.map((draft) =>
+				draft.id === id
+					? {
+							...setTransferSellingPriceOverride(draft, null),
+							sellPriceInput: null,
+						}
+					: draft,
+			),
+		);
 	}
 
 	function removeDraft(id: number) {
@@ -193,7 +258,22 @@ export function TransferPlanner({
 								: currentByElement.get(draft.inElement);
 						const position =
 							outgoing === undefined ? null : playerPosition(outgoing);
-						const sell = outgoing === undefined ? null : sellingPrice(outgoing);
+						const defaultSell =
+							outgoing === undefined ? null : sellingPrice(outgoing);
+						const activeOverride = normaliseSellingPriceOverride(
+							draft.sellingPriceOverride,
+						);
+						const hasOverride = activeOverride !== null;
+						const sell =
+							outgoing === undefined
+								? null
+								: sellingPrice(outgoing, activeOverride);
+						const isEstimatedSell =
+							outgoing !== undefined &&
+							!hasOverride &&
+							sell !== null &&
+							outgoing.pick.selling_price == null;
+						const sellInputId = `${inputId}-sell-${draft.id}`;
 						return (
 							<fieldset key={draft.id} className="min-w-0">
 								<legend className="sr-only">Transfer {index + 1}</legend>
@@ -240,15 +320,62 @@ export function TransferPlanner({
 									) : null}
 								</div>
 								{outgoing !== undefined ? (
-									<p className="mt-1 text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
-										Sell {fmtPrice(sell)}
-										{sell !== null && outgoing.pick.selling_price == null
-											? " (est.)"
-											: ""}
-										{incoming !== undefined
-											? ` \u00b7 Buy ${fmtPrice(incoming.price)}`
-											: ""}
-									</p>
+									<div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+										<p className="text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
+											Sell {fmtPrice(sell)}
+											{isEstimatedSell ? " (est.)" : ""}
+											{incoming !== undefined
+												? ` \u00b7 Buy ${fmtPrice(incoming.price)}`
+												: ""}
+										</p>
+										<div className="flex items-center gap-1.5">
+											<label
+												htmlFor={sellInputId}
+												className="font-medium text-[11px] text-zinc-600 dark:text-zinc-300"
+											>
+												Sell {"\u00a3"}
+												<span className="sr-only">
+													{" "}
+													price for transfer {index + 1} ({"\u00a3"}m)
+												</span>
+											</label>
+											<input
+												id={sellInputId}
+												type="number"
+												inputMode="decimal"
+												step="0.1"
+												min={SELLING_PRICE_MIN}
+												max={SELLING_PRICE_MAX}
+												placeholder={defaultSell?.toFixed(1) ?? "-"}
+												className="w-16 rounded-md border border-zinc-300 bg-white px-1.5 py-0.5 text-xs text-zinc-900 tabular-nums placeholder:text-zinc-400 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500"
+												value={
+													draft.sellPriceInput ??
+													(activeOverride !== null
+														? activeOverride.toFixed(1)
+														: (defaultSell?.toFixed(1) ?? ""))
+												}
+												onChange={(event) =>
+													handleSellPriceChange(draft.id, event.target.value)
+												}
+												onBlur={() => normaliseSellPriceInput(draft.id)}
+											/>
+											{hasOverride ? (
+												<button
+													type="button"
+													aria-label={`Reset sell price for transfer ${index + 1}`}
+													title={
+														defaultSell !== null
+															? `Reset sell price to ${fmtPrice(defaultSell)}`
+															: "Clear manual sell price"
+													}
+													className="cursor-pointer rounded-md border border-zinc-300 bg-white px-1.5 py-0.5 font-medium text-[11px] text-zinc-700 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+													onClick={() => resetSellPrice(draft.id)}
+												>
+													Reset
+												</button>
+											) : null}
+										</div>
+									</div>
 								) : null}
 							</fieldset>
 						);
