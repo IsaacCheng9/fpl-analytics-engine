@@ -48,6 +48,7 @@ export function PlayerComparePanel({
 	window,
 	asOfGw,
 	latestGw,
+	liveSeason,
 	onWindowChange,
 	onAsOfGwChange,
 	onLeftChange,
@@ -69,6 +70,7 @@ export function PlayerComparePanel({
 	window: number;
 	asOfGw: number | null;
 	latestGw: number;
+	liveSeason?: string;
 	onWindowChange: (window: number) => void;
 	onAsOfGwChange: (gameweek: number | null) => void;
 	onLeftChange: (element: number | null) => void;
@@ -89,16 +91,43 @@ export function PlayerComparePanel({
 			),
 		[maxWindow],
 	);
+	const snapshotSeason = liveSeason ?? "";
 	const leftQuery = useQuery({
-		queryKey: ["comparePlayer", leftElement, effectiveWindow, asOfGw],
-		queryFn: () =>
-			fetchPlayerDetail(leftElement as number, effectiveWindow, null, asOfGw),
+		queryKey: [
+			"comparePlayer",
+			snapshotSeason,
+			latestGw,
+			leftElement,
+			effectiveWindow,
+			asOfGw,
+		],
+		queryFn: ({ signal }) =>
+			fetchPlayerDetail(
+				leftElement as number,
+				effectiveWindow,
+				null,
+				asOfGw,
+				signal,
+			),
 		enabled: leftElement !== null,
 	});
 	const rightQuery = useQuery({
-		queryKey: ["comparePlayer", rightElement, effectiveWindow, asOfGw],
-		queryFn: () =>
-			fetchPlayerDetail(rightElement as number, effectiveWindow, null, asOfGw),
+		queryKey: [
+			"comparePlayer",
+			snapshotSeason,
+			latestGw,
+			rightElement,
+			effectiveWindow,
+			asOfGw,
+		],
+		queryFn: ({ signal }) =>
+			fetchPlayerDetail(
+				rightElement as number,
+				effectiveWindow,
+				null,
+				asOfGw,
+				signal,
+			),
 		enabled: rightElement !== null,
 	});
 	const leftNotFound = leftQuery.isError && isNotFoundError(leftQuery.error);

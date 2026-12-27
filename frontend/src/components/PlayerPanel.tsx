@@ -167,18 +167,44 @@ export function PlayerPanel({
 	onSeasonChange: (season: string) => void;
 	onClose: () => void;
 }) {
-	const meta = useQuery({ queryKey: ["meta"], queryFn: fetchMeta });
+	const meta = useQuery({
+		queryKey: ["meta"],
+		queryFn: ({ signal }) => fetchMeta(signal),
+	});
 	const needsMetadata = season !== null && !meta.data;
+	const waitingForMetadata = needsMetadata || meta.isPending;
 	const requestAsOfGw =
 		season === null || season === meta.data?.season ? asOfGw : null;
 	// Past seasons omit live bootstrap overlays and stay immutable per deploy.
 	const isArchivedSeason =
 		season !== null && meta.data !== undefined && season !== meta.data.season;
+	// Include snapshot identity on live-season detail queries so an open tab
+	// never serves mixed gameweek details after a deployment advances latest_gw.
+	// Archived seasons need only the live season, since the API resolves element
+	// IDs through it and a rollover can reassign them.
+	const queryKey = isArchivedSeason
+		? ([
+				"player",
+				element,
+				rollingWindow,
+				season,
+				requestAsOfGw,
+				meta.data?.season ?? null,
+			] as const)
+		: ([
+				"player",
+				element,
+				rollingWindow,
+				season,
+				requestAsOfGw,
+				meta.data?.season ?? null,
+				meta.data?.latest_gw ?? null,
+			] as const);
 	const query = useQuery({
-		queryKey: ["player", element, rollingWindow, season, requestAsOfGw],
-		queryFn: () =>
-			fetchPlayerDetail(element, rollingWindow, season, requestAsOfGw),
-		enabled: !needsMetadata,
+		queryKey,
+		queryFn: ({ signal }) =>
+			fetchPlayerDetail(element, rollingWindow, season, requestAsOfGw, signal),
+		enabled: !waitingForMetadata,
 		...(isArchivedSeason ? SNAPSHOT_QUERY_OPTIONS : undefined),
 	});
 	const detail = query.data;

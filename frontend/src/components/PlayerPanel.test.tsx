@@ -76,7 +76,7 @@ function Panel({
 	asOfGw = 2,
 }: {
 	initialSeason?: string | null;
-	asOfGw?: number;
+	asOfGw?: number | null;
 }) {
 	const [season, setSeason] = useState(initialSeason);
 	const [window, setWindow] = useState(5);
@@ -116,16 +116,30 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
+const withSignal = expect.objectContaining({
+	signal: expect.any(AbortSignal),
+});
+
+function requestedUrls() {
+	return vi.mocked(fetch).mock.calls.map(([input]) => String(input));
+}
+
 test("uses the historical season's latest cutoff and restores the current cutoff", async () => {
 	renderPanel();
 	await screen.findByRole("heading", { name: `${currentSeason} by Gameweek` });
-	expect(fetch).toHaveBeenCalledWith("/api/players/7?window=5&as_of_gw=2");
+	expect(fetch).toHaveBeenCalledWith(
+		"/api/players/7?window=5&as_of_gw=2",
+		withSignal,
+	);
 
 	fireEvent.change(screen.getByLabelText("Season"), {
 		target: { value: previousSeason },
 	});
 	await screen.findByRole("heading", { name: `${previousSeason} by Gameweek` });
-	expect(fetch).toHaveBeenCalledWith("/api/players/7?window=5&season=2025-26");
+	expect(fetch).toHaveBeenCalledWith(
+		"/api/players/7?window=5&season=2025-26",
+		withSignal,
+	);
 	expect(screen.getByText(/As Of GW 38/)).toBeInTheDocument();
 
 	fireEvent.change(screen.getByLabelText("Rolling Window (Gameweeks)"), {
@@ -134,6 +148,7 @@ test("uses the historical season's latest cutoff and restores the current cutoff
 	await waitFor(() => {
 		expect(fetch).toHaveBeenCalledWith(
 			"/api/players/7?window=6&season=2025-26",
+			withSignal,
 		);
 	});
 	await screen.findByRole("heading", { name: `${previousSeason} by Gameweek` });
@@ -144,6 +159,7 @@ test("uses the historical season's latest cutoff and restores the current cutoff
 	await screen.findByRole("heading", { name: `${currentSeason} by Gameweek` });
 	expect(fetch).toHaveBeenCalledWith(
 		"/api/players/7?window=6&season=2026-27&as_of_gw=2",
+		withSignal,
 	);
 	expect(screen.getByText(/As Of GW 2/)).toBeInTheDocument();
 });
@@ -170,8 +186,9 @@ test("preserves the cutoff when opening an explicitly selected current season", 
 	await screen.findByRole("heading", { name: `${currentSeason} by Gameweek` });
 	expect(fetch).toHaveBeenCalledWith(
 		"/api/players/7?window=5&season=2026-27&as_of_gw=2",
+		withSignal,
 	);
-	expect(fetch).not.toHaveBeenCalledWith(
+	expect(requestedUrls()).not.toContain(
 		"/api/players/7?window=5&season=2026-27",
 	);
 });
@@ -204,6 +221,7 @@ test("keeps selectors usable after a failed season request without stale charts"
 	await waitFor(() => {
 		expect(fetch).toHaveBeenCalledWith(
 			"/api/players/7?window=6&season=2025-26",
+			withSignal,
 		);
 	});
 	await screen.findByText("Failed to load player.");
@@ -233,6 +251,7 @@ test("can return to the current season after an initial historical request fails
 	await screen.findByRole("heading", { name: `${currentSeason} by Gameweek` });
 	expect(fetch).toHaveBeenCalledWith(
 		"/api/players/7?window=5&season=2026-27&as_of_gw=2",
+		withSignal,
 	);
 });
 
@@ -278,6 +297,7 @@ test("keeps cached metadata usable after a failed refetch", async () => {
 	await screen.findByRole("heading", { name: `${currentSeason} by Gameweek` });
 	expect(fetch).toHaveBeenCalledWith(
 		"/api/players/7?window=5&season=2026-27&as_of_gw=2",
+		withSignal,
 	);
 });
 
@@ -296,24 +316,28 @@ test("retries missing metadata before requesting an explicit current season", as
 	await screen.findByRole("heading", { name: `${currentSeason} by Gameweek` });
 	expect(fetch).toHaveBeenCalledWith(
 		"/api/players/7?window=5&season=2026-27&as_of_gw=2",
+		withSignal,
 	);
-	expect(fetch).not.toHaveBeenCalledWith(
+	expect(requestedUrls()).not.toContain(
 		"/api/players/7?window=5&season=2026-27",
 	);
 });
 
-test("keeps selectors usable while loading and ignores a superseded response", async () => {
+test("keeps selectors usable while loading and aborts a superseded request", async () => {
 	let resolvePrevious!: (response: Response) => void;
+	let previousSignal: AbortSignal | undefined;
 	const previousResponse = new Promise<Response>((resolve) => {
 		resolvePrevious = resolve;
 	});
 	vi.stubGlobal(
 		"fetch",
-		vi.fn((input: RequestInfo | URL) =>
-			String(input).includes(`season=${previousSeason}`)
-				? previousResponse
-				: mockApiFetch(input),
-		),
+		vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+			if (String(input).includes(`season=${previousSeason}`)) {
+				previousSignal = init?.signal ?? undefined;
+				return previousResponse;
+			}
+			return mockApiFetch(input);
+		}),
 	);
 	const client = renderPanel();
 	await screen.findByText("Season History");
@@ -321,6 +345,7 @@ test("keeps selectors usable while loading and ignores a superseded response", a
 		target: { value: previousSeason },
 	});
 	await screen.findByText("Loading...");
+	expect(previousSignal?.aborted).toBe(false);
 	expect(screen.getByLabelText("Season")).toHaveValue(previousSeason);
 	expect(screen.getByLabelText("Season")).toBeEnabled();
 	expect(screen.getByLabelText("Rolling Window (Gameweeks)")).toBeEnabled();
@@ -329,14 +354,14 @@ test("keeps selectors usable while loading and ignores a superseded response", a
 		target: { value: olderSeason },
 	});
 	await screen.findByRole("heading", { name: `${olderSeason} by Gameweek` });
+	expect(previousSignal?.aborted).toBe(true);
 	await act(async () => {
 		resolvePrevious(await mockApiFetch("/api/players/7?season=2025-26"));
 	});
-	await waitFor(() => {
-		expect(
-			client.getQueryState(["player", 7, 5, previousSeason, null])?.status,
-		).toBe("success");
-	});
+	expect(
+		client.getQueryState(["player", 7, 5, previousSeason, null, currentSeason])
+			?.status,
+	).toBe("pending");
 	expect(screen.getByLabelText("Season")).toHaveValue(olderSeason);
 	expect(
 		screen.getByRole("heading", { name: `${olderSeason} by Gameweek` }),
@@ -366,7 +391,7 @@ test("does not reuse cached live detail after the main cutoff changes", async ()
 		</QueryClientProvider>,
 	);
 	expect(screen.getByText(/As Of GW 38/)).toBeInTheDocument();
-	expect(fetch).not.toHaveBeenCalledWith(
+	expect(requestedUrls()).not.toContain(
 		"/api/players/7?window=5&season=2025-26&as_of_gw=1",
 	);
 	fireEvent.change(screen.getByLabelText("Season"), {
@@ -375,6 +400,7 @@ test("does not reuse cached live detail after the main cutoff changes", async ()
 	await screen.findByText(/As Of GW 1/);
 	expect(fetch).toHaveBeenCalledWith(
 		"/api/players/7?window=5&season=2026-27&as_of_gw=1",
+		withSignal,
 	);
 });
 
@@ -803,6 +829,132 @@ test("refetches stale live-season player detail on focus but keeps archived seas
 		).toBeGreaterThanOrEqual(3);
 	});
 	expect(archivedFetches).toBe(1);
+
+	client.clear();
+});
+
+test("refetches live-season detail when meta advances latest_gw without refetches for archived seasons", async () => {
+	vi.useFakeTimers({ toFake: ["Date"] });
+	const start = new Date("2026-09-01T12:00:00Z");
+	vi.setSystemTime(start);
+
+	let currentLatestGw = 16;
+	let liveFetches = 0;
+	let archivedFetches = 0;
+	vi.mocked(fetch).mockImplementation(async (input) => {
+		const url = new URL(String(input), "http://test");
+		if (url.pathname === "/api/") {
+			return new Response(
+				JSON.stringify({
+					season: currentSeason,
+					latest_gw: currentLatestGw,
+					data_status: "ready",
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		}
+		const response = await mockApiFetch(input);
+		if (url.searchParams.get("season") === previousSeason) {
+			archivedFetches += 1;
+			return response;
+		}
+		liveFetches += 1;
+		const detail = (await response.json()) as PlayerDetail;
+		return new Response(
+			JSON.stringify({
+				...detail,
+				as_of_gw: currentLatestGw,
+			}),
+			{ status: 200, headers: { "Content-Type": "application/json" } },
+		);
+	});
+
+	const client = createQueryClient();
+	render(
+		<QueryClientProvider client={client}>
+			<Panel initialSeason={null} asOfGw={null} />
+		</QueryClientProvider>,
+	);
+	expect(await screen.findByText(/As Of GW 16/)).toBeInTheDocument();
+	expect(liveFetches).toBe(1);
+
+	// Cache archived season too.
+	fireEvent.change(screen.getByLabelText("Season"), {
+		target: { value: previousSeason },
+	});
+	await screen.findByRole("heading", { name: `${previousSeason} by Gameweek` });
+	expect(archivedFetches).toBe(1);
+
+	// Return to live season at t=10m so the live detail is still fresh (5m old)
+	// when meta expires at t=15m and advances latest_gw to 17.
+	vi.setSystemTime(new Date(start.getTime() + 10 * 60_000));
+	fireEvent.change(screen.getByLabelText("Season"), {
+		target: { value: currentSeason },
+	});
+	await screen.findByText(/As Of GW 16/);
+	const liveFetchesBeforeDeploy = liveFetches;
+
+	currentLatestGw = 17;
+	vi.setSystemTime(new Date(start.getTime() + LIVE_OVERLAY_STALE_TIME_MS));
+	focusManager.setFocused(false);
+	focusManager.setFocused(true);
+
+	await waitFor(() => {
+		expect(screen.getByText(/As Of GW 17/)).toBeInTheDocument();
+	});
+	expect(liveFetches).toBe(liveFetchesBeforeDeploy + 1);
+
+	// Switching back to the archived season reuses the cached entry.
+	fireEvent.change(screen.getByLabelText("Season"), {
+		target: { value: previousSeason },
+	});
+	await screen.findByRole("heading", { name: `${previousSeason} by Gameweek` });
+	expect(archivedFetches).toBe(1);
+
+	client.clear();
+});
+
+test("refetches archived detail after a season rollover but not after a gameweek advance", async () => {
+	let liveMeta = {
+		season: currentSeason,
+		latest_gw: 16,
+		data_status: "ready",
+	};
+	let archivedFetches = 0;
+	vi.mocked(fetch).mockImplementation(async (input) => {
+		const url = new URL(String(input), "http://test");
+		if (url.pathname === "/api/") {
+			return new Response(JSON.stringify(liveMeta), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			});
+		}
+		archivedFetches += 1;
+		const detail = (await (await mockApiFetch(input)).json()) as PlayerDetail;
+		// The API resolves the element through the live season, so the same ID
+		// can identify a different player after a rollover.
+		return new Response(
+			JSON.stringify({
+				...detail,
+				web_name: liveMeta.season === currentSeason ? "Saka" : "Palmer",
+			}),
+			{ status: 200, headers: { "Content-Type": "application/json" } },
+		);
+	});
+
+	const client = renderPanel(previousSeason, createQueryClient());
+	expect(await screen.findByRole("heading", { name: "Saka" })).toBeVisible();
+	expect(archivedFetches).toBe(1);
+
+	liveMeta = { ...liveMeta, latest_gw: 17 };
+	await act(() => client.invalidateQueries({ queryKey: ["meta"] }));
+	expect(client.getQueryData(["meta"])).toMatchObject({ latest_gw: 17 });
+	expect(archivedFetches).toBe(1);
+
+	liveMeta = { ...liveMeta, season: "2027-28" };
+	await act(() => client.invalidateQueries({ queryKey: ["meta"] }));
+	expect(await screen.findByRole("heading", { name: "Palmer" })).toBeVisible();
+	expect(archivedFetches).toBe(2);
 
 	client.clear();
 });

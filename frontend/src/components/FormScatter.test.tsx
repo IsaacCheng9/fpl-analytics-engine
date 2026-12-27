@@ -9,7 +9,26 @@ import { cloneElement, isValidElement, type ReactElement } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { FormPlayer } from "../api";
 import { FormScatter } from "./FormScatter";
-import { type ScatterPoint, ScatterTooltip } from "./FormScatterPlot";
+import {
+	type FormScatterPlotProps,
+	type ScatterPoint,
+	ScatterTooltip,
+} from "./FormScatterPlot";
+
+const scatterPlotFailure = vi.hoisted(() => ({ enabled: false }));
+
+vi.mock("./FormScatterPlot", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("./FormScatterPlot")>();
+	return {
+		...actual,
+		FormScatterPlot: (props: FormScatterPlotProps) => {
+			if (scatterPlotFailure.enabled) {
+				throw new Error("Simulated chart failure");
+			}
+			return <actual.FormScatterPlot {...props} />;
+		},
+	};
+});
 
 vi.mock("recharts", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("recharts")>();
@@ -189,6 +208,29 @@ test("starts collapsed by default and hides mode switcher until expanded", async
 	);
 	// Let the lazy FormScatterPlot chunk settle inside the test.
 	await screen.findByText("Projected xGI");
+});
+
+test("contains a chart failure and recovers when the mode changes", async () => {
+	window.localStorage.setItem("fpl-form-scatter-collapsed", "false");
+	const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+	scatterPlotFailure.enabled = true;
+	try {
+		render(<FormScatter players={samplePlayers} />);
+
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			"Unable to load Attacking Form Chart",
+		);
+
+		scatterPlotFailure.enabled = false;
+		fireEvent.click(
+			screen.getByRole("button", { name: "Est. xGI/90 vs Projected Minutes" }),
+		);
+		expect(await screen.findByText("Projected Minutes")).toBeInTheDocument();
+		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+	} finally {
+		scatterPlotFailure.enabled = false;
+		consoleError.mockRestore();
+	}
 });
 
 test("switches across all three modes and persists mode selection", async () => {

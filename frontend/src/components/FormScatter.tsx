@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import type { FormPlayer } from "../api";
 import { fmtNum, fmtPrice } from "../lib/format";
+import { ErrorBoundary } from "./ErrorBoundary";
 import type {
 	ScatterColourBy,
 	ScatterMode,
@@ -579,26 +580,33 @@ export function FormScatter({
 						</fieldset>
 					) : null}
 				</div>
-				<Suspense
-					fallback={
-						<div className="flex h-[340px] items-center justify-center text-sm text-zinc-400 dark:text-zinc-500">
-							Loading chart...
-						</div>
-					}
+				<ErrorBoundary
+					resetKey={mode}
+					title="Unable to load Attacking Form Chart"
 				>
-					<FormScatterPlot
-						mode={mode}
-						series={series}
-						xDomain={geometry.xDomain}
-						yDomain={geometry.yDomain}
-						xTicks={geometry.xTicks}
-						xAxisLabel={modeConfig.xAxisLabel}
-						yAxisLabel={modeConfig.yAxisLabel}
-						referenceLines={geometry.referenceLines}
-						highlightRing={effectiveColourBy === "position" && hasSquadContext}
-						onPlayerClick={onPlayerClick}
-					/>
-				</Suspense>
+					<Suspense
+						fallback={
+							<div className="flex h-[340px] items-center justify-center text-sm text-zinc-400 dark:text-zinc-500">
+								Loading chart...
+							</div>
+						}
+					>
+						<FormScatterPlot
+							mode={mode}
+							series={series}
+							xDomain={geometry.xDomain}
+							yDomain={geometry.yDomain}
+							xTicks={geometry.xTicks}
+							xAxisLabel={modeConfig.xAxisLabel}
+							yAxisLabel={modeConfig.yAxisLabel}
+							referenceLines={geometry.referenceLines}
+							highlightRing={
+								effectiveColourBy === "position" && hasSquadContext
+							}
+							onPlayerClick={onPlayerClick}
+						/>
+					</Suspense>
+				</ErrorBoundary>
 			</section>
 		</section>
 	);
