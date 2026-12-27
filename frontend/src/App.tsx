@@ -888,7 +888,7 @@ export default function App() {
 		isPlayerTab(tab) && !isSquadViewActive && !isShortlistViewActive;
 	const hasActiveTransferFilters =
 		isPlayerTab(tab) &&
-		(minMinutesChoice !== null ||
+		((tab !== "defconProb" && minMinutesChoice !== null) ||
 			!transferFiltersMatchDefault(transferFilters));
 	const hasActiveAttackingThreatFilters =
 		tab === "form" &&

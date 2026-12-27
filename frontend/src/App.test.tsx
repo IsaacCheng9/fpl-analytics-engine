@@ -3278,6 +3278,29 @@ test.each([
 	expect(shadeOfSaka()).toBe(baselineShade);
 });
 
+test("hides Reset Transfer Filters on DefCon Probability when only Min Minutes is set", async () => {
+	window.history.replaceState(null, "", "/?min_minutes=90");
+	render(withProviders(<App />));
+	await screen.findByRole("table");
+
+	openMoreFilters();
+	expect(
+		screen.getByRole("button", { name: "Reset Transfer Filters" }),
+	).toBeInTheDocument();
+
+	fireEvent.click(screen.getByRole("button", { name: "DefCon Probability" }));
+	await screen.findByRole("table");
+	expect(
+		screen.queryByRole("button", { name: "Reset Transfer Filters" }),
+	).not.toBeInTheDocument();
+
+	fireEvent.click(screen.getByRole("button", { name: "Attacking Form" }));
+	await screen.findByRole("table");
+	expect(
+		screen.getByRole("button", { name: "Reset Transfer Filters" }),
+	).toBeInTheDocument();
+});
+
 test("restores dashboard state and the team ID draft on back navigation", async () => {
 	render(withProviders(<App />));
 	await waitFor(() => {
