@@ -33,6 +33,7 @@ import {
 	countMoreFilters,
 } from "./lib/activeFilterChips";
 import {
+	DEFAULT_EXPECTED_POINTS_HORIZON,
 	DEFAULT_FORM_HORIZON,
 	evidenceSeasons,
 	seasonHasDefconAndClub,
@@ -209,6 +210,9 @@ export default function App() {
 	);
 
 	const [formHorizon, setFormHorizon] = useState(DEFAULT_FORM_HORIZON);
+	const [expectedPointsHorizon, setExpectedPointsHorizon] = useState<number>(
+		DEFAULT_EXPECTED_POINTS_HORIZON,
+	);
 
 	const {
 		meta,
@@ -238,6 +242,7 @@ export default function App() {
 		defconValidationQuery,
 		formValidationQuery,
 		clubValidationQuery,
+		expectedPointsValidationQuery,
 		squadFormQuery,
 		squadCurrentContextQuery,
 		squadDefconProbabilityQuery,
@@ -252,11 +257,17 @@ export default function App() {
 	} = useDashboardQueries(urlState, {
 		isReplacing: replaceElement !== null,
 		formHorizon,
+		expectedPointsHorizon,
 	});
 	const { picks: squadPicks, bank: importedTeamBank } = planningSquad;
 	// Earlier seasons only have a form backtest, so ignore the other queries.
 	const evidenceQueries = seasonHasDefconAndClub(evidenceSeason)
-		? [defconValidationQuery, clubValidationQuery, formValidationQuery]
+		? [
+				defconValidationQuery,
+				expectedPointsValidationQuery,
+				clubValidationQuery,
+				formValidationQuery,
+			]
 		: [formValidationQuery];
 
 	// Resolve the outgoing player once the squad and live prices load, so a
@@ -1411,6 +1422,7 @@ export default function App() {
 							>
 								<ModelEvidence
 									formValidation={formValidationQuery.data}
+									expectedPointsValidation={expectedPointsValidationQuery.data}
 									defconValidation={defconValidationQuery.data}
 									clubValidation={clubValidationQuery.data ?? []}
 									season={evidenceSeason}
@@ -1422,6 +1434,8 @@ export default function App() {
 									onSeasonChange={setEvidenceSeasonChoice}
 									formHorizon={formHorizon}
 									onFormHorizonChange={setFormHorizon}
+									expectedPointsHorizon={expectedPointsHorizon}
+									onExpectedPointsHorizonChange={setExpectedPointsHorizon}
 								/>
 							</Suspense>
 						</ErrorBoundary>

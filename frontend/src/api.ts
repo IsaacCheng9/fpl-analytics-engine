@@ -60,6 +60,17 @@ export interface PlayerContext extends FixtureContext {
 	window_mins_per_appearance: number | null;
 }
 
+export interface ExpectedPointsBreakdown {
+	goals: number;
+	assists: number;
+	appearance: number;
+	clean_sheet: number;
+	conceded: number;
+	defcon: number;
+	bonus: number;
+	saves: number;
+}
+
 export interface FormPlayer extends PlayerContext {
 	element: number;
 	web_name: string;
@@ -85,6 +96,10 @@ export interface FormPlayer extends PlayerContext {
 	// Summed over the player's fixtures in expected_points_gw; 0 for a blank.
 	expected_points?: number | null;
 	expected_points_gw?: number | null;
+	expected_points_breakdown?: ExpectedPointsBreakdown | null;
+	expected_points_per_million?: number | null;
+	expected_points_3gw?: number | null;
+	expected_points_5gw?: number | null;
 	window_xg90_per_million: number | null;
 	window_xa90_per_million: number | null;
 	as_of_gw: number;
@@ -153,6 +168,24 @@ export interface FormValidation {
 	minutes_persistence: number | null;
 	minutes_forecast: MinutesForecastValidation[];
 	signals: FormSignalValidation[];
+}
+
+export interface ExpectedPointsSignalValidation {
+	signal: string;
+	rank_correlation: number | null;
+	top_points: number | null;
+	pair_accuracy: number | null;
+}
+
+export interface ExpectedPointsValidation {
+	horizon: number;
+	top_k: number;
+	n_predictions: number;
+	n_gameweeks: number;
+	signals: ExpectedPointsSignalValidation[];
+	ep_next_n_predictions: number;
+	ep_next_n_gameweeks: number;
+	ep_next_signals: ExpectedPointsSignalValidation[];
 }
 
 export interface ClubFormValidation {
@@ -374,6 +407,11 @@ export interface DefconProbabilityValidationParams {
 	season?: string;
 }
 
+export interface ExpectedPointsValidationParams {
+	horizon?: number;
+	season?: string;
+}
+
 export class ApiError extends Error {
 	readonly status: number;
 
@@ -531,6 +569,24 @@ export function fetchDefconProbabilityValidation(
 	const query = search.toString();
 	return getJson<DefconProbabilityValidation>(
 		`/players/defcon-probability-validation${query ? `?${query}` : ""}`,
+		signal,
+	);
+}
+
+export function fetchExpectedPointsValidation(
+	params: ExpectedPointsValidationParams = {},
+	signal?: AbortSignal,
+): Promise<ExpectedPointsValidation> {
+	const search = new URLSearchParams();
+	if (params.horizon !== undefined) {
+		search.set("horizon", String(params.horizon));
+	}
+	if (params.season) {
+		search.set("season", params.season);
+	}
+	const query = search.toString();
+	return getJson<ExpectedPointsValidation>(
+		`/players/expected-points-validation${query ? `?${query}` : ""}`,
 		signal,
 	);
 }
