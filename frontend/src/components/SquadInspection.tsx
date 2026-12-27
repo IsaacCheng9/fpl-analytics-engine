@@ -562,12 +562,14 @@ function formatFdrValue(fdr: number): string {
 
 function SquadInsightsPanel({
 	captainCandidates,
+	captainMetric,
 	startSitCues,
 	metric,
 	seasonOver,
 	onPlayerClick,
 }: {
 	captainCandidates: CaptainCandidate[];
+	captainMetric: SquadMetric;
 	startSitCues: StartSitCue[];
 	metric: SquadMetric;
 	seasonOver: boolean;
@@ -575,6 +577,7 @@ function SquadInsightsPanel({
 }) {
 	const captaincyHeadingId = useId();
 	const startSitHeadingId = useId();
+	const captainUsesPoints = captainMetric === "points";
 
 	return (
 		<div className="grid gap-3 md:grid-cols-2">
@@ -589,15 +592,26 @@ function SquadInsightsPanel({
 					>
 						Captaincy Shortlist
 					</h3>
-					<span className="text-[11px] text-zinc-500 dark:text-zinc-400">
-						Starting XI by Next-GW Projected xGI
+					<span
+						title={
+							captainUsesPoints
+								? "Expected FPL points for the next gameweek, accounting for double gameweeks, opponent and venue adjustments, appearance, clean sheets, DefCon, and bonus"
+								: "Projected xGI across next-gameweek fixtures. Shown because expected points do not cover this gameweek"
+						}
+						className="text-[11px] text-zinc-500 dark:text-zinc-400"
+					>
+						{captainUsesPoints
+							? "Starting XI by Next-GW Expected Points"
+							: "Starting XI by Next-GW Projected xGI"}
 					</span>
 				</div>
 				{captainCandidates.length === 0 ? (
 					<p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
 						{seasonOver
 							? "No gameweeks remain to pick a captain for this season."
-							: "No eligible Starting XI captaincy candidates with projected xGI."}
+							: captainUsesPoints
+								? "No eligible Starting XI captaincy candidates with expected points."
+								: "No eligible Starting XI captaincy candidates with projected xGI."}
 					</p>
 				) : (
 					<ol className="mt-2 space-y-1.5 text-sm">
@@ -645,7 +659,9 @@ function SquadInsightsPanel({
 										</span>
 									) : null}
 									<span className="font-semibold text-zinc-900 dark:text-zinc-100">
-										{fmtNum(candidate.projectedXgi)} xGI
+										{candidate.metric === "points"
+											? `${fmtNum(candidate.projection, 1)} xPts`
+											: `${fmtNum(candidate.projection)} xGI`}
 									</span>
 								</span>
 							</li>
@@ -1237,6 +1253,7 @@ export function SquadInspection({
 		.filter((row) => !row.pick.is_starting)
 		.sort(compareBenchRows);
 	const summary = summarizeSquad(startingRows, benchRows, anchorGw, planningGw);
+	const captainMetric = squadMetric(startingRows, planningGw);
 	const captainCandidates = rankCaptainCandidates(startingRows, 3, {
 		nextGw: planningGw,
 	});
@@ -1473,6 +1490,7 @@ export function SquadInspection({
 					)}
 					<SquadInsightsPanel
 						captainCandidates={captainCandidates}
+						captainMetric={captainMetric}
 						startSitCues={startSitCues}
 						metric={summary.metric}
 						seasonOver={isSeasonOver(planningGw)}

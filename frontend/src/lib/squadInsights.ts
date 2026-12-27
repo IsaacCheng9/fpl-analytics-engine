@@ -39,7 +39,10 @@ export type CaptainCandidate = {
 	webName: string;
 	position: string | null;
 	teamName: string | null;
-	projectedXgi: number;
+	metric: SquadMetric;
+	projection: number;
+	projectedXgi: number | null;
+	expectedPoints: number | null;
 	estXgi90: number | null;
 	nextFixtureLabel: string | null;
 	nextFdr: number | null;
@@ -426,8 +429,10 @@ function starterUnavailableIssue(
 	return null;
 }
 
-// Rank eligible outfield Starting XI players for captaincy by projected xGI
-// across their nextGw fixtures, breaking ties with next FDR, estimated xGI/90, and player name.
+// Rank eligible outfield Starting XI players for captaincy by expected points
+// when expected points cover nextGw, falling back to projected xGI across
+// nextGw fixtures. Break ties deterministically with next FDR, projected xGI,
+// estimated xGI/90, and player name.
 export function rankCaptainCandidates(
 	startingRows: readonly SquadInsightRow[],
 	limit = DEFAULT_CAPTAIN_LIMIT,
@@ -441,6 +446,7 @@ export function rankCaptainCandidates(
 		options?.nextGw !== undefined
 			? options.nextGw
 			: findSquadNextGw(startingRows);
+	const metric = squadMetric(startingRows, nextGw);
 	const candidates: CaptainCandidate[] = [];
 
 	for (const row of startingRows) {
@@ -453,7 +459,9 @@ export function rankCaptainCandidates(
 			continue;
 		}
 		const projectedXgi = effectiveProjectedXgi(row, nextGw);
-		if (projectedXgi === null || projectedXgi <= 0) {
+		const expectedPointsValue = effectiveProjection(row, nextGw, "points");
+		const projection = metric === "points" ? expectedPointsValue : projectedXgi;
+		if (projection === null || projection <= 0) {
 			continue;
 		}
 
@@ -467,7 +475,10 @@ export function rankCaptainCandidates(
 			webName: playerName(row),
 			position,
 			teamName: playerTeam(row),
+			metric,
+			projection,
 			projectedXgi,
+			expectedPoints: expectedPointsValue,
 			estXgi90,
 			nextFixtureLabel,
 			nextFdr,
@@ -477,12 +488,16 @@ export function rankCaptainCandidates(
 	}
 
 	candidates.sort((left, right) => {
-		if (left.projectedXgi !== right.projectedXgi) {
-			return right.projectedXgi - left.projectedXgi;
+		if (left.projection !== right.projection) {
+			return right.projection - left.projection;
 		}
 		const fdrDiff = compareNullableAsc(left.nextFdr, right.nextFdr);
 		if (fdrDiff !== 0) {
 			return fdrDiff;
+		}
+		const xgiDiff = compareNullableDesc(left.projectedXgi, right.projectedXgi);
+		if (xgiDiff !== 0) {
+			return xgiDiff;
 		}
 		const estDiff = compareNullableDesc(left.estXgi90, right.estXgi90);
 		if (estDiff !== 0) {
