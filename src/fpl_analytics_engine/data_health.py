@@ -1138,11 +1138,14 @@ def _check_player_snapshots(
     data_dir: Path,
     players: pl.DataFrame | None = None,
     events: pl.DataFrame | None = None,
+    enriched: pl.DataFrame | None = None,
 ) -> list[HealthCheck]:
     """Require the latest cutoff and validate each captured player context.
 
     Leave earlier gaps empty, as for fixture snapshots, because live player
-    records cannot reconstruct past observations.
+    records cannot reconstruct past observations. Reconcile each gameweek
+    against the players with history up to that cutoff, because
+    ``players.parquet`` gains new signings after a snapshot is captured.
     """
     path = data_dir / "player_snapshots.parquet"
     subject = f"{data_dir.name}/{path.name}"
@@ -1158,6 +1161,8 @@ def _check_player_snapshots(
             players = data.load_players(data_dir)
         if events is None:
             events = data.load_events(data_dir)
+        if enriched is None:
+            enriched = pl.read_parquet(data_dir / "enriched.parquet")
         completed = archive.completed_gameweek_ids(
             events.select("id", "finished", "data_checked").drop_nulls("id").to_dicts()
         )
@@ -1191,11 +1196,16 @@ def _check_player_snapshots(
         or players["id"].null_count()
     ):
         return [_fail(subject, "Cannot reconcile player IDs.")]
+    if any(
+        col not in enriched.columns or not enriched.schema[col].is_integer()
+        for col in ("element", "round")
+    ):
+        return [_fail(subject, "Cannot reconcile player history.")]
     if not completed:
         return [_fail(subject, "No completed gameweek for archived history.")]
 
     checks = []
-    expected_ids = set(players["id"].to_list())
+    known_ids = set(players["id"].to_list())
     latest = max(completed)
     if latest not in snapshots["as_of_gw"]:
         checks.append(
@@ -1225,12 +1235,24 @@ def _check_player_snapshots(
     for (gw,), observed in snapshots.group_by("as_of_gw"):
         if not 1 <= gw <= 38 or gw not in completed:
             checks.append(_fail(subject, f"Invalid as_of_gw: {gw}."))
-        if gw == latest and set(observed["element"].to_list()) != expected_ids:
+        observed_ids = set(observed["element"].to_list())
+        unknown = observed_ids - known_ids
+        if unknown:
             checks.append(
                 _fail(
                     subject,
-                    f"GW{gw} must contain each of the {len(expected_ids)} "
-                    "player IDs from players.parquet.",
+                    f"GW{gw} has {len(unknown)} player ID(s) absent from "
+                    "players.parquet.",
+                )
+            )
+        played = enriched.filter(pl.col("round") <= gw)["element"].drop_nulls()
+        absent = set(played.to_list()) - observed_ids
+        if absent:
+            checks.append(
+                _fail(
+                    subject,
+                    f"GW{gw} is missing {len(absent)} player(s) with history "
+                    "up to that gameweek.",
                 )
             )
         if observed["ep_next_gw"].n_unique() != 1:
@@ -1306,7 +1328,9 @@ def _check_live_archive(data_root: Path, season: str) -> list[HealthCheck]:
             checks.extend(_check_history_keys(history, enriched, season))
             if not enriched.is_empty():
                 checks.extend(_check_fixture_snapshots(data_dir, fixtures, events))
-                checks.extend(_check_player_snapshots(data_dir, players, events))
+                checks.extend(
+                    _check_player_snapshots(data_dir, players, events, enriched)
+                )
     elif not history.is_empty():
         checks.append(_fail(enriched_subject, "Snapshot is missing."))
 
@@ -1530,7 +1554,7 @@ def validate_data_root(
         checks.extend(_check_frame(frame, season))
         if season != live_season and not frame.is_empty():
             checks.extend(_check_fixture_snapshots(path.parent))
-            checks.extend(_check_player_snapshots(path.parent))
+            checks.extend(_check_player_snapshots(path.parent, enriched=frame))
         # Historical API archives retain raw history, unlike CSV backfills.
         raw_path = path.parent / "player_gw_history.parquet"
         if season != live_season and "fixture" in frame.columns and raw_path.exists():

@@ -1100,25 +1100,64 @@ def test_validate_player_snapshot_values(
     _assert_player_snapshot_failure(tmp_path, message)
 
 
-def test_validate_player_snapshot_reconciles_latest_gw_players(
-    tmp_path: Path,
-) -> None:
+def test_validate_player_snapshot_allows_later_signings(tmp_path: Path) -> None:
     season = _write_live_archive(tmp_path)
-    path = season / "player_snapshots.parquet"
-    snapshots = pl.read_parquet(path)
 
-    # Earlier gameweeks legitimately have fewer players than players.parquet.
-    snapshots.filter(
-        ~((pl.col("as_of_gw") == 1) & (pl.col("element") == 412))
-    ).write_parquet(path)
+    # A signing after the GW2 capture reaches only players.parquet.
+    path = season / "players.parquet"
+    players = pl.read_parquet(path)
+    signing = players.head(1).with_columns(pl.lit(999, pl.Int64).alias("id"))
+    pl.concat([players, signing]).write_parquet(path)
+
+    # A signing between the captures has no GW1 history or GW1 snapshot row.
+    for name, gw_column in (
+        ("player_gw_history", "round"),
+        ("enriched", "round"),
+        ("player_snapshots", "as_of_gw"),
+    ):
+        path = season / f"{name}.parquet"
+        pl.read_parquet(path).filter(
+            (pl.col(gw_column) != 1) | (pl.col("element") != 312)
+        ).write_parquet(path)
+
     _assert_player_snapshot_failure(tmp_path, None)
 
-    # A truncated latest gameweek snapshot must fail against players.parquet.
-    snapshots.filter(
-        (pl.col("as_of_gw") != 2) | (pl.col("element") == 101)
+
+@pytest.mark.parametrize("live", [True, False])
+@pytest.mark.parametrize("gw", [1, 2])
+def test_validate_player_snapshot_rejects_truncated_gameweek(
+    tmp_path: Path, gw: int, live: bool
+) -> None:
+    path = _write_live_archive(tmp_path) / "player_snapshots.parquet"
+    pl.read_parquet(path).filter(
+        (pl.col("as_of_gw") != gw) | (pl.col("element") != 312)
     ).write_parquet(path)
+
+    checks = data_health.validate_data_root(
+        tmp_path, seasons=None if live else ["2026-27"]
+    )
+
+    failures = [check for check in checks if not check.ok]
+    assert len(failures) == 1, failures
+    assert failures[0].subject == "2026-27/player_snapshots.parquet"
+    assert f"GW{gw} is missing 1 player(s) with history" in failures[0].message
+
+
+@pytest.mark.parametrize("gw", [1, 2])
+def test_validate_player_snapshot_rejects_unknown_players(
+    tmp_path: Path, gw: int
+) -> None:
+    path = _write_live_archive(tmp_path) / "player_snapshots.parquet"
+    snapshots = pl.read_parquet(path)
+    unknown = (
+        snapshots.filter(pl.col("as_of_gw") == gw)
+        .head(1)
+        .with_columns(pl.lit(999, pl.Int64).alias("element"))
+    )
+    pl.concat([snapshots, unknown]).write_parquet(path)
+
     _assert_player_snapshot_failure(
-        tmp_path, "GW2 must contain each of the 48 player IDs from players.parquet"
+        tmp_path, f"GW{gw} has 1 player ID(s) absent from players.parquet"
     )
 
 

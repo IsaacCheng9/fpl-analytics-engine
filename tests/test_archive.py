@@ -889,6 +889,32 @@ def test_archive_season_records_immutable_per_gw_player_snapshots(
     assert gw3["ep_next_gw"].to_list() == [None, None]
 
 
+def test_forced_refresh_with_new_signing_keeps_player_snapshot_healthy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, player_archive: dict
+) -> None:
+    archive.archive_season(tmp_path, bootstrap=player_archive)
+    first = data.load_player_snapshots(tmp_path)
+
+    # Add a signing without GW1 history before a second refresh at GW1.
+    player_archive["elements"].append(_element(3, web_name="C", element_type=4))
+    monkeypatch.setattr(
+        app,
+        "get_player_history",
+        lambda player_id: [] if player_id == 3 else [_history_row(1, 12)],
+    )
+    paths = archive.archive_season(tmp_path, bootstrap=player_archive)
+
+    assert data.load_players(tmp_path)["id"].to_list() == [1, 2, 3]
+    assert data.load_player_snapshots(tmp_path).equals(first)
+    assert data_health._check_player_snapshots(tmp_path) == []
+
+    # Dropping a player who already had GW1 history must still fail.
+    first.filter(pl.col("element") != 2).write_parquet(paths["player_snapshots"])
+    failures = data_health._check_player_snapshots(tmp_path)
+    assert len(failures) == 1, failures
+    assert "GW1 is missing 1 player(s) with history" in failures[0].message
+
+
 def test_archive_season_aligns_narrower_existing_player_snapshots(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, player_archive: dict
 ) -> None:
