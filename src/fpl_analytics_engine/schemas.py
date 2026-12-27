@@ -131,6 +131,19 @@ class PlayerContext(FixtureContext):
     window_mins_per_appearance: float | None
 
 
+class ExpectedPointsBreakdown(BaseModel):
+    """Component breakdown of one gameweek's expected FPL points."""
+
+    goals: float
+    assists: float
+    appearance: float
+    clean_sheet: float
+    conceded: float
+    defcon: float
+    bonus: float
+    saves: float
+
+
 class FormPlayer(PlayerContext):
     """A player's recent attacking form versus their season-to-date baseline."""
 
@@ -168,6 +181,36 @@ class FormPlayer(PlayerContext):
         description=(
             "Gameweek that expected_points covers, or null when its fixtures "
             "are unknown."
+        ),
+    )
+    expected_points_breakdown: ExpectedPointsBreakdown | None = Field(
+        default=None,
+        description=(
+            "Per-component breakdown of expected_points for "
+            "expected_points_gw, summing to expected_points."
+        ),
+    )
+    expected_points_per_million: float | None = Field(
+        default=None,
+        description=(
+            "expected_points divided by price when expected_points is known "
+            "and price is positive, else null."
+        ),
+    )
+    expected_points_3gw: float | None = Field(
+        default=None,
+        description=(
+            "Expected FPL points summed over fixtures in the next three "
+            "gameweeks starting at expected_points_gw, or null when no "
+            "fixtures exist in that window."
+        ),
+    )
+    expected_points_5gw: float | None = Field(
+        default=None,
+        description=(
+            "Expected FPL points summed over fixtures in the next five "
+            "gameweeks starting at expected_points_gw, or null when no "
+            "fixtures exist in that window."
         ),
     )
     window_xg90_per_million: float | None
@@ -261,6 +304,28 @@ class FormValidation(BaseModel):
     minutes_persistence: float | None
     minutes_forecast: list[MinutesForecastValidation]
     signals: list[FormSignalValidation]
+
+
+class ExpectedPointsSignalValidation(BaseModel):
+    """How well one signal ranked players by future FPL points."""
+
+    signal: str
+    rank_correlation: float | None
+    top_points: float | None
+    pair_accuracy: float | None
+
+
+class ExpectedPointsValidation(BaseModel):
+    """Point-in-time backtest of expected FPL points over one horizon."""
+
+    horizon: int
+    top_k: int
+    n_predictions: int
+    n_gameweeks: int
+    signals: list[ExpectedPointsSignalValidation]
+    ep_next_n_predictions: int
+    ep_next_n_gameweeks: int
+    ep_next_signals: list[ExpectedPointsSignalValidation]
 
 
 class DefconCalibrationBin(BaseModel):

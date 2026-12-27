@@ -2213,6 +2213,7 @@ def test_club_form_validation_can_score_an_archived_season(
     "path",
     [
         "/players/defcon-probability-validation",
+        "/players/expected-points-validation",
         "/clubs/form-validation",
         "/players/form-validation",
     ],
@@ -2780,6 +2781,9 @@ def pinned_archive_season(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         api._load_history,
         api._load_fixtures,
         api._load_fixture_snapshots,
+        api._load_player_snapshots,
+        api._load_season_fixture_snapshots,
+        api._load_season_player_snapshots,
         api._load_teams,
         api._load_events,
         api._load_players_snapshot,
@@ -2801,6 +2805,7 @@ def test_default_snapshot_caches_validation_and_prior_rates(
     api._cached_defcon_probabilities.cache_clear()
     api._cached_form_validation.cache_clear()
     api._cached_defcon_probability_validation.cache_clear()
+    api._cached_expected_points_validation.cache_clear()
     api._cached_club_form_validation.cache_clear()
 
     prior_calls = 0
@@ -2848,6 +2853,16 @@ def test_default_snapshot_caches_validation_and_prior_rates(
         assert first.status_code == 200
         assert second.json() == first.json()
         assert api._cached_club_form_validation.cache_info().hits == 1
+
+        ep_first = default_client.get(
+            "/players/expected-points-validation", params={"horizon": 1}
+        )
+        ep_second = default_client.get(
+            "/players/expected-points-validation", params={"horizon": 1}
+        )
+        assert ep_first.status_code == 200
+        assert ep_second.json() == ep_first.json()
+        assert api._cached_expected_points_validation.cache_info().hits == 1
 
 
 @pytest.mark.usefixtures("pinned_archive_season")
@@ -5304,7 +5319,193 @@ def test_form_expected_points_are_null_without_known_fixtures(
 ) -> None:
     api.app.dependency_overrides[api.get_fixtures_data] = pl.DataFrame
 
+    rows = points_client.get("/players/form", params={"window": 2}).json()
     assert set(_expected_points(points_client).values()) == {(None, None)}
+    for row in rows:
+        assert row["expected_points_breakdown"] is None
+        assert row["expected_points_per_million"] is None
+        assert row["expected_points_3gw"] is None
+        assert row["expected_points_5gw"] is None
+
+
+def test_form_expected_points_include_breakdown_value_and_horizons(
+    points_client: TestClient,
+) -> None:
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: (
+        _expected_points_fixtures(5, 6, 7, 8, 9)
+    )
+    rows = {
+        row["element"]: row
+        for row in points_client.get("/players/form", params={"window": 2}).json()
+    }
+    p1 = rows[1]
+    assert p1["expected_points_gw"] == 5
+    assert p1["expected_points"] > 0
+    assert p1["expected_points_per_million"] == pytest.approx(
+        p1["expected_points"] / p1["price"]
+    )
+    breakdown = p1["expected_points_breakdown"]
+    assert breakdown is not None
+    assert set(breakdown.keys()) == {
+        "goals",
+        "assists",
+        "appearance",
+        "clean_sheet",
+        "conceded",
+        "defcon",
+        "bonus",
+        "saves",
+    }
+    assert sum(breakdown.values()) == pytest.approx(p1["expected_points"])
+    # Identical venue/opponent each GW, so 3-GW = 3x and 5-GW = 5x.
+    assert p1["expected_points_3gw"] == pytest.approx(3 * p1["expected_points"])
+    assert p1["expected_points_5gw"] == pytest.approx(5 * p1["expected_points"])
+
+    # Unavailable player on live view zeroes every xPts field; historical keeps
+    # them intact.
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame(
+        {
+            "id": [1],
+            "team": [10],
+            "status": ["i"],
+            "chance_of_playing_next_round": [0],
+        }
+    )
+    live_p1 = {
+        row["element"]: row
+        for row in points_client.get("/players/form", params={"window": 2}).json()
+    }[1]
+    assert live_p1["expected_points"] == 0.0
+    assert live_p1["expected_points_per_million"] == 0.0
+    assert live_p1["expected_points_3gw"] == 0.0
+    assert live_p1["expected_points_5gw"] == 0.0
+    assert all(val == 0.0 for val in live_p1["expected_points_breakdown"].values())
+
+    hist_p1 = {
+        row["element"]: row
+        for row in points_client.get(
+            "/players/form", params={"window": 2, "as_of_gw": 4}
+        ).json()
+    }[1]
+    assert hist_p1["expected_points"] > 0
+    assert hist_p1["expected_points_3gw"] > hist_p1["expected_points"]
+    assert hist_p1["expected_points_5gw"] > hist_p1["expected_points_3gw"]
+    assert hist_p1["expected_points_per_million"] == pytest.approx(
+        hist_p1["expected_points"] / hist_p1["price"]
+    )
+
+
+def test_form_expected_points_allows_null_1gw_with_populated_multi_gw(
+    points_client: TestClient,
+) -> None:
+    # No GW5 fixture, but GW6 and GW8 are scheduled.
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: (
+        _expected_points_fixtures(6, 8)
+    )
+    rows = points_client.get("/players/form", params={"window": 2}).json()
+    for row in rows:
+        assert row["expected_points"] is None
+        assert row["expected_points_gw"] is None
+        assert row["expected_points_breakdown"] is None
+        assert row["expected_points_per_million"] is None
+        assert row["expected_points_3gw"] > 0
+        assert row["expected_points_5gw"] > row["expected_points_3gw"]
+
+
+def _validation_expected_points_history(rounds: int = 11) -> pl.DataFrame:
+    rows = []
+    for round_ in range(1, rounds + 1):
+        for team in (10, 20):
+            for idx, position in enumerate(("GK", "DEF", "MID", "FWD")):
+                attacks = position in ("MID", "FWD")
+                rows.append(
+                    {
+                        **_game(
+                            team * 10 + idx,
+                            round_,
+                            xgi=0.5 if attacks else 0.0,
+                            defcon_hit=None if position == "GK" else (round_ % 2 == 0),
+                            position=position,
+                        ),
+                        "expected_goals": 0.5 if attacks else 0.0,
+                        "expected_goals_conceded": 1.0,
+                        "total_points": idx + (2 if team == 10 else 1),
+                        "team": team,
+                        "team_name": "Arsenal" if team == 10 else "Chelsea",
+                        "team_h": 10,
+                        "team_a": 20,
+                        "fixture": round_,
+                        "was_home": team == 10,
+                        "bonus": 0,
+                        "saves": 3 if position == "GK" else 0,
+                    }
+                )
+    return pl.DataFrame(rows, schema_overrides={"defcon_hit": pl.Boolean})
+
+
+def test_expected_points_validation_supports_horizons_and_ep_next(
+    client: TestClient,
+) -> None:
+    api.app.dependency_overrides[api.get_history] = _validation_expected_points_history
+    api.app.dependency_overrides[api.get_player_snapshots] = lambda: pl.DataFrame(
+        {
+            "as_of_gw": [6, 6, 6, 6],
+            "ep_next_gw": [7, 7, 7, 7],
+            "element": [101, 102, 103, 201],
+            "ep_next": [4.0, 5.0, 6.0, 3.0],
+            "status": ["a", "a", "i", "a"],
+            "chance_of_playing_next_round": [None, None, 0, None],
+        },
+        schema_overrides={"chance_of_playing_next_round": pl.Int64},
+    )
+
+    one_gw = client.get("/players/expected-points-validation").json()
+    assert one_gw["horizon"] == 1
+    assert one_gw["top_k"] == 11
+    assert one_gw["n_gameweeks"] == 5
+    assert one_gw["n_predictions"] == 40
+    assert [row["signal"] for row in one_gw["signals"]] == [
+        "expected_points",
+        "projected_xgi",
+        "est_xgi90",
+    ]
+    assert one_gw["ep_next_n_gameweeks"] == 1
+    assert one_gw["ep_next_n_predictions"] == 4
+    assert [row["signal"] for row in one_gw["ep_next_signals"]] == [
+        "available_expected_points",
+        "expected_points",
+        "ep_next",
+        "projected_xgi",
+    ]
+
+    three_gw = client.get(
+        "/players/expected-points-validation", params={"horizon": 3}
+    ).json()
+    assert three_gw["horizon"] == 3
+    assert three_gw["n_gameweeks"] == 3
+    assert three_gw["ep_next_n_predictions"] == 0
+    assert three_gw["ep_next_n_gameweeks"] == 0
+    assert three_gw["ep_next_signals"] == []
+
+    five_gw = client.get(
+        "/players/expected-points-validation", params={"horizon": 5}
+    ).json()
+    assert five_gw["horizon"] == 5
+    assert five_gw["n_gameweeks"] == 1
+    assert five_gw["ep_next_signals"] == []
+
+    assert (
+        client.get(
+            "/players/expected-points-validation", params={"horizon": 0}
+        ).status_code
+        == 422
+    )
+    assert (
+        client.get(
+            "/players/expected-points-validation", params={"horizon": 6}
+        ).status_code
+        == 422
+    )
 
 
 def test_defcon_probability_uses_the_next_fixture_venue(client: TestClient) -> None:
