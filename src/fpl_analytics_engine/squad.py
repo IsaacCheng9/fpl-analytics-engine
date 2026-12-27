@@ -52,7 +52,12 @@ def _require_int(
         or value < minimum
         or (maximum is not None and value > maximum)
     ):
-        raise ValueError(f"{field} must be an integer of at least {minimum}")
+        bounds = (
+            f"between {minimum} and {maximum}"
+            if maximum is not None
+            else f"of at least {minimum}"
+        )
+        raise ValueError(f"{field} must be an integer {bounds}")
     return value
 
 

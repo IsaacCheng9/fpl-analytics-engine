@@ -882,6 +882,7 @@ def test_fpl_team_reconciles_stale_history_on_free_hit(client: TestClient) -> No
     # Player 1 stays priced as a GW1 original (5.0m -> 5.2m), not 5.4m.
     assert by_element[1]["purchase_price"] == 5.0
     assert by_element[1]["selling_price"] == 5.2
+    assert body["chips_used"] is None
     assert body["chips_remaining"] is None
     assert body["free_transfers"] is None
 
@@ -909,6 +910,7 @@ def test_fpl_team_degrades_when_active_chip_contradicts_history(
 
     body = client.get("/fpl-team/123").json()
 
+    assert body["chips_used"] is None
     assert body["chips_remaining"] is None
     assert body["free_transfers"] is None
     if active_chip is None and ("freehit", 4) in history_chips:

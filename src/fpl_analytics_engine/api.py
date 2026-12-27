@@ -1644,7 +1644,7 @@ def fpl_team(
         permanent_bank=permanent[1] if permanent is not None else None,
         chips_used=(
             [FplChipUsage(name=chip.name, event=chip.event) for chip in chips]
-            if chips is not None
+            if chips is not None and history_consistent
             else None
         ),
         chips_remaining=(
