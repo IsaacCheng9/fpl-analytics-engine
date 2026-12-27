@@ -1065,6 +1065,38 @@ test("surfaces active filters with reset controls and presets", async () => {
 	expect(screen.queryByText("Active Filters")).not.toBeInTheDocument();
 });
 
+test("applies each filter preset from a clean slate", async () => {
+	render(withProviders(<App />));
+	await screen.findByText("Haaland");
+	openMoreFilters();
+
+	const presetParams = (name: string) => {
+		fireEvent.click(screen.getByRole("button", { name }));
+		return Object.fromEntries(new URLSearchParams(window.location.search));
+	};
+	const nailed = {
+		min_minutes: "270",
+		min_mins_app: "70",
+		min_start_pct: "80",
+	};
+	expect(presetParams("Nailed Starters")).toEqual(nailed);
+	fireEvent.click(screen.getByLabelText("Penalties Only"));
+	expect(presetParams("Value Attack")).toEqual({
+		max_price: "7.5",
+		min_window_xgi90: "0.35",
+		min_season_xgi90: "0.25",
+	});
+	expect(presetParams("Differentials")).toEqual({
+		max_owned: "10",
+		min_window_xgi90: "0.3",
+	});
+	expect(presetParams("Fixture Swing")).toEqual({
+		max_fdr: "3",
+		min_window_xgi90: "0.25",
+	});
+	expect(presetParams("Nailed Starters")).toEqual(nailed);
+});
+
 test("keeps the current page when shortlisting and resets it when searching", async () => {
 	const manyPlayers = Array.from({ length: 60 }, (_, index) => ({
 		...formRows[0],

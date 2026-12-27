@@ -70,6 +70,7 @@ import {
 	defaultTransferFilters,
 	type FilterPreset,
 	isPlayerTab,
+	nailedMinMinutes,
 	POSITIONS,
 	parseOptionalInputNumber,
 	roundTo1Decimal,
@@ -429,36 +430,32 @@ export default function App() {
 	function applyFilterPreset(preset: FilterPreset) {
 		setTab("form");
 		setAttackingMetrics({ ...DEFAULT_ATTACKING_METRICS });
-		setAttackingThreatFilters((current) => {
-			const next = defaultAttackingThreatFilters();
-			if (preset === "value") {
-				next.xgi = { window: 0.35, season: 0.25 };
-			} else if (preset === "differential") {
-				next.xgi = { ...current.xgi, window: 0.3 };
-			} else if (preset === "fixture") {
-				next.xgi = { ...current.xgi, window: 0.25 };
-			}
-			return next;
-		});
-		setTransferFilters((current) => {
-			if (preset === "nailed") {
-				return {
-					...current,
-					minMinsPerAppearance: 70,
-					minStartPct: 80,
-				};
-			}
-			if (preset === "value") {
-				return { ...current, maxPrice: 7.5 };
-			}
-			if (preset === "differential") {
-				return { ...current, maxOwnership: 10 };
-			}
-			return { ...current, maxFdr: 3 };
-		});
+		// Start each preset from clean filters so presets never stack, but keep an
+		// active replacement search within its budget.
+		const threats = defaultAttackingThreatFilters();
+		const transfers = defaultTransferFilters();
+		const budget = replacingPlayer?.maxPrice ?? null;
+		transfers.maxPrice = budget;
 		if (preset === "nailed") {
-			setMinMinutes(270);
+			transfers.minMinsPerAppearance = 70;
+			transfers.minStartPct = 80;
+		} else if (preset === "value") {
+			threats.xgi = { window: 0.35, season: 0.25 };
+			transfers.maxPrice = Math.min(7.5, budget ?? 7.5);
+		} else if (preset === "differential") {
+			threats.xgi.window = 0.3;
+			transfers.maxOwnership = 10;
+		} else {
+			threats.xgi.window = 0.25;
+			transfers.maxFdr = 3;
 		}
+		setAttackingThreatFilters(threats);
+		setTransferFilters(transfers);
+		setMinMinutes(
+			preset === "nailed"
+				? nailedMinMinutes(gameweeksPlayed, windowSize)
+				: null,
+		);
 	}
 
 	function closePlayerDetail() {

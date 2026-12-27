@@ -105,6 +105,8 @@ const DEFAULT_WINDOW_SIZE = 5;
 export const DEFAULT_POSITION: Position | "" = "";
 const DEFAULT_MIN_MINUTES = 180;
 export const MIN_MINUTES_PER_GAMEWEEK = 45;
+const NAILED_MIN_MINUTES = 270;
+const NAILED_MINUTES_PER_GAMEWEEK = 60;
 export const DEFAULT_MIN_HIT_RATE = 0;
 const DEFAULT_MIN_GAMES = 5;
 export const DEFAULT_AS_OF_GW: number | null = null;
@@ -363,6 +365,18 @@ export function defaultMinMinutes(gameweeksPlayed: number): number {
 	return Math.min(
 		DEFAULT_MIN_MINUTES,
 		(gameweeksPlayed - 1) * MIN_MINUTES_PER_GAMEWEEK,
+	);
+}
+
+// Ask nailed starters for most of the minutes available, up to a full-season
+// ceiling, so a short window early in the season never empties the table.
+export function nailedMinMinutes(
+	gameweeksPlayed: number,
+	windowSize: number,
+): number {
+	return Math.min(
+		NAILED_MIN_MINUTES,
+		Math.min(gameweeksPlayed, windowSize) * NAILED_MINUTES_PER_GAMEWEEK,
 	);
 }
 
