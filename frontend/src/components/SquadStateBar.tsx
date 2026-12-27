@@ -39,14 +39,28 @@ export function SquadStateBar({
 					{chipsRemaining.length === 0 ? (
 						<span className="text-zinc-700 dark:text-zinc-300">None</span>
 					) : (
-						chipsRemaining.map((chip) => (
-							<span
-								key={chip.name}
-								className="rounded-full border border-zinc-200 bg-white px-2 py-0.5 font-medium text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300"
-							>
-								{chip.label}
-							</span>
-						))
+						chipsRemaining.map((chip) => {
+							const isDeferred = chip.available_from_gw != null;
+							return (
+								<span
+									key={chip.name}
+									title={
+										isDeferred
+											? `${chip.label} cannot be played in consecutive gameweeks. Available again from GW${chip.available_from_gw}`
+											: undefined
+									}
+									className={
+										isDeferred
+											? "rounded-full border border-dashed border-zinc-300 bg-zinc-100 px-2 py-0.5 font-medium text-zinc-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400"
+											: "rounded-full border border-zinc-200 bg-white px-2 py-0.5 font-medium text-zinc-700 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-300"
+									}
+								>
+									{isDeferred
+										? `${chip.label} (from GW${chip.available_from_gw})`
+										: chip.label}
+								</span>
+							);
+						})
 					)}
 					{expiryGw != null ? (
 						<span

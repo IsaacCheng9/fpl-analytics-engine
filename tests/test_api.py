@@ -691,7 +691,12 @@ def test_fpl_team_reports_prices_chips_and_free_transfers(client: TestClient) ->
     assert prices[15] == (None, None)
     assert body["chips_used"] == [{"name": "3xc", "event": 2}]
     assert body["chips_remaining"] == [
-        {"name": name, "label": label, "expires_gw": 19}
+        {
+            "name": name,
+            "label": label,
+            "expires_gw": 19,
+            "available_from_gw": None,
+        }
         for name, label in (
             ("wildcard", "Wildcard"),
             ("freehit", "Free Hit"),
@@ -974,6 +979,144 @@ def test_fpl_team_has_nothing_left_to_plan_after_gw38(client: TestClient) -> Non
 
     assert body["free_transfers"] is None
     assert body["chips_remaining"] == []
+
+
+def test_fpl_team_defers_consecutive_free_hit_across_gw19_reset(
+    client: TestClient,
+) -> None:
+    # Live GW19 Free Hit: planning for GW20 defers the second-half Free Hit to GW21.
+    api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
+        [
+            _event(19, "2026-07-31T10:00:00Z", current=True),
+            _event(20, "2026-08-07T10:00:00Z", next_=True),
+        ]
+    )
+    _serve_squad(
+        {
+            18: {"picks": _finalised_picks(), "entry_history": {"bank": 5}},
+            19: {
+                "active_chip": "freehit",
+                "picks": _finalised_picks(),
+                "entry_history": {"bank": 10},
+            },
+        },
+        transfers=[],
+        history=_entry_history(gws=19, chips=[("freehit", 19)]),
+    )
+
+    gw20_plan = client.get("/fpl-team/123").json()
+    assert gw20_plan["as_of_gw"] == 19
+    assert gw20_plan["chips_remaining"] == [
+        {
+            "name": "wildcard",
+            "label": "Wildcard",
+            "expires_gw": None,
+            "available_from_gw": None,
+        },
+        {
+            "name": "freehit",
+            "label": "Free Hit",
+            "expires_gw": None,
+            "available_from_gw": 21,
+        },
+        {
+            "name": "bboost",
+            "label": "Bench Boost",
+            "expires_gw": None,
+            "available_from_gw": None,
+        },
+        {
+            "name": "3xc",
+            "label": "Triple Captain",
+            "expires_gw": None,
+            "available_from_gw": None,
+        },
+    ]
+
+    # Explicit ?event=19 request also plans for GW20 with Free Hit deferred to GW21.
+    explicit_gw19 = client.get("/fpl-team/123", params={"event": 19}).json()
+    assert explicit_gw19["chips_remaining"] == gw20_plan["chips_remaining"]
+
+    # Once GW20 is active (planning for GW21), the cooldown clears.
+    api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
+        [
+            _event(20, "2026-07-31T10:00:00Z", current=True),
+            _event(21, "2026-08-07T10:00:00Z", next_=True),
+        ]
+    )
+    _serve_squad(
+        {20: {"picks": _finalised_picks(), "entry_history": {"bank": 5}}},
+        transfers=[],
+        history=_entry_history(gws=20, chips=[("freehit", 19)]),
+    )
+    gw21_plan = client.get("/fpl-team/123").json()
+    assert gw21_plan["as_of_gw"] == 20
+    free_hit = next(
+        chip for chip in gw21_plan["chips_remaining"] if chip["name"] == "freehit"
+    )
+    assert free_hit == {
+        "name": "freehit",
+        "label": "Free Hit",
+        "expires_gw": None,
+        "available_from_gw": None,
+    }
+
+
+def test_fpl_team_defers_free_hit_on_archived_picks_fallback_at_gw19(
+    client: TestClient,
+) -> None:
+    # GW19 is locked (planning for GW20), but FPL only serves archived GW18 picks.
+    api.app.dependency_overrides[api.get_history] = lambda: pl.DataFrame(
+        [_game(1, r) for r in range(1, 19)],
+        schema_overrides={"defcon_hit": pl.Boolean},
+    )
+    api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
+        [
+            _event(19, "2026-07-31T10:00:00Z", current=True),
+            _event(20, "2026-08-07T10:00:00Z", next_=True),
+        ]
+    )
+    _serve_squad(
+        {18: {"picks": _finalised_picks()}},
+        transfers=[],
+        history=_entry_history(gws=19, chips=[("freehit", 19)]),
+    )
+
+    body = client.get("/fpl-team/123").json()
+    assert body["as_of_gw"] == 18
+    assert body["free_transfers"] is None
+    free_hit = next(
+        chip for chip in body["chips_remaining"] if chip["name"] == "freehit"
+    )
+    assert free_hit["available_from_gw"] == 21
+
+
+def test_fpl_team_excludes_free_hit_in_gw38_after_gw37_free_hit(
+    client: TestClient,
+) -> None:
+    api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
+        [
+            _event(37, "2026-07-31T10:00:00Z", current=True),
+            _event(38, "2026-08-07T10:00:00Z", next_=True),
+        ]
+    )
+    _serve_squad(
+        {
+            36: {"picks": _finalised_picks()},
+            37: {"active_chip": "freehit", "picks": _finalised_picks()},
+        },
+        transfers=[],
+        history=_entry_history(gws=37, chips=[("freehit", 37)]),
+    )
+
+    body = client.get("/fpl-team/123").json()
+    assert body["as_of_gw"] == 37
+    assert [chip["name"] for chip in body["chips_remaining"]] == [
+        "wildcard",
+        "bboost",
+        "3xc",
+    ]
+    assert all(chip["available_from_gw"] is None for chip in body["chips_remaining"])
 
 
 @pytest.fixture

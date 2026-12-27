@@ -473,7 +473,7 @@ class FplChipUsage(BaseModel):
 
 
 class FplChipAvailability(BaseModel):
-    """One chip an FPL entry can still play in the gameweek being planned."""
+    """One chip an FPL entry still holds for the current half of the season."""
 
     name: str
     label: str
@@ -482,6 +482,14 @@ class FplChipAvailability(BaseModel):
         description=(
             "Last gameweek the chip can be played: 19 for the first set, or "
             "null for the second set, which lasts until the season ends."
+        ),
+    )
+    available_from_gw: int | None = Field(
+        default=None,
+        description=(
+            "First gameweek the chip can be played when blocked in the next "
+            "gameweek (for example GW21 after a GW19 Free Hit), or null when "
+            "playable immediately."
         ),
     )
 

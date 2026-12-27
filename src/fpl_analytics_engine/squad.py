@@ -32,6 +32,14 @@ class ChipPlay(NamedTuple):
     event: int
 
 
+class RemainingChip(NamedTuple):
+    """One remaining chip with its expiry and any cooldown gameweek."""
+
+    name: str
+    expires_gw: int | None = None
+    available_from_gw: int | None = None
+
+
 class Transfer(NamedTuple):
     """One incoming player, with the price paid in tenths of a million."""
 
@@ -234,11 +242,15 @@ def selling_cost(purchase: int, current: int) -> int:
     return current
 
 
-def remaining_chips(chips: Sequence[ChipPlay], planning_gw: int) -> list[str]:
-    """Return the chip codes still playable in ``planning_gw``.
+def remaining_chips(chips: Sequence[ChipPlay], planning_gw: int) -> list[RemainingChip]:
+    """Return remaining chips for ``planning_gw`` with expiry and cooldowns.
 
     Each half of the season has its own set, so a chip only uses up the set
-    for the half in which it was played.
+    for the half in which it was played. Free Hit cannot be played in two
+    consecutive gameweeks, including across the GW19/GW20 reset: if Free Hit
+    was played in ``planning_gw - 1`` and another remains for the current
+    half, mark it available from ``planning_gw + 1``, or omit it once no later
+    gameweek exists.
 
     Args:
         chips: Chips the entry has played.
@@ -247,12 +259,32 @@ def remaining_chips(chips: Sequence[ChipPlay], planning_gw: int) -> list[str]:
     if planning_gw > FINAL_GW:
         return []
     is_first_set = planning_gw <= FIRST_CHIP_SET_FINAL_GW
+    expires_gw = FIRST_CHIP_SET_FINAL_GW if is_first_set else None
     used = {
         chip.name
         for chip in chips
         if (chip.event <= FIRST_CHIP_SET_FINAL_GW) == is_first_set
     }
-    return [name for name in CHIP_LABELS if name not in used]
+    played_prev_free_hit = any(
+        chip.name == FREE_HIT and chip.event == planning_gw - 1 for chip in chips
+    )
+    remaining: list[RemainingChip] = []
+    for name in CHIP_LABELS:
+        if name in used:
+            continue
+        available_from_gw: int | None = None
+        if name == FREE_HIT and played_prev_free_hit:
+            if planning_gw >= FINAL_GW:
+                continue
+            available_from_gw = planning_gw + 1
+        remaining.append(
+            RemainingChip(
+                name=name,
+                expires_gw=expires_gw,
+                available_from_gw=available_from_gw,
+            )
+        )
+    return remaining
 
 
 def estimate_free_transfers(

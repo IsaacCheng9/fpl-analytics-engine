@@ -307,6 +307,7 @@ export interface FplChipAvailability {
 	name: string;
 	label: string;
 	expires_gw: number | null;
+	available_from_gw?: number | null;
 }
 
 export interface FplTeam {
