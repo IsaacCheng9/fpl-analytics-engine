@@ -1701,7 +1701,7 @@ def _compute_form_validation(
         window=window,
         horizon=horizon,
         top_k=form.VALIDATION_TOP_K,
-        **form.summarise_form_validation(scored, block_size=horizon),
+        **form.summarise_form_validation(scored, block_size=horizon, horizon=horizon),
     )
 
 

@@ -37,7 +37,10 @@ VENUE_PRIOR_MATCHES = 20
 DEFAULT_VALIDATION_HORIZON = 4
 VALIDATION_MIN_SEASON_MINUTES = 450
 VALIDATION_MIN_WINDOW_MINUTES = 270
+# Later minutes a player needs for a realised per-90 rate. Shorter horizons
+# need fewer, as one match can never supply 180 minutes.
 VALIDATION_MIN_FUTURE_MINUTES = 180
+VALIDATION_MIN_FUTURE_MINUTES_PER_GW = 45
 VALIDATION_TOP_K = 20
 VALIDATION_BOOTSTRAP_REPS = 1000
 # Match the forecast horizon so overlapping multi-GW outcomes stay grouped.
@@ -808,6 +811,7 @@ def summarise_form_validation(
     scored: pl.DataFrame,
     top_k: int = VALIDATION_TOP_K,
     block_size: int = VALIDATION_BOOTSTRAP_BLOCK_SIZE,
+    horizon: int = DEFAULT_VALIDATION_HORIZON,
 ) -> dict:
     """Score each ranking signal and the persistence of recent swings.
 
@@ -817,6 +821,8 @@ def summarise_form_validation(
         block_size: Moving-block bootstrap length passed to
             :func:`_slate_slope` (defaults to
             ``VALIDATION_BOOTSTRAP_BLOCK_SIZE``).
+        horizon: Later gameweeks scored by the backtest, which sets the later
+            minutes a player needs to count towards xGI persistence.
 
     Returns:
         A summary with the number of predictions and gameweeks, the share of
@@ -851,7 +857,11 @@ def summarise_form_validation(
     # Per-90 persistence needs enough minutes on both sides to be a rate.
     rates = scored.filter(
         pl.col("window_minutes") >= VALIDATION_MIN_WINDOW_MINUTES,
-        pl.col("future_xgi_minutes") >= VALIDATION_MIN_FUTURE_MINUTES,
+        pl.col("future_xgi_minutes")
+        >= min(
+            VALIDATION_MIN_FUTURE_MINUTES,
+            VALIDATION_MIN_FUTURE_MINUTES_PER_GW * horizon,
+        ),
         pl.col("delta_xgi90").is_not_null(),
     )
     swing, low, high = _slate_slope(

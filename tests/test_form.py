@@ -996,3 +996,19 @@ def test_fixture_factors_are_neutral_without_club_matches(missing: str) -> None:
 
     assert rated["attack_factor"].to_list() == [1.0] * 4
     assert rated["expected_xgc"].null_count() == 4
+
+
+def test_validation_scales_later_minutes_with_the_horizon() -> None:
+    rows = []
+    for element in range(1, 11):
+        for round_ in range(1, 13):
+            rows.append(_game(element, round_, xgi=0.1 * ((element + round_) % 4)))
+    scored = form.backtest_form_signals(_frame(rows), window=5, horizon=1)
+
+    # One 90-minute match can never reach the four-gameweek minimum.
+    four_gw = form.summarise_form_validation(scored, block_size=1, horizon=4)
+    one_gw = form.summarise_form_validation(scored, block_size=1, horizon=1)
+
+    assert four_gw["swing_persistence"] is None
+    assert one_gw["swing_persistence"] is not None
+    assert one_gw["signals"] == four_gw["signals"]
