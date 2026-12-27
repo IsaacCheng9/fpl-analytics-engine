@@ -18,8 +18,9 @@ export function fmtPrice(value: Maybe): string {
 	if (value == null) {
 		return "-";
 	}
-	// £ is the pound sign; kept as an escape to keep the source ASCII.
-	return `£${value.toFixed(1)}m`;
+	const text = fixed(value, 1);
+	// \u00a3 is the pound sign, escaped to keep the source ASCII.
+	return text.startsWith("-") ? `-\u00a3${text.slice(1)}m` : `\u00a3${text}m`;
 }
 
 // Show what a manager paid and would receive, or null when either is unknown.

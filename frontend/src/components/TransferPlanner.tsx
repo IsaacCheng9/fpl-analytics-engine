@@ -193,6 +193,7 @@ export function TransferPlanner({
 								: currentByElement.get(draft.inElement);
 						const position =
 							outgoing === undefined ? null : playerPosition(outgoing);
+						const sell = outgoing === undefined ? null : sellingPrice(outgoing);
 						return (
 							<fieldset key={draft.id} className="min-w-0">
 								<legend className="sr-only">Transfer {index + 1}</legend>
@@ -240,8 +241,10 @@ export function TransferPlanner({
 								</div>
 								{outgoing !== undefined ? (
 									<p className="mt-1 text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
-										Sell {fmtPrice(sellingPrice(outgoing))}
-										{outgoing.pick.selling_price == null ? " (est.)" : ""}
+										Sell {fmtPrice(sell)}
+										{sell !== null && outgoing.pick.selling_price == null
+											? " (est.)"
+											: ""}
 										{incoming !== undefined
 											? ` \u00b7 Buy ${fmtPrice(incoming.price)}`
 											: ""}

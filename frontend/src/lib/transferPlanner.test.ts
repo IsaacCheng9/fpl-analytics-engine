@@ -300,6 +300,25 @@ describe("compareTransferScenarios", () => {
 		]);
 	});
 
+	test("warns on a pre-existing four-player club squad until one is sold", () => {
+		const squad = makeSquad({
+			3: { team: "Arsenal" },
+			4: { team: "Arsenal" },
+			8: { team: "Arsenal" },
+			9: { team: "Arsenal" },
+		});
+		const arrival = makeRow(100, { team: "Chelsea" });
+		const compare = (outElement: number) =>
+			compareTransferScenarios({
+				...base,
+				squadRows: squad,
+				transfers: [plan(squad, outElement, arrival)],
+			}).planned?.warnings;
+
+		expect(compare(10)).toEqual(["Arsenal would have 4 players (limit 3)."]);
+		expect(compare(8)).toEqual([]);
+	});
+
 	test("falls back to projected xGI for both scenarios", () => {
 		const squad = makeSquad();
 		const transfers = [

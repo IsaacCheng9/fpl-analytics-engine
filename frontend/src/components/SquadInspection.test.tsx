@@ -3044,6 +3044,25 @@ describe("SquadInspection", () => {
 			expect(comparison(planner, "Best XI xPts")).toEqual(["33.0", "-"]);
 		});
 
+		test("omits the estimated marker when the outgoing price is unknown", () => {
+			const planner = renderPlanner({
+				currentPlayers: market.map((player) =>
+					makeCurrent({
+						...player,
+						price: player.element === 9 ? null : 7.5,
+						next_fixture_gw: 18,
+						scheduled_fixture_gws: [18],
+					}),
+				),
+			});
+			choose(planner, "Out 1", /^Player 9 /);
+			expect(planner.getByText("Sell -")).toBeInTheDocument();
+			expect(planner.queryByText(/est\./)).not.toBeInTheDocument();
+
+			choose(planner, "Out 1", /^Player 10 /);
+			expect(planner.getByText("Sell \u00a37.5m (est.)")).toBeInTheDocument();
+		});
+
 		test("hides the planner once the season is over", () => {
 			render(
 				<SquadInspection
