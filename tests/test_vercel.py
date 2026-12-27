@@ -77,6 +77,8 @@ def client() -> Iterator[TestClient]:
     overrides[backend_api.get_events] = lambda: pl.DataFrame(
         schema={"deadline_time": pl.String, "is_next": pl.Boolean}
     )
+    overrides[backend_api.get_entry_transfers_fetcher] = lambda: lambda _entry_id: []
+    overrides[backend_api.get_entry_history_fetcher] = lambda: lambda _entry_id: {}
     yield TestClient(vercel_entrypoint.app)
     overrides.clear()
     backend_api._clear_live_bootstrap_cache()

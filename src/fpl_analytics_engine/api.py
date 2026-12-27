@@ -5,11 +5,12 @@ import re
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, NamedTuple, cast
+from typing import Annotated, Any, NamedTuple, cast
 
 import polars as pl
 import requests
@@ -25,6 +26,7 @@ from fpl_analytics_engine import (
     fixtures,
     form,
     player,
+    squad,
 )
 from fpl_analytics_engine.data_health import DEFCON_START_SEASON
 from fpl_analytics_engine.domain import ELEMENT_TYPE_TO_POSITION, Position
@@ -39,6 +41,8 @@ from fpl_analytics_engine.schemas import (
     DefconProbabilityValidation,
     FormPlayer,
     FormValidation,
+    FplChipAvailability,
+    FplChipUsage,
     FplTeam,
     FplTeamPick,
     PlayerDetail,
@@ -226,6 +230,8 @@ LIVE_BOOTSTRAP_TTL_SECONDS = 900
 LIVE_BOOTSTRAP_ERROR_BACKOFF_SECONDS = 60
 BootstrapFetcher = Callable[[], dict]
 EntryPicksFetcher = Callable[[int, int], dict]
+EntryTransfersFetcher = Callable[[int], list[dict[str, Any]]]
+EntryHistoryFetcher = Callable[[int], dict[str, Any]]
 SeasonTeamsLoader = Callable[[str], pl.DataFrame]
 
 # Columns extracted from live bootstrap-static elements for player overlays.
@@ -234,6 +240,7 @@ _BOOTSTRAP_INT_COLUMNS = (
     "element_type",
     "team",
     "now_cost",
+    "cost_change_start",
     "chance_of_playing_next_round",
     "yellow_cards",
     "penalties_order",
@@ -778,6 +785,16 @@ def _using_default_snapshots(
 def get_entry_picks_fetcher() -> EntryPicksFetcher:
     """Return the FPL entry-picks fetcher (dependency; overridden in tests)."""
     return fpl_client.get_entry_event_picks
+
+
+def get_entry_transfers_fetcher() -> EntryTransfersFetcher:
+    """Return the FPL transfers fetcher (dependency; overridden in tests)."""
+    return fpl_client.get_entry_transfers
+
+
+def get_entry_history_fetcher() -> EntryHistoryFetcher:
+    """Return the FPL history fetcher (dependency; overridden in tests)."""
+    return fpl_client.get_entry_history
 
 
 def _latest_gw(history: pl.DataFrame) -> int:
@@ -1406,6 +1423,66 @@ def _fetch_team_picks(
     return payload
 
 
+def _fetch_entry_extra[T](fetch: Callable[[int], T], entry_id: int) -> T | None:
+    """Fetch supplementary entry data, or return ``None`` when FPL fails."""
+    try:
+        return fetch(entry_id)
+    except requests.RequestException, ValueError:
+        return None
+
+
+def _fetch_permanent_squad(
+    fetch_entry_picks: EntryPicksFetcher, entry_id: int, free_hit_gw: int
+) -> tuple[pl.DataFrame, float | None] | None:
+    """Fetch the squad and bank that return after a Free Hit gameweek.
+
+    Return ``None`` when the previous gameweek's picks are unavailable,
+    invalid, or themselves from a Free Hit, so the import still succeeds.
+    """
+    try:
+        payload = _fetch_team_picks(fetch_entry_picks, entry_id, free_hit_gw - 1)
+        if payload is None or _extract_active_chip(payload) == squad.FREE_HIT:
+            return None
+        picks, _ = _team_pick_frame(payload)
+    except HTTPException, ValueError:
+        return None
+    return None if picks.is_empty() else (picks, _extract_entry_bank(payload))
+
+
+def _snapshot_costs(players: pl.DataFrame) -> tuple[dict[int, int], dict[int, int]]:
+    """Return each player's current and GW1 prices in tenths of a million."""
+    if "id" not in players.columns:
+        return {}, {}
+    current: dict[int, int] = {}
+    start: dict[int, int] = {}
+    rows = players.select(
+        "id",
+        _optional_col(players, "now_cost", pl.Int64),
+        _optional_col(players, "cost_change_start", pl.Int64),
+    )
+    for element, now_cost, change in rows.iter_rows():
+        if now_cost is None or now_cost <= 0:
+            continue
+        current[element] = now_cost
+        if change is not None and now_cost > change:
+            start[element] = now_cost - change
+    return current, start
+
+
+def _squad_picks(
+    frame: pl.DataFrame,
+    metadata: pl.DataFrame,
+    prices: dict[int, dict[str, float]] | None = None,
+) -> list[FplTeamPick]:
+    """Label squad rows and attach any known purchase and selling prices."""
+    rows = frame.join(metadata, on="element", how="left").sort("squad_position")
+    known = prices or {}
+    return [
+        FplTeamPick.model_validate(row | known.get(row["element"], {}))
+        for row in rows.to_dicts()
+    ]
+
+
 @app.get("/fpl-team/{entry_id}")
 def fpl_team(
     entry_id: Annotated[int, ApiPath(ge=1)],
@@ -1413,6 +1490,12 @@ def fpl_team(
     players: Annotated[pl.DataFrame, Depends(get_players_snapshot)],
     teams: Annotated[pl.DataFrame, Depends(get_teams)],
     fetch_entry_picks: Annotated[EntryPicksFetcher, Depends(get_entry_picks_fetcher)],
+    fetch_entry_transfers: Annotated[
+        EntryTransfersFetcher, Depends(get_entry_transfers_fetcher)
+    ],
+    fetch_entry_history: Annotated[
+        EntryHistoryFetcher, Depends(get_entry_history_fetcher)
+    ],
     events: Annotated[pl.DataFrame, Depends(get_events)],
     now: Annotated[datetime, Depends(get_current_time)],
     event: int | None = Query(None, ge=1),
@@ -1423,6 +1506,12 @@ def fpl_team(
     history, and fall back to the latest archived gameweek while FPL has not
     yet published the live picks. Undo automatic substitutions so the starting
     XI matches the manager's selection at the deadline.
+
+    After a Free Hit, keep ``picks`` as the temporary squad and return the
+    previous gameweek's squad, which the manager gets back, separately as
+    ``permanent_picks``. Purchase and selling prices describe that permanent
+    squad. The transfer log, history, and permanent squad are optional extras:
+    if FPL fails to serve one, leave the fields that need it null.
     """
     _require_current_history(history)
     latest = _latest_gw(history)
@@ -1437,18 +1526,102 @@ def fpl_team(
     if payload is None:
         raise HTTPException(status_code=404, detail="FPL team not found")
 
-    picks, autosubs_reverted = _team_pick_frame(payload)
+    frame, autosubs_reverted = _team_pick_frame(payload)
+    active_chip = _extract_active_chip(payload)
+    is_free_hit = active_chip == squad.FREE_HIT
+    # Fetch the extras concurrently, since a user is waiting on the response.
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        transfers_future = executor.submit(
+            _fetch_entry_extra, fetch_entry_transfers, entry_id
+        )
+        history_future = executor.submit(
+            _fetch_entry_extra, fetch_entry_history, entry_id
+        )
+        permanent_future = (
+            executor.submit(_fetch_permanent_squad, fetch_entry_picks, entry_id, gw)
+            if is_free_hit and gw > 1
+            else None
+        )
+    entry_history = history_future.result()
+    transfers = squad.parse_transfers(transfers_future.result(), gw)
+    chips = squad.parse_chips(entry_history, gw)
+    event_transfers = squad.parse_event_transfers(entry_history, gw)
+    permanent = permanent_future.result() if permanent_future is not None else None
+
+    # A Free Hit squad is never sold, so only price the permanent squad.
+    priced = permanent[0] if permanent is not None else None if is_free_hit else frame
+    prices: dict[int, dict[str, float]] = {}
+    if priced is not None and transfers is not None and chips is not None:
+        current_costs, start_costs = _snapshot_costs(players)
+        purchases = squad.purchase_costs(
+            priced["element"].to_list(),
+            transfers=transfers,
+            chips=chips,
+            first_gw=min(event_transfers) if event_transfers else None,
+            start_costs=start_costs,
+        )
+        prices = {
+            element: {
+                "purchase_price": round(purchase / 10, 1),
+                "selling_price": round(
+                    squad.selling_cost(purchase, current_costs[element]) / 10, 1
+                ),
+            }
+            for element, purchase in purchases.items()
+            if element in current_costs
+        }
+
+    # Plan for the gameweek after the picks, or a later one when FPL has not
+    # yet published picks for a gameweek whose deadline has passed.
+    planning_gw = gw + 1
+    if event is None:
+        planning_gw = max(planning_gw, fixtures.planning_start_gw(events, now) or 0)
+    # Transfers made in a gameweek without published picks are still unknown.
+    can_count_transfers = planning_gw == gw + 1 and planning_gw <= squad.FINAL_GW
+
     metadata = _player_snapshot_metadata(players, teams)
-    picks = picks.join(metadata, on="element", how="left").sort("squad_position")
-    pick_cols = list(FplTeamPick.model_fields)
+    picks = _squad_picks(frame, metadata, None if is_free_hit else prices)
     return FplTeam(
         entry_id=entry_id,
         as_of_gw=gw,
         bank=_extract_entry_bank(payload),
-        active_chip=_extract_active_chip(payload),
+        active_chip=active_chip,
         autosubs_reverted=autosubs_reverted,
-        owned_elements=picks["element"].to_list(),
-        picks=[FplTeamPick(**row) for row in picks.select(pick_cols).to_dicts()],
+        owned_elements=[pick.element for pick in picks],
+        picks=picks,
+        permanent_picks=(
+            _squad_picks(permanent[0], metadata, prices)
+            if permanent is not None
+            else None
+        ),
+        permanent_picks_gw=gw - 1 if permanent is not None else None,
+        permanent_bank=permanent[1] if permanent is not None else None,
+        chips_used=(
+            [FplChipUsage(name=chip.name, event=chip.event) for chip in chips]
+            if chips is not None
+            else None
+        ),
+        chips_remaining=(
+            [
+                FplChipAvailability(
+                    name=name,
+                    label=squad.CHIP_LABELS[name],
+                    expires_gw=(
+                        squad.FIRST_CHIP_SET_FINAL_GW
+                        if planning_gw <= squad.FIRST_CHIP_SET_FINAL_GW
+                        else None
+                    ),
+                )
+                for name in squad.remaining_chips(chips, planning_gw)
+            ]
+            if chips is not None
+            else None
+        ),
+        free_transfers=(
+            squad.estimate_free_transfers(event_transfers, chips)
+            if can_count_transfers and event_transfers is not None and chips is not None
+            else None
+        ),
     )
 
 

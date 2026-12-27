@@ -447,6 +447,42 @@ class FplTeamPick(BaseModel):
     is_captain: bool
     is_vice_captain: bool
     is_starting: bool
+    purchase_price: float | None = Field(
+        default=None,
+        description=(
+            "Price paid in millions, or null when public data cannot confirm "
+            "it, such as for players held through a Wildcard."
+        ),
+    )
+    selling_price: float | None = Field(
+        default=None,
+        description=(
+            "Exact selling price in millions from the present-day price, "
+            "keeping half of any rise rounded down to 0.1. Null whenever "
+            "purchase_price is null."
+        ),
+    )
+
+
+class FplChipUsage(BaseModel):
+    """One chip an FPL entry has played."""
+
+    name: str
+    event: int
+
+
+class FplChipAvailability(BaseModel):
+    """One chip an FPL entry can still play in the gameweek being planned."""
+
+    name: str
+    label: str
+    expires_gw: int | None = Field(
+        default=None,
+        description=(
+            "Last gameweek the chip can be played: 19 for the first set, or "
+            "null for the second set, which lasts until the season ends."
+        ),
+    )
 
 
 class FplTeam(BaseModel):
@@ -472,6 +508,40 @@ class FplTeam(BaseModel):
     )
     owned_elements: list[int]
     picks: list[FplTeamPick]
+    permanent_picks: list[FplTeamPick] | None = Field(
+        default=None,
+        description=(
+            "Squad that returns after a Free Hit in as_of_gw, taken from the "
+            "previous gameweek. Null without a Free Hit, or when FPL could not "
+            "serve it. picks and owned_elements keep the Free Hit squad."
+        ),
+    )
+    permanent_picks_gw: int | None = Field(
+        default=None, description="Gameweek that permanent_picks come from."
+    )
+    permanent_bank: float | None = Field(
+        default=None,
+        description="Money in the bank in millions alongside permanent_picks.",
+    )
+    chips_used: list[FplChipUsage] | None = Field(
+        default=None,
+        description="Chips played up to as_of_gw, or null when unavailable.",
+    )
+    chips_remaining: list[FplChipAvailability] | None = Field(
+        default=None,
+        description=(
+            "Chips playable in the next actionable gameweek, or null when "
+            "unavailable. Empty when every chip in the current half is used."
+        ),
+    )
+    free_transfers: int | None = Field(
+        default=None,
+        description=(
+            "Estimated free transfers for the next actionable gameweek, "
+            "before any transfers already made for it. Null when the history "
+            "is unavailable or the season is over."
+        ),
+    )
 
 
 class DefconProbabilityPlayer(PlayerContext):

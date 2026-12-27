@@ -104,6 +104,10 @@ def _live_bootstrap(events: object) -> dict:
     return {"elements": [{**element, "now_cost": 100}], "events": events}
 
 
+def _unavailable_entry_data(_entry_id: int) -> object:
+    raise requests.ConnectionError("FPL is unavailable")
+
+
 @pytest.fixture
 def client() -> Iterator[TestClient]:
     # Default to empty fixture/overlay context so endpoints never touch disk;
@@ -120,6 +124,13 @@ def client() -> Iterator[TestClient]:
     api.app.dependency_overrides[api.get_current_season] = lambda: "2025-26"
     api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame()
     api.app.dependency_overrides[api.get_all_seasons] = pl.DataFrame
+    # Leave the supplementary entry data unavailable unless a test needs it.
+    api.app.dependency_overrides[api.get_entry_transfers_fetcher] = lambda: (
+        _unavailable_entry_data
+    )
+    api.app.dependency_overrides[api.get_entry_history_fetcher] = lambda: (
+        _unavailable_entry_data
+    )
     yield TestClient(api.app)
     api.app.dependency_overrides.clear()
     api._clear_live_bootstrap_cache()
@@ -603,6 +614,244 @@ def test_fpl_team_endpoint_extracts_entry_bank(
 
     assert response.status_code == 200
     assert response.json()["bank"] == expected_bank
+
+
+def _serve_squad(
+    picks: dict[int, dict],
+    *,
+    transfers: object = None,
+    history: object = None,
+) -> None:
+    """Serve picks by gameweek plus supplementary data, raising exceptions."""
+
+    def serve(payload: object) -> object:
+        if isinstance(payload, Exception):
+            raise payload
+        return payload
+
+    overrides = api.app.dependency_overrides
+    overrides[api.get_entry_picks_fetcher] = lambda: (
+        lambda _entry_id, gw: serve(picks.get(gw, _http_error(404)))
+    )
+    overrides[api.get_entry_transfers_fetcher] = lambda: (
+        lambda _entry_id: serve(transfers)
+    )
+    overrides[api.get_entry_history_fetcher] = lambda: lambda _entry_id: serve(history)
+    overrides[api.get_players_snapshot] = lambda: pl.DataFrame(
+        {
+            "id": list(range(1, 16)),
+            "web_name": [f"P{element}" for element in range(1, 16)],
+            "element_type": [3] * 15,
+            "team": [10] * 15,
+            "now_cost": [55] * 15,
+            "cost_change_start": [5] * 14 + [None],
+        }
+    )
+
+
+def _entry_history(
+    gws: int = 4, chips: list[tuple[str, int]] | None = None, transfers: int = 0
+) -> dict:
+    return {
+        "current": [
+            {"event": gw, "event_transfers": transfers if gw > 1 else 0}
+            for gw in range(1, gws + 1)
+        ],
+        "chips": [{"name": name, "event": gw} for name, gw in chips or []],
+    }
+
+
+def _bought(element: int, event: int, cost: int) -> dict:
+    return {
+        "element_in": element,
+        "element_in_cost": cost,
+        "event": event,
+        "time": f"2026-07-{event:02d}T10:00:00Z",
+    }
+
+
+def test_fpl_team_reports_prices_chips_and_free_transfers(client: TestClient) -> None:
+    _serve_squad(
+        {4: {"picks": _finalised_picks()}},
+        transfers=[_bought(3, 5, 40), _bought(2, 4, 57), _bought(1, 3, 52)],
+        history=_entry_history(chips=[("3xc", 2)], transfers=1),
+    )
+
+    body = client.get("/fpl-team/123").json()
+
+    prices = {
+        pick["element"]: (pick["purchase_price"], pick["selling_price"])
+        for pick in body["picks"]
+    }
+    assert prices[1] == (5.2, 5.3)
+    assert prices[2] == (5.7, 5.5)
+    # The GW5 purchase postdates this squad, so price a GW1 original instead.
+    assert prices[3] == (5.0, 5.2)
+    # Player 15 has no recorded price change since GW1.
+    assert prices[15] == (None, None)
+    assert body["chips_used"] == [{"name": "3xc", "event": 2}]
+    assert body["chips_remaining"] == [
+        {"name": name, "label": label, "expires_gw": 19}
+        for name, label in (
+            ("wildcard", "Wildcard"),
+            ("freehit", "Free Hit"),
+            ("bboost", "Bench Boost"),
+        )
+    ]
+    assert body["free_transfers"] == 1
+    assert body["permanent_picks"] is None
+    assert body["permanent_picks_gw"] is None
+
+
+def test_fpl_team_recovers_permanent_squad_after_free_hit(client: TestClient) -> None:
+    # Element 4 was auto-subbed on for the captain (14) in the permanent squad.
+    permanent = _finalised_picks(captain=14)
+    permanent[1]["multiplier"] = 2
+    free_hit = _finalised_picks()
+    free_hit[0]["element"] = 99
+    _serve_squad(
+        {
+            3: {
+                "picks": permanent,
+                "automatic_subs": [{"element_in": 4, "element_out": 14}],
+                "entry_history": {"bank": 7},
+            },
+            4: {
+                "active_chip": "freehit",
+                "picks": free_hit,
+                "entry_history": {"bank": 31},
+            },
+        },
+        transfers=[_bought(1, 4, 45), _bought(99, 4, 130), _bought(2, 3, 52)],
+        history=_entry_history(chips=[("freehit", 4)]),
+    )
+
+    body = client.get("/fpl-team/123").json()
+
+    assert body["as_of_gw"] == 4
+    assert body["bank"] == 3.1
+    assert body["owned_elements"][0] == body["picks"][0]["element"] == 99
+    assert all(pick["selling_price"] is None for pick in body["picks"])
+
+    assert body["permanent_picks_gw"] == 3
+    assert body["permanent_bank"] == 0.7
+    by_element = {pick["element"]: pick for pick in body["permanent_picks"]}
+    assert by_element[14]["squad_position"] == 4
+    assert by_element[14]["multiplier"] == 2
+    assert by_element[4]["is_starting"] is False
+    assert by_element[2]["multiplier"] == 1
+    assert by_element[1]["purchase_price"] == 5.0
+    assert by_element[2]["purchase_price"] == 5.2
+    # Three free transfers entered GW4 and the Free Hit left them untouched.
+    assert body["free_transfers"] == 3
+
+
+@pytest.mark.parametrize(
+    "previous",
+    [
+        requests.ConnectionError("offline"),
+        _http_error(404),
+        ValueError("invalid JSON"),
+        {"picks": "invalid"},
+        {"picks": []},
+        {"picks": _finalised_picks(), "active_chip": "freehit"},
+    ],
+)
+def test_fpl_team_survives_unrecoverable_permanent_squad(
+    client: TestClient, previous: object
+) -> None:
+    _serve_squad(
+        {3: previous, 4: {"active_chip": "freehit", "picks": _finalised_picks()}},
+        transfers=[],
+        history=_entry_history(chips=[("freehit", 4)]),
+    )
+
+    response = client.get("/fpl-team/123")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["picks"]) == 15
+    assert body["permanent_picks"] is None
+    assert body["permanent_picks_gw"] is None
+    assert body["permanent_bank"] is None
+    # Never price temporary players as though they were held since GW1.
+    assert all(pick["purchase_price"] is None for pick in body["picks"])
+
+
+def test_fpl_team_skips_permanent_squad_for_gw1_free_hit(client: TestClient) -> None:
+    _serve_squad({1: {"active_chip": "freehit", "picks": _finalised_picks()}})
+
+    body = client.get("/fpl-team/123", params={"event": 1}).json()
+
+    assert body["permanent_picks"] is None
+
+
+@pytest.mark.parametrize(
+    ("transfers", "history", "has_prices", "has_history"),
+    [
+        (requests.Timeout("stalled"), _entry_history(), False, True),
+        (ValueError("invalid JSON"), _entry_history(), False, True),
+        ([{"element_in": 1}], _entry_history(), False, True),
+        ([], requests.Timeout("stalled"), False, False),
+        ([], {"chips": "invalid", "current": []}, False, False),
+        ([], _entry_history(), True, True),
+    ],
+)
+def test_fpl_team_degrades_without_supplementary_data(
+    client: TestClient,
+    transfers: object,
+    history: object,
+    has_prices: bool,
+    has_history: bool,
+) -> None:
+    _serve_squad(
+        {4: {"picks": _finalised_picks(), "entry_history": {"bank": 15}}},
+        transfers=transfers,
+        history=history,
+    )
+
+    response = client.get("/fpl-team/123")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["picks"]) == 15
+    assert body["bank"] == 1.5
+    assert (body["picks"][0]["selling_price"] is not None) is has_prices
+    for field in ("chips_used", "chips_remaining", "free_transfers"):
+        assert (body[field] is not None) is has_history
+
+
+def test_fpl_team_plans_past_an_unpublished_gameweek(client: TestClient) -> None:
+    # GW5 has locked, but FPL has only published GW4 picks.
+    _serve_squad(
+        {4: {"picks": _finalised_picks()}}, transfers=[], history=_entry_history()
+    )
+    api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
+        [
+            _event(5, "2026-07-31T10:00:00Z", current=True),
+            _event(6, "2026-08-07T10:00:00Z", next_=True),
+        ]
+    )
+
+    body = client.get("/fpl-team/123").json()
+    assert body["as_of_gw"] == 4
+    assert body["free_transfers"] is None
+    assert len(body["chips_remaining"]) == 4
+
+    # An explicit gameweek plans for the one after it.
+    body = client.get("/fpl-team/123", params={"event": 4}).json()
+    assert body["free_transfers"] == 4
+
+
+def test_fpl_team_has_nothing_left_to_plan_after_gw38(client: TestClient) -> None:
+    _serve_squad(
+        {38: {"picks": _finalised_picks()}}, transfers=[], history=_entry_history(38)
+    )
+
+    body = client.get("/fpl-team/123", params={"event": 38}).json()
+
+    assert body["free_transfers"] is None
+    assert body["chips_remaining"] == []
 
 
 @pytest.fixture
