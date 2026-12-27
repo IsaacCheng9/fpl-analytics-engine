@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
+import { lazy, Suspense } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ErrorBoundary } from "./ErrorBoundary";
 
@@ -49,6 +50,52 @@ describe("ErrorBoundary", () => {
 		fireEvent.click(screen.getByRole("button", { name: "Retry" }));
 		expect(onRetry).toHaveBeenCalledTimes(1);
 		expect(screen.getByText("Loaded content")).toBeInTheDocument();
+	});
+
+	test.each([
+		[
+			"Chromium",
+			new TypeError(
+				"Failed to fetch dynamically imported module: https://test/assets/Panel-old.js",
+			),
+		],
+		["Safari", new TypeError("Importing a module script failed.")],
+		[
+			"Firefox",
+			new TypeError(
+				"error loading dynamically imported module: https://test/assets/Panel-old.js",
+			),
+		],
+		[
+			"Vite CSS preload",
+			new Error("Unable to preload CSS for /assets/Panel-old.css"),
+		],
+		[
+			"ChunkLoadError",
+			Object.assign(new Error("Stale chunk"), { name: "ChunkLoadError" }),
+		],
+	])("offers only Reload page when a lazy import rejects (%s)", async (_source, error) => {
+		const onReload = vi.fn();
+		const LazyPanel = lazy(
+			(): Promise<{ default: () => null }> => Promise.reject(error),
+		);
+
+		render(
+			<ErrorBoundary title="Unable to load Player Detail" onReload={onReload}>
+				<Suspense fallback={<p>Loading...</p>}>
+					<LazyPanel />
+				</Suspense>
+			</ErrorBoundary>,
+		);
+
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			"Unable to load Player Detail",
+		);
+		expect(
+			screen.queryByRole("button", { name: "Retry" }),
+		).not.toBeInTheDocument();
+		fireEvent.click(screen.getByRole("button", { name: "Reload page" }));
+		expect(onReload).toHaveBeenCalledTimes(1);
 	});
 
 	test("resets automatically when resetKey changes", () => {

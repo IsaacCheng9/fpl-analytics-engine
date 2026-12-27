@@ -20,6 +20,7 @@ export interface ErrorBoundaryProps {
 
 interface ErrorBoundaryState {
 	hasError: boolean;
+	isChunkLoadError: boolean;
 	previousResetKey: string | number | null | undefined;
 	attempt: number;
 }
@@ -27,6 +28,23 @@ interface ErrorBoundaryState {
 const DEFAULT_TITLE = "Unable to load this view";
 const DEFAULT_DESCRIPTION =
 	"This panel ran into an error or needs a fresh copy of the app after a recent update.";
+
+// Cover the dynamic-import failure messages of Chromium, Safari, and Firefox,
+// Vite's stylesheet preload failure, and bundler ChunkLoadError messages.
+const CHUNK_LOAD_ERROR_PATTERN =
+	/failed to fetch dynamically imported module|importing a module script failed|error loading dynamically imported module|unable to preload css|ChunkLoadError|loading (?:css )?chunk .+ failed/i;
+
+function isChunkLoadError(error: unknown): boolean {
+	return (
+		error instanceof Error &&
+		CHUNK_LOAD_ERROR_PATTERN.test(`${error.name}: ${error.message}`)
+	);
+}
+
+const PRIMARY_ACTION_CLASS =
+	"rounded-md bg-zinc-900 px-3 py-1.5 font-medium text-sm text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200";
+const SECONDARY_ACTION_CLASS =
+	"rounded-md px-3 py-1.5 font-medium text-sm text-zinc-700 ring-1 ring-zinc-300 hover:bg-zinc-50 dark:text-zinc-200 dark:ring-zinc-700 dark:hover:bg-zinc-800";
 
 function ErrorFallback({
 	title,
@@ -39,7 +57,7 @@ function ErrorFallback({
 	title: string;
 	description: string;
 	variant: "inline" | "modal";
-	onRetry: () => void;
+	onRetry?: () => void;
 	onReload: () => void;
 	onClose?: () => void;
 }) {
@@ -73,17 +91,19 @@ function ErrorFallback({
 
 	const actions = (
 		<div className="mt-4 flex flex-wrap items-center gap-2">
-			<button
-				type="button"
-				onClick={onRetry}
-				className="rounded-md bg-zinc-900 px-3 py-1.5 font-medium text-sm text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
-			>
-				Retry
-			</button>
+			{onRetry ? (
+				<button
+					type="button"
+					onClick={onRetry}
+					className={PRIMARY_ACTION_CLASS}
+				>
+					Retry
+				</button>
+			) : null}
 			<button
 				type="button"
 				onClick={onReload}
-				className="rounded-md px-3 py-1.5 font-medium text-sm text-zinc-700 ring-1 ring-zinc-300 hover:bg-zinc-50 dark:text-zinc-200 dark:ring-zinc-700 dark:hover:bg-zinc-800"
+				className={onRetry ? SECONDARY_ACTION_CLASS : PRIMARY_ACTION_CLASS}
 			>
 				Reload page
 			</button>
@@ -175,13 +195,14 @@ export class ErrorBoundary extends Component<
 		super(props);
 		this.state = {
 			hasError: false,
+			isChunkLoadError: false,
 			previousResetKey: props.resetKey,
 			attempt: 0,
 		};
 	}
 
-	static getDerivedStateFromError(): Partial<ErrorBoundaryState> {
-		return { hasError: true };
+	static getDerivedStateFromError(error: unknown): Partial<ErrorBoundaryState> {
+		return { hasError: true, isChunkLoadError: isChunkLoadError(error) };
 	}
 
 	static getDerivedStateFromProps(
@@ -220,7 +241,9 @@ export class ErrorBoundary extends Component<
 					title={this.props.title ?? DEFAULT_TITLE}
 					description={this.props.description ?? DEFAULT_DESCRIPTION}
 					variant={this.props.variant ?? "inline"}
-					onRetry={this.handleRetry}
+					// React.lazy caches a rejected import for the page's lifetime, so
+					// only a reload can recover from a failed chunk.
+					onRetry={this.state.isChunkLoadError ? undefined : this.handleRetry}
 					onReload={this.handleReload}
 					onClose={this.props.onClose}
 				/>
