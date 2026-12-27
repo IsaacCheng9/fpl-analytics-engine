@@ -36,6 +36,7 @@ import {
 	computeBlockedClubs,
 	filterAttackingThreatCandidates,
 	filterBlockedClubPlayers,
+	filterMinMinutes,
 	filterOwnedPlayers,
 	filterPlayers,
 	filterShortlistedPlayers,
@@ -736,7 +737,7 @@ export default function App() {
 	);
 	const visibleFormRows = useMemo(() => {
 		const players = filterPlayers(
-			formQuery.data ?? [],
+			filterMinMinutes(formQuery.data ?? [], minMinutes, playerSearch),
 			playerSearch,
 			teamFilter,
 			position,
@@ -766,6 +767,7 @@ export default function App() {
 		);
 	}, [
 		formQuery.data,
+		minMinutes,
 		playerSearch,
 		teamFilter,
 		position,
@@ -780,9 +782,10 @@ export default function App() {
 		shortlistFilter,
 	]);
 	const visibleDefconRows = useMemo(() => {
-		// Searching for a player ignores the hit-rate floor so they always appear.
+		// Searching for a player ignores the minutes and hit-rate floors so they
+		// always appear.
 		const players = filterPlayers(
-			defconQuery.data ?? [],
+			filterMinMinutes(defconQuery.data ?? [], minMinutes, playerSearch),
 			playerSearch,
 			teamFilter,
 			position,
@@ -810,6 +813,7 @@ export default function App() {
 		);
 	}, [
 		defconQuery.data,
+		minMinutes,
 		playerSearch,
 		teamFilter,
 		position,

@@ -49,6 +49,19 @@ function passesMin(value: number | null | undefined, min: number | null) {
 	return min === null || (typeof value === "number" && value >= min);
 }
 
+// Drop players below the minutes floor, but let a player search bypass it so a
+// named squad player or recent substitute always appears.
+export function filterMinMinutes<T extends { window_minutes: number | null }>(
+	rows: T[],
+	minMinutes: number,
+	playerSearch: string,
+): T[] {
+	if (playerSearch.trim() !== "") {
+		return rows;
+	}
+	return rows.filter((row) => (row.window_minutes ?? 0) >= minMinutes);
+}
+
 export const MAX_PLAYERS_PER_CLUB = 3;
 
 export type TransferCandidateFilterOptions = {
@@ -69,9 +82,10 @@ function effectivePrice(
 }
 
 // Transfer filters are hard candidate-pool constraints (price ceiling, minutes
-// floor, ownership band), so they apply even when a player search is active,
-// unlike the form-quality filters that the search box deliberately bypasses. A
-// searched player outside these constraints is correctly not a candidate.
+// per appearance, ownership band), so they apply even when a player search is
+// active, unlike the total-minutes and form-quality filters that the search box
+// deliberately bypasses. A searched player outside these constraints is
+// correctly not a candidate.
 export function filterTransferCandidates<T extends TransferFilterRow>(
 	rows: T[],
 	filters: TransferFilters,

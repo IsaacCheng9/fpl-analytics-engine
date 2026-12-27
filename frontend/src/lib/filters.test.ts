@@ -4,8 +4,29 @@ import { DEFAULT_TRANSFER_FILTERS, type TransferFilterRow } from "../state";
 import {
 	computeBlockedClubs,
 	filterBlockedClubPlayers,
+	filterMinMinutes,
 	filterTransferCandidates,
 } from "./filters";
+
+describe("filterMinMinutes", () => {
+	const rows = [
+		{ web_name: "Starter", window_minutes: 450 },
+		{ web_name: "Calafiori", window_minutes: 175 },
+		{ web_name: "João Pedro", window_minutes: 28 },
+		{ web_name: "Unknown", window_minutes: null },
+	];
+
+	test("keeps only players at or above the floor when not searching", () => {
+		expect(filterMinMinutes(rows, 175, " ").map((row) => row.web_name)).toEqual(
+			["Starter", "Calafiori"],
+		);
+		expect(filterMinMinutes(rows, 0, "")).toEqual(rows);
+	});
+
+	test("ignores the floor while searching", () => {
+		expect(filterMinMinutes(rows, 180, "pedro")).toEqual(rows);
+	});
+});
 
 type Candidate = TransferFilterRow & { web_name: string };
 

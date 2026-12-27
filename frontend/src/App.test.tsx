@@ -2178,6 +2178,7 @@ test("initialises the player compare panel from the URL", async () => {
 });
 
 test("sorts players without window minutes last on a signed column", async () => {
+	window.history.replaceState(null, "", "/?min_minutes=0");
 	const benched = {
 		...broadFormRows[2],
 		element: 4,
@@ -2995,7 +2996,7 @@ test("caps the window slider to gameweeks played and clamps when As Of GW shrink
 			.mocked(fetch)
 			.mock.calls.some(([input]) =>
 				String(input).includes(
-					"/players/form?window=3&min_minutes=90&as_of_gw=3",
+					"/players/form?window=3&min_minutes=0&as_of_gw=3",
 				),
 			),
 	).toBe(true);
@@ -3077,6 +3078,104 @@ test("fetches each player table once and filters position in the browser", async
 	});
 	expect(within(table).getByText("Haaland")).toBeInTheDocument();
 	expect(formCalls()).toHaveLength(1);
+});
+
+// Pair a full-minutes starter with players below the default 180-minute floor.
+function mockLowMinutesFetch(latestGw = 38) {
+	const lowMinutes = [
+		{ element: 11, web_name: "Calafiori", window_minutes: 175 },
+		{ element: 12, web_name: "João Pedro", window_minutes: 28 },
+	];
+	vi.mocked(fetch).mockImplementation((input) => {
+		const url = String(input);
+		let body: unknown;
+		if (url === "/api/") {
+			body = { ...meta, latest_gw: latestGw };
+		} else if (url.includes("/players/form?")) {
+			body = [
+				broadFormRows[0],
+				...lowMinutes.map((row) => ({
+					...broadFormRows[1],
+					...row,
+					team_name: "Chelsea",
+				})),
+			];
+		} else if (url.includes("/players/defcon?")) {
+			body = [
+				defconRows[0],
+				...lowMinutes.map((row) => ({
+					...defconRows[1],
+					...row,
+					team_name: "Chelsea",
+				})),
+			];
+		} else {
+			return mockApiFetch(input);
+		}
+		return Promise.resolve(
+			new Response(JSON.stringify(body), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			}),
+		);
+	});
+}
+
+test.each([
+	["form", "/players/form?"],
+	["defcon", "/players/defcon?"],
+])("filters min minutes in the browser on the %s tab and lets player search bypass it", async (tab, path) => {
+	window.history.replaceState(null, "", `/?tab=${tab}`);
+	mockLowMinutesFetch();
+	render(withProviders(<App />));
+	const table = await screen.findByRole("table");
+	expect(within(table).getByText("Mbeumo")).toBeInTheDocument();
+	expect(within(table).queryByText("Calafiori")).not.toBeInTheDocument();
+	expect(within(table).queryByText("João Pedro")).not.toBeInTheDocument();
+	// Clubs whose only players sit below the floor stay selectable.
+	expect(screen.getByRole("option", { name: "Chelsea" })).toBeInTheDocument();
+
+	const search = screen.getByPlaceholderText("e.g. Saka");
+	for (const name of ["Calafiori", "João Pedro"]) {
+		fireEvent.change(search, { target: { value: name } });
+		expect(within(screen.getByRole("table")).getByText(name)).toBeVisible();
+	}
+	fireEvent.change(search, { target: { value: "" } });
+
+	openMoreFilters();
+	const minMinutes = screen.getByLabelText("Min Minutes");
+	expect(minMinutes).toHaveValue(180);
+	fireEvent.change(minMinutes, { target: { value: "100" } });
+	expect(
+		within(screen.getByRole("table")).getByText("Calafiori"),
+	).toBeVisible();
+	expect(
+		within(screen.getByRole("table")).queryByText("João Pedro"),
+	).not.toBeInTheDocument();
+	fireEvent.change(minMinutes, { target: { value: "0" } });
+	expect(
+		within(screen.getByRole("table")).getByText("João Pedro"),
+	).toBeVisible();
+
+	const tableCalls = vi
+		.mocked(fetch)
+		.mock.calls.map(([input]) => String(input))
+		.filter((url) => url.includes(path));
+	expect(tableCalls).toHaveLength(1);
+	expect(tableCalls[0]).toContain("min_minutes=0");
+});
+
+test("shows every player by default at GW1", async () => {
+	mockLowMinutesFetch(1);
+	render(withProviders(<App />));
+	const table = await screen.findByRole("table");
+	expect(within(table).getByText("João Pedro")).toBeInTheDocument();
+	expect(within(table).getByText("Calafiori")).toBeInTheDocument();
+	expect(
+		screen.queryByRole("button", { name: /Clear Minutes/ }),
+	).not.toBeInTheDocument();
+	openMoreFilters();
+	expect(screen.getByLabelText("Min Minutes")).toHaveValue(0);
 });
 
 test("restores dashboard state and the team ID draft on back navigation", async () => {
