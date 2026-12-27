@@ -14,7 +14,6 @@ import {
 	DEFAULT_ATTACKING_METRICS,
 	DEFAULT_CLUB_COLUMNS,
 	DEFAULT_MIN_HIT_RATE,
-	DEFAULT_MIN_MINUTES,
 	DEFAULT_PLAYER_SEARCH,
 	DEFAULT_POSITION,
 	DEFAULT_TEAM_FILTER,
@@ -38,7 +37,7 @@ export function countMoreFilters({
 	attackingMetrics: AttackingMetricVisibility;
 	attackingThreatFilters: AttackingThreatFilters;
 	transferFilters: TransferFilters;
-	minMinutes: number;
+	minMinutes: number | null;
 }): number {
 	const showTransferFilters = isPlayerTab(tab);
 	return (
@@ -53,8 +52,7 @@ export function countMoreFilters({
 		(showTransferFilters
 			? Object.values(transferFilters).filter(
 					(value) => value !== null && value !== false,
-				).length +
-				(tab !== "defconProb" && minMinutes !== DEFAULT_MIN_MINUTES ? 1 : 0)
+				).length + (tab !== "defconProb" && minMinutes !== null ? 1 : 0)
 			: 0)
 	);
 }
@@ -144,15 +142,11 @@ export function buildActiveFilterChips({
 			onClear: () => setters.windowSize(null),
 		});
 	}
-	if (
-		isPlayerTab(tab) &&
-		tab !== "defconProb" &&
-		minMinutes !== DEFAULT_MIN_MINUTES
-	) {
+	if (isPlayerTab(tab) && tab !== "defconProb" && minMinutes !== null) {
 		chips.push({
 			id: "min-minutes",
 			label: `Minutes >= ${minMinutes}`,
-			onClear: () => setters.minMinutes(DEFAULT_MIN_MINUTES),
+			onClear: () => setters.minMinutes(null),
 		});
 	}
 	if (tab === "defcon" && minHitRate !== DEFAULT_MIN_HIT_RATE) {

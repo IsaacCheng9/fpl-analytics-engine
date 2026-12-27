@@ -51,7 +51,6 @@ import {
 	DEFAULT_CLUB_COLUMNS,
 	DEFAULT_FPL_TEAM_ID,
 	DEFAULT_MIN_HIT_RATE,
-	DEFAULT_MIN_MINUTES,
 	DEFAULT_OWNERSHIP_FILTER,
 	DEFAULT_PLAYER_SEARCH,
 	DEFAULT_PLAYER_SEASON,
@@ -127,7 +126,7 @@ export default function App() {
 		playerSearch,
 		teamFilter,
 		position,
-		minMinutes,
+		minMinutes: minMinutesChoice,
 		minHitRate,
 		asOfGw,
 		selectedElement,
@@ -195,6 +194,7 @@ export default function App() {
 		maxWindow,
 		windowSize,
 		effectiveCompareWindow,
+		minMinutes,
 		minGames,
 		isSquadViewActive,
 		fplTeamQuery,
@@ -352,7 +352,7 @@ export default function App() {
 	}
 
 	function resetTransferFilters() {
-		setMinMinutes(DEFAULT_MIN_MINUTES);
+		setMinMinutes(null);
 		setTransferFilters(defaultTransferFilters());
 	}
 
@@ -376,7 +376,7 @@ export default function App() {
 		setTeamFilter(DEFAULT_TEAM_FILTER);
 		setWindowSize(null);
 		setPosition(DEFAULT_POSITION);
-		setMinMinutes(DEFAULT_MIN_MINUTES);
+		setMinMinutes(null);
 		setMinHitRate(DEFAULT_MIN_HIT_RATE);
 		setMinGames(null);
 		setAsOfGw(DEFAULT_AS_OF_GW);
@@ -874,7 +874,7 @@ export default function App() {
 		isPlayerTab(tab) && !isSquadViewActive && !isShortlistViewActive;
 	const hasActiveTransferFilters =
 		isPlayerTab(tab) &&
-		(minMinutes !== DEFAULT_MIN_MINUTES ||
+		(minMinutesChoice !== null ||
 			!transferFiltersMatchDefault(transferFilters));
 	const hasActiveAttackingThreatFilters =
 		tab === "form" &&
@@ -893,7 +893,7 @@ export default function App() {
 		attackingMetrics,
 		attackingThreatFilters,
 		transferFilters,
-		minMinutes,
+		minMinutes: minMinutesChoice,
 	});
 	const visiblePlayerRowCount =
 		tab === "form"

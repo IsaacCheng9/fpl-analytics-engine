@@ -2861,6 +2861,42 @@ function mockEarlySeasonFetch(
 	});
 }
 
+test("scales the default min minutes and restores it after explicit overrides", async () => {
+	window.history.replaceState(null, "", "/?min_minutes=0");
+	mockEarlySeasonFetch();
+	render(withProviders(<App />));
+
+	const minMinutesParam = () =>
+		new URLSearchParams(window.location.search).get("min_minutes");
+	const clearChip = await screen.findByRole("button", {
+		name: /Clear Minutes >= 0/,
+	});
+	expect(minMinutesParam()).toBe("0");
+	openMoreFilters();
+	expect(screen.getByLabelText("Min Minutes")).toHaveValue(0);
+
+	// Clearing the chip returns to the automatic GW4 floor.
+	fireEvent.click(clearChip);
+	expect(screen.getByLabelText("Min Minutes")).toHaveValue(135);
+	expect(minMinutesParam()).toBeNull();
+	expect(
+		screen.getByRole("button", { name: "Fewer Filters" }),
+	).toBeInTheDocument();
+
+	fireEvent.change(screen.getByLabelText("Min Minutes"), {
+		target: { value: "200" },
+	});
+	expect(minMinutesParam()).toBe("200");
+	expect(
+		screen.getByRole("button", { name: "Fewer Filters (1)" }),
+	).toBeInTheDocument();
+	fireEvent.click(
+		screen.getByRole("button", { name: "Reset Transfer Filters" }),
+	);
+	expect(screen.getByLabelText("Min Minutes")).toHaveValue(135);
+	expect(minMinutesParam()).toBeNull();
+});
+
 test("limits the default window and min games to gameweeks played", async () => {
 	mockEarlySeasonFetch((url) =>
 		url.includes("/players/defcon-probability?")
@@ -2959,7 +2995,7 @@ test("caps the window slider to gameweeks played and clamps when As Of GW shrink
 			.mocked(fetch)
 			.mock.calls.some(([input]) =>
 				String(input).includes(
-					"/players/form?window=3&min_minutes=180&as_of_gw=3",
+					"/players/form?window=3&min_minutes=90&as_of_gw=3",
 				),
 			),
 	).toBe(true);

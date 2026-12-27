@@ -25,6 +25,7 @@ import {
 import {
 	clampWindowSize,
 	defaultMinGames,
+	defaultMinMinutes,
 	defaultWindowSize,
 	isPlayerTab,
 	maxWindowSize,
@@ -77,7 +78,7 @@ export function useDashboardQueries(
 	const {
 		tab,
 		windowSize: windowSizeChoice,
-		minMinutes,
+		minMinutes: minMinutesChoice,
 		minGames: minGamesChoice,
 		asOfGw,
 		fplTeamId,
@@ -104,6 +105,7 @@ export function useDashboardQueries(
 		windowSizeChoice === null
 			? defaultWindowSize(gameweeksPlayed)
 			: clampWindowSize(windowSizeChoice, maxWindow);
+	const minMinutes = minMinutesChoice ?? defaultMinMinutes(gameweeksPlayed);
 	const minGames = minGamesChoice ?? defaultMinGames(gameweeksPlayed);
 	const resolvedCompareAsOfGw = compareAsOfGw ?? latestGw;
 	const compareGameweeksPlayed = resolvedCompareAsOfGw;
@@ -412,6 +414,7 @@ export function useDashboardQueries(
 		maxWindow,
 		windowSize,
 		effectiveCompareWindow,
+		minMinutes,
 		minGames,
 		isSquadViewActive,
 		fplTeamQuery,

@@ -28,7 +28,6 @@ import {
 	DEFAULT_COMPARE_WINDOW,
 	DEFAULT_FPL_TEAM_ID,
 	DEFAULT_MIN_HIT_RATE,
-	DEFAULT_MIN_MINUTES,
 	DEFAULT_OWNERSHIP_FILTER,
 	DEFAULT_PLAYER_SEARCH,
 	DEFAULT_PLAYER_SEASON,
@@ -75,7 +74,7 @@ export type UrlState = {
 	teamFilter: string;
 	windowSize: number | null;
 	position: Position | "";
-	minMinutes: number;
+	minMinutes: number | null;
 	minHitRate: number;
 	minGames: number | null;
 	asOfGw: number | null;
@@ -107,7 +106,7 @@ export const DEFAULT_URL_STATE: UrlState = {
 	teamFilter: DEFAULT_TEAM_FILTER,
 	windowSize: null,
 	position: DEFAULT_POSITION,
-	minMinutes: DEFAULT_MIN_MINUTES,
+	minMinutes: null,
 	minHitRate: DEFAULT_MIN_HIT_RATE,
 	minGames: null,
 	asOfGw: DEFAULT_AS_OF_GW,
@@ -313,7 +312,7 @@ export function readUrlState(): UrlState {
 		teamFilter: params.get("team") ?? DEFAULT_TEAM_FILTER,
 		windowSize: windowSize === null ? null : clampWindowSize(windowSize),
 		position: parsePosition(params.get("position")),
-		minMinutes: parseNumber(params.get("min_minutes"), DEFAULT_MIN_MINUTES, {
+		minMinutes: parseOptionalNumber(params.get("min_minutes"), {
 			min: 0,
 			integer: true,
 		}),
@@ -418,7 +417,7 @@ export function writeUrlState(state: UrlState) {
 	if (
 		isPlayerTab(state.tab) &&
 		state.tab !== "defconProb" &&
-		state.minMinutes !== DEFAULT_MIN_MINUTES
+		state.minMinutes !== null
 	) {
 		params.set("min_minutes", String(state.minMinutes));
 	}
