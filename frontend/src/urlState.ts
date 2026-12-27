@@ -427,7 +427,21 @@ export function readUrlState(): UrlState {
 	};
 }
 
-export function writeUrlState(state: UrlState) {
+// Identify the view a user navigates between, as opposed to the filters they
+// adjust within it.
+function navigationKey(state: UrlState): string {
+	return [
+		state.tab,
+		state.showSquadView,
+		state.selectedElement,
+		state.compareOpen,
+	].join("|");
+}
+
+export function writeUrlState(
+	state: UrlState,
+	{ push = false }: { push?: boolean } = {},
+) {
 	if (!isBrowser()) {
 		return;
 	}
@@ -601,7 +615,11 @@ export function writeUrlState(state: UrlState) {
 	const nextUrl = `${window.location.pathname}${search ? `?${search}` : ""}${window.location.hash}`;
 	const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
 	if (nextUrl !== currentUrl) {
-		window.history.replaceState(null, "", nextUrl);
+		if (push) {
+			window.history.pushState(null, "", nextUrl);
+		} else {
+			window.history.replaceState(null, "", nextUrl);
+		}
 	}
 }
 
@@ -610,7 +628,8 @@ export type UrlStateSetters = {
 };
 
 // Hold the shareable dashboard state, mirror it into the query string, and
-// restore it on back/forward navigation. Each field gets a stable setter with
+// restore it on back/forward navigation. Moving between views adds a history
+// entry, while filter edits update the current one. Each field gets a stable setter with
 // useState semantics, so call sites read like ordinary component state.
 export function useUrlState(
 	onRestore?: (state: UrlState) => void,
@@ -618,10 +637,14 @@ export function useUrlState(
 	const [state, setState] = useState(readUrlState);
 	const onRestoreRef = useRef(onRestore);
 	onRestoreRef.current = onRestore;
+	const navigationRef = useRef(navigationKey(state));
 
 	useEffect(() => {
 		function restore() {
 			const next = readUrlState();
+			// Mark the restored view as current so normalising its URL never pushes
+			// an entry and discards the forward history.
+			navigationRef.current = navigationKey(next);
 			setState(next);
 			onRestoreRef.current?.(next);
 		}
@@ -630,7 +653,9 @@ export function useUrlState(
 	}, []);
 
 	useEffect(() => {
-		writeUrlState(state);
+		const navigation = navigationKey(state);
+		writeUrlState(state, { push: navigation !== navigationRef.current });
+		navigationRef.current = navigation;
 	}, [state]);
 
 	const setters = useMemo(() => {

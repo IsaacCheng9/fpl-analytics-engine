@@ -4,6 +4,7 @@ import {
 	QueryClientProvider,
 } from "@tanstack/react-query";
 import {
+	act,
 	fireEvent,
 	render,
 	screen,
@@ -3459,6 +3460,83 @@ test("restores dashboard state and the team ID draft on back navigation", async 
 	).toHaveClass("bg-zinc-900");
 	expect(screen.getByLabelText("Window size in gameweeks")).toHaveValue(4);
 	expect(screen.getByLabelText("FPL Team ID")).toHaveValue(123);
+});
+
+// jsdom traverses history asynchronously and fires popstate when it lands.
+async function goBack(search: string) {
+	act(() => window.history.back());
+	await waitFor(() => expect(window.location.search).toBe(search));
+}
+
+test("adds history entries for view changes but not for filter edits", async () => {
+	render(withProviders(<App />));
+	await screen.findByText("Haaland");
+	const initialLength = window.history.length;
+
+	const search = screen.getByPlaceholderText("e.g. Saka");
+	for (const value of ["M", "Mb", "Mbe"]) {
+		fireEvent.change(search, { target: { value } });
+	}
+	fireEvent.change(screen.getByLabelText("Position"), {
+		target: { value: "MID" },
+	});
+	expect(window.history.length).toBe(initialLength);
+
+	fireEvent.click(screen.getByRole("button", { name: "DefCon Form" }));
+	expect(window.history.length).toBe(initialLength + 1);
+	fireEvent.click(within(await screen.findByRole("table")).getByText("Mbeumo"));
+	await screen.findByRole("dialog", { name: "Mbeumo" });
+	expect(window.history.length).toBe(initialLength + 2);
+
+	await goBack("?tab=defcon&q=Mbe&position=MID");
+	await waitFor(() => {
+		expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+	});
+	await goBack("?q=Mbe&position=MID");
+	await waitFor(() => {
+		expect(screen.getByRole("button", { name: "Attacking Form" })).toHaveClass(
+			"bg-zinc-900",
+		);
+	});
+
+	// Restoring entries leaves the forward history intact.
+	act(() => window.history.go(2));
+	expect(
+		await screen.findByRole("dialog", { name: "Mbeumo" }),
+	).toBeInTheDocument();
+	expect(window.history.length).toBe(initialLength + 2);
+});
+
+test("steps back from Player Detail to Compare and from a replacement search to Squad View", async () => {
+	window.history.replaceState(null, "", "/?fpl_team=123&squad_view=1");
+	render(withProviders(<App />));
+	fireEvent.click(
+		await screen.findByRole("button", { name: "Find replacement for Saka" }),
+	);
+	await screen.findByRole("status");
+	const replacementSearch = window.location.search;
+	fireEvent.click(screen.getByRole("button", { name: "Compare Players" }));
+	const compare = await screen.findByRole("dialog", {
+		name: "Compare Players",
+	});
+	fireEvent.click(await within(compare).findByRole("button", { name: "Saka" }));
+	await screen.findByRole("dialog", { name: "Saka" });
+
+	act(() => window.history.back());
+	expect(
+		await screen.findByRole("dialog", { name: "Compare Players" }),
+	).toBeInTheDocument();
+	await goBack(replacementSearch);
+	await waitFor(() => {
+		expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+	});
+	expect(screen.getByRole("status")).toHaveTextContent(
+		"Finding replacements for Saka",
+	);
+	await goBack("?fpl_team=123&squad_view=1");
+	expect(
+		await screen.findByText("Next-GW Squad Inspection"),
+	).toBeInTheDocument();
 });
 
 test("explains an empty club-form backtest instead of showing bare headers", async () => {
