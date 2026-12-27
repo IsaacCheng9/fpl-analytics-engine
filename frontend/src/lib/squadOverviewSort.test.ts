@@ -20,6 +20,8 @@ import {
 	sortSquadOverviewRows,
 	sortSquadOverviewSections,
 	squadAriaSort,
+	squadRowExpectedPoints,
+	squadRowExpectedPointsPerMillion,
 } from "./squadOverviewSort";
 
 function makePick(
@@ -246,6 +248,8 @@ describe("squadOverviewSort", () => {
 		];
 		const descColumns: SquadSortColumn[] = [
 			"price",
+			"expected_points",
+			"expected_points_per_million",
 			"projected_xgi",
 			"est_xgi90",
 			"window_xgi90",
@@ -466,6 +470,73 @@ describe("squadOverviewSort", () => {
 						element: 6,
 						squadPosition: 6,
 						current: { next_fixtures: [makeFixture(11, 5)] },
+					}),
+				],
+			},
+			{
+				column: "expected_points",
+				makeRows: () => [
+					makeRow({
+						element: 1,
+						squadPosition: 1,
+						form: { expected_points: null, expected_points_gw: 11 },
+					}),
+					makeRow({
+						element: 2,
+						squadPosition: 2,
+						form: { expected_points: Number.NaN, expected_points_gw: 11 },
+					}),
+					makeRow({ element: 3, squadPosition: 3, form: null }),
+					makeRow({
+						element: 4,
+						squadPosition: 4,
+						form: { expected_points: 5.0, expected_points_gw: 11 },
+					}),
+					makeRow({
+						element: 5,
+						squadPosition: 5,
+						form: { expected_points: 0.0, expected_points_gw: 11 },
+					}),
+					makeRow({
+						element: 6,
+						squadPosition: 6,
+						form: { expected_points: 8.4, expected_points_gw: 11 },
+					}),
+				],
+			},
+			{
+				column: "expected_points_per_million",
+				makeRows: () => [
+					makeRow({
+						element: 1,
+						squadPosition: 1,
+						current: { price: 8.0 },
+						form: { expected_points: null, expected_points_gw: 11 },
+					}),
+					makeRow({
+						element: 2,
+						squadPosition: 2,
+						current: { price: 0 },
+						form: { price: 0, expected_points: 6.0, expected_points_gw: 11 },
+					}),
+					makeRow({ element: 3, squadPosition: 3, form: null }),
+					makeRow({
+						element: 4,
+						squadPosition: 4,
+						current: { price: 10.0 },
+						form: { expected_points: 6.0, expected_points_gw: 11 },
+					}),
+					makeRow({
+						element: 5,
+						squadPosition: 5,
+						current: { price: 8.0 },
+						form: { expected_points: 2.0, expected_points_gw: 11 },
+					}),
+					makeRow({
+						element: 6,
+						squadPosition: 6,
+						current: { price: 5.0 },
+						form: { expected_points: 5.0, expected_points_gw: 11 },
 					}),
 				],
 			},
@@ -1133,5 +1204,64 @@ describe("squadOverviewSort", () => {
 		});
 		expect(fixturesStripAvgFdr(inWindowScheduled, defaultContext)).toBe(2.5);
 		expect(fixturesStripAvgFdr(inWindowScheduled, unanchoredContext)).toBe(2.5);
+	});
+
+	test("computes squadRowExpectedPoints and squadRowExpectedPointsPerMillion consistently with availability, blanks, GW match, and season end", () => {
+		const healthy = makeRow({
+			element: 1,
+			current: { price: 10.0, status: "a" },
+			form: { price: 9.5, expected_points: 6.4, expected_points_gw: 11 },
+		});
+		expect(squadRowExpectedPoints(healthy, 11)).toBe(6.4);
+		expect(squadRowExpectedPointsPerMillion(healthy, 11)).toBeCloseTo(0.64);
+
+		// Falls back to form.price when current.price is null.
+		const formPriceOnly = makeRow({
+			element: 2,
+			current: { price: null, status: "a" },
+			form: { price: 5.0, expected_points: 4.5, expected_points_gw: 11 },
+		});
+		expect(squadRowExpectedPointsPerMillion(formPriceOnly, 11)).toBeCloseTo(
+			0.9,
+		);
+
+		// Unavailable or blanking players with matching expected_points_gw project 0.
+		const injured = makeRow({
+			element: 3,
+			current: { price: 8.0, status: "i" },
+			form: { expected_points: 6.0, expected_points_gw: 11 },
+		});
+		expect(squadRowExpectedPoints(injured, 11)).toBe(0);
+		expect(squadRowExpectedPointsPerMillion(injured, 11)).toBe(0);
+
+		const blanking = makeRow({
+			element: 4,
+			current: {
+				price: 8.0,
+				next_fixture_gw: 12,
+				next_fixtures: [makeFixture(12, 2)],
+			},
+			form: { expected_points: 5.5, expected_points_gw: 11 },
+		});
+		expect(squadRowExpectedPoints(blanking, 11)).toBe(0);
+		expect(squadRowExpectedPointsPerMillion(blanking, 11)).toBe(0);
+
+		// Mismatched expected_points_gw returns null even for injured/blanking rows.
+		expect(squadRowExpectedPoints(healthy, 12)).toBeNull();
+		expect(squadRowExpectedPoints(injured, 12)).toBeNull();
+		expect(squadRowExpectedPointsPerMillion(healthy, 12)).toBeNull();
+
+		// Season over (GW39) or unknown projectionGw (null) returns null instead of 0.
+		expect(squadRowExpectedPoints(healthy, 39)).toBeNull();
+		expect(squadRowExpectedPointsPerMillion(healthy, 39)).toBeNull();
+		expect(squadRowExpectedPoints(healthy, null)).toBeNull();
+
+		// Context projectionGw overrides null nextGw when sorting.
+		const sorted = sortSquadOverviewRows(
+			[injured, healthy],
+			{ column: "expected_points", direction: "desc" },
+			{ nextGw: null, projectionGw: 11 },
+		);
+		expect(sorted.map((row) => row.pick.element)).toEqual([1, 3]);
 	});
 });

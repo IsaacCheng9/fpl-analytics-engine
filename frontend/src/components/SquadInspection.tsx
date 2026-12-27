@@ -44,6 +44,8 @@ import {
 	type SquadSortState,
 	sortSquadOverviewSections,
 	squadAriaSort,
+	squadRowExpectedPoints,
+	squadRowExpectedPointsPerMillion,
 } from "../lib/squadOverviewSort";
 import {
 	parseOptionalInputNumber,
@@ -108,6 +110,20 @@ const SQUAD_TABLE_COLUMNS: readonly SquadTableColumnDef[] = [
 		title: "Upcoming fixture run, sorted by average FDR",
 	},
 	{ key: "fdr", label: "FDR", align: "right" },
+	{
+		key: "expected_points",
+		label: "xPts",
+		align: "right",
+		title:
+			"Expected FPL points for the next gameweek across scheduled fixtures, modelling goals, assists, appearance, clean sheets, goals conceded, DefCon, bonus, and saves (0 for blanks or ruled-out players)",
+	},
+	{
+		key: "expected_points_per_million",
+		label: "xPts/\u00a3m",
+		align: "right",
+		title:
+			"Next-gameweek expected FPL points divided by price. Higher indicates stronger short-term value per million",
+	},
 	{
 		key: "projected_xgi",
 		label: "Projected xGI",
@@ -789,6 +805,7 @@ function SquadSectionBody({
 	benchSlots,
 	bank,
 	nextGw,
+	projectionGw,
 	stripStartGw,
 	stripEndGw,
 	onPlayerClick,
@@ -800,6 +817,7 @@ function SquadSectionBody({
 	benchSlots?: ReadonlyMap<number, number>;
 	bank: number;
 	nextGw: number | null;
+	projectionGw: number | null;
 	stripStartGw: number | undefined;
 	stripEndGw: number | undefined;
 	onPlayerClick: (element: number) => void;
@@ -835,6 +853,11 @@ function SquadSectionBody({
 				const { form, current, flags } = row;
 				const name = playerName(row);
 				const nextFdr = actionableNextFdr(current, nextGw);
+				const rowExpectedPoints = squadRowExpectedPoints(row, projectionGw);
+				const rowExpectedPointsPerMillion = squadRowExpectedPointsPerMillion(
+					row,
+					projectionGw,
+				);
 				const transferPrices = fmtTransferPrices(
 					row.pick.purchase_price,
 					row.pick.selling_price,
@@ -942,6 +965,12 @@ function SquadSectionBody({
 						>
 							{nextFdr == null ? "-" : formatFdrValue(nextFdr)}
 						</td>
+						<td className="px-3 py-2 text-right tabular-nums">
+							{fmtNum(rowExpectedPoints, 1)}
+						</td>
+						<td className="px-3 py-2 text-right tabular-nums">
+							{fmtNum(rowExpectedPointsPerMillion, 2)}
+						</td>
 						<td className="px-3 py-2">{fmtNum(form?.projected_xgi ?? null)}</td>
 						<td className="px-3 py-2">{fmtNum(form?.est_xgi90 ?? null)}</td>
 						<td className="px-3 py-2">{fmtNum(form?.window_xgi90 ?? null)}</td>
@@ -996,6 +1025,7 @@ function SquadTable({
 	benchRows,
 	bank,
 	nextGw,
+	projectionGw,
 	stripStartGw,
 	stripEndGw,
 	onPlayerClick,
@@ -1005,6 +1035,7 @@ function SquadTable({
 	benchRows: SquadInspectionRow[];
 	bank: number;
 	nextGw: number | null;
+	projectionGw: number | null;
 	stripStartGw: number | undefined;
 	stripEndGw: number | undefined;
 	onPlayerClick: (element: number) => void;
@@ -1025,6 +1056,7 @@ function SquadTable({
 	const { startingRows: displayedStartingRows, benchRows: displayedBenchRows } =
 		sortSquadOverviewSections(startingRows, benchRows, sort, {
 			nextGw,
+			projectionGw,
 			stripStartGw,
 			stripEndGw,
 		});
@@ -1113,6 +1145,7 @@ function SquadTable({
 						isBench={false}
 						bank={bank}
 						nextGw={nextGw}
+						projectionGw={projectionGw}
 						stripStartGw={stripStartGw}
 						stripEndGw={stripEndGw}
 						onPlayerClick={onPlayerClick}
@@ -1125,6 +1158,7 @@ function SquadTable({
 						benchSlots={benchSlots}
 						bank={bank}
 						nextGw={nextGw}
+						projectionGw={projectionGw}
 						stripStartGw={stripStartGw}
 						stripEndGw={stripEndGw}
 						onPlayerClick={onPlayerClick}
@@ -1511,6 +1545,7 @@ export function SquadInspection({
 						benchRows={benchRows}
 						bank={bank}
 						nextGw={anchorGw}
+						projectionGw={planningGw}
 						stripStartGw={stripStartGw}
 						stripEndGw={stripEndGw}
 						onPlayerClick={onPlayerClick}
