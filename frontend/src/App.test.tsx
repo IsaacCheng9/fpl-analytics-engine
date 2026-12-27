@@ -1144,7 +1144,7 @@ test("retains the page-size choice across filters and table remounts", async () 
 			screen.getAllByRole("combobox", { name: "Rows Per Page" })[0],
 		).toHaveValue("10"),
 	);
-	fireEvent.click(screen.getByRole("button", { name: "Club Form" }));
+	fireEvent.click(screen.getByRole("tab", { name: "Club Form" }));
 	await waitFor(() =>
 		expect(
 			screen.getAllByRole("combobox", { name: "Rows Per Page" })[0],
@@ -1156,7 +1156,7 @@ test("retains the page-size choice across filters and table remounts", async () 
 			target: { value: "all" },
 		},
 	);
-	fireEvent.click(screen.getByRole("button", { name: "Attacking Form" }));
+	fireEvent.click(screen.getByRole("tab", { name: "Attacking Form" }));
 	await waitFor(() =>
 		expect(
 			screen.getAllByRole("combobox", { name: "Rows Per Page" })[0],
@@ -1801,7 +1801,7 @@ test("finds replacements from squad inspection with position, price plus bank, a
 	expect(within(table).queryByText("Salah")).not.toBeInTheDocument();
 	expect(within(table).queryByText("Haaland")).not.toBeInTheDocument();
 
-	expect(screen.getByRole("button", { name: "Attacking Form" })).toHaveClass(
+	expect(screen.getByRole("tab", { name: "Attacking Form" })).toHaveClass(
 		"bg-zinc-900",
 	);
 	expect(screen.getByLabelText("Position")).toHaveValue("MID");
@@ -3069,7 +3069,7 @@ test("limits the default window and min games to gameweeks played", async () => 
 		screen.queryByText(/covers every gameweek up to GW4/),
 	).not.toBeInTheDocument();
 
-	fireEvent.click(screen.getByRole("button", { name: "DefCon Probability" }));
+	fireEvent.click(screen.getByRole("tab", { name: "DefCon Probability" }));
 
 	expect(await screen.findByLabelText("Min Games")).toHaveValue(3);
 	await waitFor(() => {
@@ -3433,13 +3433,13 @@ test("hides Reset Transfer Filters on DefCon Probability when only Min Minutes i
 		screen.getByRole("button", { name: "Reset Transfer Filters" }),
 	).toBeInTheDocument();
 
-	fireEvent.click(screen.getByRole("button", { name: "DefCon Probability" }));
+	fireEvent.click(screen.getByRole("tab", { name: "DefCon Probability" }));
 	await screen.findByRole("table");
 	expect(
 		screen.queryByRole("button", { name: "Reset Transfer Filters" }),
 	).not.toBeInTheDocument();
 
-	fireEvent.click(screen.getByRole("button", { name: "Attacking Form" }));
+	fireEvent.click(screen.getByRole("tab", { name: "Attacking Form" }));
 	await screen.findByRole("table");
 	expect(
 		screen.getByRole("button", { name: "Reset Transfer Filters" }),
@@ -3455,11 +3455,26 @@ test("restores dashboard state and the team ID draft on back navigation", async 
 	window.history.replaceState(null, "", "/?tab=defcon&window=4&fpl_team=123");
 	fireEvent(window, new PopStateEvent("popstate"));
 
-	expect(
-		await screen.findByRole("button", { name: "DefCon Form" }),
-	).toHaveClass("bg-zinc-900");
+	expect(await screen.findByRole("tab", { name: "DefCon Form" })).toHaveClass(
+		"bg-zinc-900",
+	);
 	expect(screen.getByLabelText("Window size in gameweeks")).toHaveValue(4);
 	expect(screen.getByLabelText("FPL Team ID")).toHaveValue(123);
+});
+
+test("exposes the dashboard views as a tab list", async () => {
+	render(withProviders(<App />));
+	const tabs = within(
+		await screen.findByRole("tablist", { name: "Dashboard Views" }),
+	).getAllByRole("tab");
+	expect(tabs).toHaveLength(5);
+	const selected = () =>
+		screen
+			.getAllByRole("tab", { selected: true })
+			.map((tab) => tab.textContent);
+	expect(selected()).toEqual(["Attacking Form"]);
+	fireEvent.click(screen.getByRole("tab", { name: "Club Form" }));
+	expect(selected()).toEqual(["Club Form"]);
 });
 
 // jsdom traverses history asynchronously and fires popstate when it lands.
@@ -3482,7 +3497,7 @@ test("adds history entries for view changes but not for filter edits", async () 
 	});
 	expect(window.history.length).toBe(initialLength);
 
-	fireEvent.click(screen.getByRole("button", { name: "DefCon Form" }));
+	fireEvent.click(screen.getByRole("tab", { name: "DefCon Form" }));
 	expect(window.history.length).toBe(initialLength + 1);
 	fireEvent.click(within(await screen.findByRole("table")).getByText("Mbeumo"));
 	await screen.findByRole("dialog", { name: "Mbeumo" });
@@ -3494,7 +3509,7 @@ test("adds history entries for view changes but not for filter edits", async () 
 	});
 	await goBack("?q=Mbe&position=MID");
 	await waitFor(() => {
-		expect(screen.getByRole("button", { name: "Attacking Form" })).toHaveClass(
+		expect(screen.getByRole("tab", { name: "Attacking Form" })).toHaveClass(
 			"bg-zinc-900",
 		);
 	});
@@ -3612,12 +3627,12 @@ test("keeps the table sort in the URL and clears it when switching tabs", async 
 	// Mbeumo is the cheapest of the three fixture players.
 	expect(firstPlayer()).toHaveTextContent("Mbeumo");
 
-	fireEvent.click(screen.getByRole("button", { name: "DefCon Form" }));
+	fireEvent.click(screen.getByRole("tab", { name: "DefCon Form" }));
 	await waitFor(() => {
 		expect(new URLSearchParams(window.location.search).get("sort")).toBeNull();
 	});
 
-	fireEvent.click(screen.getByRole("button", { name: "Attacking Form" }));
+	fireEvent.click(screen.getByRole("tab", { name: "Attacking Form" }));
 	await waitFor(() => {
 		expect(
 			within(screen.getByRole("table")).getByText("Haaland"),
@@ -4090,8 +4105,8 @@ test("compares replacement candidates directly against the outgoing squad player
 		screen.getByRole("button", { name: "Find replacement for Saka" }),
 	);
 	await screen.findByRole("status");
-	fireEvent.click(screen.getByRole("button", { name: "Club Form" }));
-	fireEvent.click(screen.getByRole("button", { name: "Attacking Form" }));
+	fireEvent.click(screen.getByRole("tab", { name: "Club Form" }));
+	fireEvent.click(screen.getByRole("tab", { name: "Attacking Form" }));
 	await waitFor(() => {
 		expect(
 			within(screen.getByRole("table")).getByText("Gordon"),
@@ -4123,9 +4138,9 @@ test("flags present-day filters only while viewing a historical gameweek", async
 	);
 
 	// Research and Club Form ignore these filters, so they need no notice.
-	fireEvent.click(screen.getByRole("button", { name: "Club Form" }));
+	fireEvent.click(screen.getByRole("tab", { name: "Club Form" }));
 	expect(screen.queryByRole("note")).not.toBeInTheDocument();
-	fireEvent.click(screen.getByRole("button", { name: "DefCon Form" }));
+	fireEvent.click(screen.getByRole("tab", { name: "DefCon Form" }));
 	expect(screen.getByRole("note")).toBeInTheDocument();
 
 	fireEvent.change(screen.getByLabelText("As Of GW"), {
@@ -5581,7 +5596,7 @@ test("preserves replacement banner, club limit, and live price filter across Def
 	});
 
 	// Switching to DefCon Form preserves the banner and 3-club exclusion.
-	fireEvent.click(screen.getByRole("button", { name: "DefCon Form" }));
+	fireEvent.click(screen.getByRole("tab", { name: "DefCon Form" }));
 	await waitFor(() => {
 		expect(screen.getByRole("status")).toHaveTextContent(
 			"3-club limit: Liverpool excluded",
@@ -5592,7 +5607,7 @@ test("preserves replacement banner, club limit, and live price filter across Def
 	});
 
 	// Switching to DefCon Probability also preserves the banner and exclusion.
-	fireEvent.click(screen.getByRole("button", { name: "DefCon Probability" }));
+	fireEvent.click(screen.getByRole("tab", { name: "DefCon Probability" }));
 	await waitFor(() => {
 		expect(screen.getByRole("status")).toHaveTextContent(
 			"3-club limit: Liverpool excluded",
@@ -5603,7 +5618,7 @@ test("preserves replacement banner, club limit, and live price filter across Def
 	});
 
 	// Switching to a non-player tab (Club Form) clears replacement mode.
-	fireEvent.click(screen.getByRole("button", { name: "Club Form" }));
+	fireEvent.click(screen.getByRole("tab", { name: "Club Form" }));
 	await waitFor(() => {
 		expect(screen.queryByRole("status")).not.toBeInTheDocument();
 	});

@@ -1195,11 +1195,17 @@ export default function App() {
 
 				{/* Scroll the tabs sideways on narrow screens rather than widening the page;
 				    the padding keeps the focus rings from being clipped. */}
-				<div className="mb-4 flex gap-2 overflow-x-auto p-px">
+				<div
+					role="tablist"
+					aria-label="Dashboard Views"
+					className="mb-4 flex gap-2 overflow-x-auto p-px"
+				>
 					{TABS.map((value) => (
 						<button
 							key={value}
 							type="button"
+							role="tab"
+							aria-selected={tab === value}
 							onClick={() => {
 								// Each tab has different columns, so a sort does not carry over.
 								if (value !== tab) {

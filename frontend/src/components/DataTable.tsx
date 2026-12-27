@@ -6,6 +6,7 @@ import {
 	getPaginationRowModel,
 	getSortedRowModel,
 	type RowData,
+	type SortDirection,
 	type SortingState,
 	type Table,
 	type Updater,
@@ -42,6 +43,15 @@ declare module "@tanstack/react-table" {
 }
 
 const ALL_ROWS = Number.MAX_SAFE_INTEGER;
+
+function ariaSort(
+	sorted: false | SortDirection,
+): "ascending" | "descending" | "none" {
+	if (sorted === false) {
+		return "none";
+	}
+	return sorted === "asc" ? "ascending" : "descending";
+}
 
 function PaginationControls<T>({
 	table,
@@ -358,6 +368,7 @@ export function DataTable<T>({
 									return (
 										<th
 											key={header.id}
+											aria-sort={canSort ? ariaSort(sorted) : undefined}
 											className={`sticky top-0 z-30 ${cellPadding} align-bottom font-medium ${stickyHeaderClass(columnIndex)} ${meta?.headerClassName ?? ""}`}
 											style={stickyStyle(columnIndex)}
 										>

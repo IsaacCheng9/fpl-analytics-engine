@@ -53,6 +53,29 @@ test("paginates with synchronised controls and correct boundary states", () => {
 	expect(screen.getByText("Player 1")).toBeInTheDocument();
 });
 
+test("exposes the sort direction on sortable headers only", () => {
+	render(
+		<DataTable
+			data={players}
+			columns={[
+				...columns,
+				{ id: "notes", header: "Notes", enableSorting: false },
+			]}
+		/>,
+	);
+	const header = (name: string) =>
+		screen.getByRole("columnheader", { name: new RegExp(name) });
+	expect(header("Points")).toHaveAttribute("aria-sort", "none");
+	expect(header("Notes")).not.toHaveAttribute("aria-sort");
+
+	// Numeric columns sort descending first.
+	fireEvent.click(screen.getByRole("button", { name: /Points/ }));
+	expect(header("Points")).toHaveAttribute("aria-sort", "descending");
+	expect(header("Player")).toHaveAttribute("aria-sort", "none");
+	fireEvent.click(screen.getByRole("button", { name: /Points/ }));
+	expect(header("Points")).toHaveAttribute("aria-sort", "ascending");
+});
+
 test("changes page size from either control and keeps All dynamic", async () => {
 	const { rerender } = render(
 		<DataTable data={players} columns={columns} paginate />,
