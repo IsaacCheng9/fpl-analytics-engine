@@ -5,7 +5,6 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef } from "react";
 import {
-	type FplTeamPick,
 	fetchClubForm,
 	fetchClubFormValidation,
 	fetchCurrentPlayerContext,
@@ -23,6 +22,7 @@ import {
 	evidenceSeasons,
 	seasonHasDefconAndClub,
 } from "../lib/evidenceSeason";
+import { resolvePlanningSquad } from "../lib/planningSquad";
 import {
 	LIVE_TEAM_STALE_TIME_MS,
 	SNAPSHOT_QUERY_OPTIONS,
@@ -170,18 +170,17 @@ export function useDashboardQueries(
 		fplTeamQuery.data?.entry_id === fplTeamId ? fplTeamQuery.data : undefined;
 	const teamImportIdentityError =
 		fplTeamQuery.data !== undefined && importedTeam === undefined;
+	const planningSquad = useMemo(
+		() => resolvePlanningSquad(importedTeam),
+		[importedTeam],
+	);
+	const ownedElementList = planningSquad.ownedElements;
 	const ownedElements = useMemo(
-		() => new Set(importedTeam?.owned_elements ?? []),
-		[importedTeam],
+		() => new Set(ownedElementList),
+		[ownedElementList],
 	);
-	const ownedElementList = useMemo(
-		() => importedTeam?.owned_elements ?? [],
-		[importedTeam],
-	);
-	const ownedCount = importedTeam?.owned_elements.length ?? 0;
+	const ownedCount = ownedElementList.length;
 	const hasImportedTeam = importedTeam !== undefined;
-	const importedTeamBank = importedTeam?.bank ?? null;
-	const squadPicks: FplTeamPick[] = importedTeam?.picks ?? [];
 
 	// Fetch each table league-wide so heat ranges stay fixed as filters change;
 	// position, minutes, hit-rate and games filters then apply client-side. The
@@ -442,8 +441,7 @@ export function useDashboardQueries(
 		ownedElementList,
 		ownedCount,
 		hasImportedTeam,
-		importedTeamBank,
-		squadPicks,
+		planningSquad,
 		formQuery,
 		defconQuery,
 		defconProbQuery,

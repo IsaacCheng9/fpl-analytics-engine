@@ -230,8 +230,7 @@ export default function App() {
 		ownedElementList,
 		ownedCount,
 		hasImportedTeam,
-		importedTeamBank,
-		squadPicks,
+		planningSquad,
 		formQuery,
 		defconQuery,
 		defconProbQuery,
@@ -254,6 +253,7 @@ export default function App() {
 		isReplacing: replaceElement !== null,
 		formHorizon,
 	});
+	const { picks: squadPicks, bank: importedTeamBank } = planningSquad;
 	// Earlier seasons only have a form backtest, so ignore the other queries.
 	const evidenceQueries = seasonHasDefconAndClub(evidenceSeason)
 		? [defconValidationQuery, clubValidationQuery, formValidationQuery]
@@ -1340,9 +1340,10 @@ export default function App() {
 						}
 						ownedCount={ownedCount}
 						hasImportedTeam={hasImportedTeam}
-						picksGw={importedTeam?.as_of_gw ?? null}
+						picksGw={planningSquad.picksGw}
+						freeHitGw={planningSquad.freeHitGw}
 						activeChip={importedTeam?.active_chip ?? null}
-						autosubsReverted={importedTeam?.autosubs_reverted ?? 0}
+						autosubsReverted={planningSquad.autosubsReverted}
 						ownershipFilter={ownershipFilter}
 						shortlistCount={shortlist.length}
 						isAllPlayersViewActive={isAllPlayersViewActive}
@@ -1442,9 +1443,10 @@ export default function App() {
 							window={windowSize}
 							asOfGw={asOfGw}
 							latestGw={latestGw}
-							picksGw={importedTeam?.as_of_gw ?? null}
+							picksGw={planningSquad.picksGw}
+							freeHitGw={planningSquad.freeHitGw}
 							activeChip={importedTeam?.active_chip ?? null}
-							autosubsReverted={importedTeam?.autosubs_reverted ?? 0}
+							autosubsReverted={planningSquad.autosubsReverted}
 							nextGw={meta.data.next_gw}
 							importedBank={importedTeamBank}
 							bankOverride={squadBank}

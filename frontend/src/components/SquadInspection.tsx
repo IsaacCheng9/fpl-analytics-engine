@@ -1048,6 +1048,7 @@ export function SquadInspection({
 	asOfGw,
 	latestGw,
 	picksGw = null,
+	freeHitGw = null,
 	activeChip = null,
 	autosubsReverted = 0,
 	nextGw,
@@ -1068,6 +1069,8 @@ export function SquadInspection({
 	asOfGw: number | null;
 	latestGw: number;
 	picksGw?: number | null;
+	// Set when picks are the permanent squad that returns after a Free Hit.
+	freeHitGw?: number | null;
 	activeChip?: string | null;
 	autosubsReverted?: number;
 	nextGw?: number | null;
@@ -1218,8 +1221,13 @@ export function SquadInspection({
 	}
 
 	const effectiveAsOfGw = asOfGw ?? latestGw;
+	// A recovered permanent squad predates the imported gameweek by design.
+	const importedGw = freeHitGw ?? picksGw;
 	const hasGwMismatch =
-		picksGw !== null && effectiveAsOfGw > 0 && effectiveAsOfGw !== picksGw;
+		picksGw !== null &&
+		effectiveAsOfGw > 0 &&
+		effectiveAsOfGw !== picksGw &&
+		effectiveAsOfGw !== importedGw;
 	const normalisedChip = normaliseActiveChip(activeChip);
 	const isFreeHit = normalisedChip === "freehit";
 	const chipLabel = formatChipLabel(normalisedChip);
@@ -1289,8 +1297,8 @@ export function SquadInspection({
 					{isFreeHit ? (
 						<span
 							title={
-								picksGw !== null
-									? `Free Hit chip played in GW${picksGw}`
+								importedGw !== null
+									? `Free Hit chip played in GW${importedGw}`
 									: "Free Hit chip played"
 							}
 							className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 font-medium text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/60 dark:text-amber-200"
@@ -1312,7 +1320,18 @@ export function SquadInspection({
 				</div>
 			</div>
 
-			{isFreeHit ? (
+			{freeHitGw !== null ? (
+				<div
+					role="status"
+					className="rounded-md border border-sky-200 bg-sky-50 px-3 py-2 text-sky-900 text-xs dark:border-sky-800/70 dark:bg-sky-950/60 dark:text-sky-200"
+				>
+					<strong className="font-semibold">
+						Free Hit played in GW{freeHitGw}:
+					</strong>{" "}
+					that squad lasted one gameweek, so planning uses the permanent squad
+					{picksGw !== null ? ` returning from GW${picksGw}` : ""}.
+				</div>
+			) : isFreeHit ? (
 				<div
 					role="status"
 					className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900 text-xs dark:border-amber-800/80 dark:bg-amber-950/50 dark:text-amber-200"

@@ -2820,6 +2820,36 @@ describe("SquadInspection", () => {
 		);
 	});
 
+	// Archived metrics can trail the live Free Hit gameweek, so both are normal.
+	test.each([
+		17, 18,
+	])("explains that planning uses the permanent squad after a Free Hit with GW%i metrics", (latestGw) => {
+		render(
+			<SquadInspection
+				picks={picks}
+				formPlayers={[]}
+				currentPlayers={[]}
+				defconPlayers={[]}
+				window={5}
+				asOfGw={null}
+				latestGw={latestGw}
+				picksGw={17}
+				freeHitGw={18}
+				activeChip="freehit"
+				loading={false}
+				error={false}
+				onPlayerClick={() => {}}
+				onFindReplacement={() => {}}
+			/>,
+		);
+
+		expect(screen.getByRole("status")).toHaveTextContent(
+			"Free Hit played in GW18: that squad lasted one gameweek, so planning uses the permanent squad returning from GW17.",
+		);
+		expect(screen.getByText("Picks GW 17 (3)")).toBeInTheDocument();
+		expect(screen.getByText(`As Of GW ${latestGw}`)).toBeInTheDocument();
+	});
+
 	test("renders neutral badge for non-Free-Hit chips without a Free Hit warning", () => {
 		const { rerender } = render(
 			<SquadInspection

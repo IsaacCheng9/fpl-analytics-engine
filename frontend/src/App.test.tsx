@@ -4811,6 +4811,54 @@ test("surfaces picks GW provenance, Free Hit caveat, and historical GW distincti
 	);
 });
 
+test("plans with the permanent squad and bank after a Free Hit", async () => {
+	const [mbeumo, saka] = importedTeam.picks;
+	vi.mocked(fetch).mockImplementation((input) => {
+		if (String(input).includes("/fpl-team/123")) {
+			return Promise.resolve(
+				new Response(
+					JSON.stringify({
+						...importedTeam,
+						bank: 9.9,
+						active_chip: "freehit",
+						owned_elements: [mbeumo.element],
+						picks: [mbeumo],
+						permanent_picks: [
+							{ ...saka, purchase_price: 7.4, selling_price: 7.6 },
+						],
+						permanent_picks_gw: 37,
+						permanent_bank: 0.4,
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				),
+			);
+		}
+		return mockApiFetch(input);
+	});
+
+	window.history.replaceState(null, "", "/?fpl_team=123&squad_view=1");
+	render(withProviders(<App />));
+
+	const replace = await screen.findByRole("button", {
+		name: "Find replacement for Saka",
+	});
+	expect(screen.getByText("GW37 Picks (1)")).toBeInTheDocument();
+	expect(
+		screen.queryByRole("button", { name: "Find replacement for Mbeumo" }),
+	).not.toBeInTheDocument();
+	expect(screen.getByLabelText(/Bank/)).toHaveDisplayValue("0.4");
+
+	fireEvent.click(replace);
+
+	// The Free Hit's Mbeumo is not owned any more, so he is a valid target.
+	expect(await screen.findByRole("status")).toHaveTextContent(
+		"Finding replacements for Saka up to \u00a38.0m",
+	);
+	expect(
+		await screen.findByRole("button", { name: "Compare Saka with Mbeumo" }),
+	).toBeInTheDocument();
+});
+
 test("keeps cached dashboard, table, and team badge visible when a focus refetch fails", async () => {
 	vi.useFakeTimers({ toFake: ["Date"] });
 	const start = new Date("2026-03-01T12:00:00Z");
