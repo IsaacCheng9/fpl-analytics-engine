@@ -25,20 +25,23 @@ export function playerDetailQuery({
 	liveSeason: string | null;
 	latestGw: number | null;
 }) {
-	const isArchivedSeason =
-		season !== null && liveSeason !== null && season !== liveSeason;
+	const requestSeason =
+		season !== null && liveSeason !== null && season === liveSeason
+			? null
+			: season;
+	const isArchivedSeason = requestSeason !== null && liveSeason !== null;
 	const requestKey = [
 		"player",
 		element,
 		window,
-		season,
+		requestSeason,
 		asOfGw,
 		liveSeason,
 	] as const;
 	return queryOptions({
 		queryKey: isArchivedSeason ? requestKey : [...requestKey, latestGw],
 		queryFn: ({ signal }) =>
-			fetchPlayerDetail(element, window, season, asOfGw, signal),
+			fetchPlayerDetail(element, window, requestSeason, asOfGw, signal),
 		...(isArchivedSeason ? SNAPSHOT_QUERY_OPTIONS : undefined),
 	});
 }

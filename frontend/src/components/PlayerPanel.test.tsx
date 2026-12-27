@@ -158,7 +158,7 @@ test("uses the historical season's latest cutoff and restores the current cutoff
 	});
 	await screen.findByRole("heading", { name: `${currentSeason} by Gameweek` });
 	expect(fetch).toHaveBeenCalledWith(
-		"/api/players/7?window=6&season=2026-27&as_of_gw=2",
+		"/api/players/7?window=6&as_of_gw=2",
 		withSignal,
 	);
 	expect(screen.getByText(/As Of GW 2/)).toBeInTheDocument();
@@ -185,9 +185,10 @@ test("preserves the cutoff when opening an explicitly selected current season", 
 	renderPanel(currentSeason);
 	await screen.findByRole("heading", { name: `${currentSeason} by Gameweek` });
 	expect(fetch).toHaveBeenCalledWith(
-		"/api/players/7?window=5&season=2026-27&as_of_gw=2",
+		"/api/players/7?window=5&as_of_gw=2",
 		withSignal,
 	);
+	expect(requestedUrls()).not.toContain("/api/players/7?window=5");
 	expect(requestedUrls()).not.toContain(
 		"/api/players/7?window=5&season=2026-27",
 	);
@@ -250,7 +251,7 @@ test("can return to the current season after an initial historical request fails
 	});
 	await screen.findByRole("heading", { name: `${currentSeason} by Gameweek` });
 	expect(fetch).toHaveBeenCalledWith(
-		"/api/players/7?window=5&season=2026-27&as_of_gw=2",
+		"/api/players/7?window=5&as_of_gw=2",
 		withSignal,
 	);
 });
@@ -296,7 +297,7 @@ test("keeps cached metadata usable after a failed refetch", async () => {
 	});
 	await screen.findByRole("heading", { name: `${currentSeason} by Gameweek` });
 	expect(fetch).toHaveBeenCalledWith(
-		"/api/players/7?window=5&season=2026-27&as_of_gw=2",
+		"/api/players/7?window=5&as_of_gw=2",
 		withSignal,
 	);
 });
@@ -315,9 +316,10 @@ test("retries missing metadata before requesting an explicit current season", as
 	fireEvent.click(screen.getByRole("button", { name: "Retry" }));
 	await screen.findByRole("heading", { name: `${currentSeason} by Gameweek` });
 	expect(fetch).toHaveBeenCalledWith(
-		"/api/players/7?window=5&season=2026-27&as_of_gw=2",
+		"/api/players/7?window=5&as_of_gw=2",
 		withSignal,
 	);
+	expect(requestedUrls()).not.toContain("/api/players/7?window=5");
 	expect(requestedUrls()).not.toContain(
 		"/api/players/7?window=5&season=2026-27",
 	);
@@ -399,7 +401,7 @@ test("does not reuse cached live detail after the main cutoff changes", async ()
 	});
 	await screen.findByText(/As Of GW 1/);
 	expect(fetch).toHaveBeenCalledWith(
-		"/api/players/7?window=5&season=2026-27&as_of_gw=1",
+		"/api/players/7?window=5&as_of_gw=1",
 		withSignal,
 	);
 });
@@ -872,27 +874,21 @@ test("refetches live-season detail when meta advances latest_gw without refetche
 	const client = createQueryClient();
 	render(
 		<QueryClientProvider client={client}>
-			<Panel initialSeason={null} asOfGw={null} />
+			<Panel initialSeason={previousSeason} asOfGw={null} />
 		</QueryClientProvider>,
 	);
-	expect(await screen.findByText(/As Of GW 16/)).toBeInTheDocument();
-	expect(liveFetches).toBe(1);
-
-	// Cache archived season too.
-	fireEvent.change(screen.getByLabelText("Season"), {
-		target: { value: previousSeason },
-	});
 	await screen.findByRole("heading", { name: `${previousSeason} by Gameweek` });
 	expect(archivedFetches).toBe(1);
+	expect(liveFetches).toBe(0);
 
-	// Return to live season at t=10m so the live detail is still fresh (5m old)
+	// Switch to live season at t=10m so the live detail is still fresh (5m old)
 	// when meta expires at t=15m and advances latest_gw to 17.
 	vi.setSystemTime(new Date(start.getTime() + 10 * 60_000));
 	fireEvent.change(screen.getByLabelText("Season"), {
 		target: { value: currentSeason },
 	});
 	await screen.findByText(/As Of GW 16/);
-	const liveFetchesBeforeDeploy = liveFetches;
+	expect(liveFetches).toBe(1);
 
 	currentLatestGw = 17;
 	vi.setSystemTime(new Date(start.getTime() + LIVE_OVERLAY_STALE_TIME_MS));
@@ -902,7 +898,7 @@ test("refetches live-season detail when meta advances latest_gw without refetche
 	await waitFor(() => {
 		expect(screen.getByText(/As Of GW 17/)).toBeInTheDocument();
 	});
-	expect(liveFetches).toBe(liveFetchesBeforeDeploy + 1);
+	expect(liveFetches).toBe(2);
 
 	// Switching back to the archived season reuses the cached entry.
 	fireEvent.change(screen.getByLabelText("Season"), {
@@ -910,6 +906,31 @@ test("refetches live-season detail when meta advances latest_gw without refetche
 	});
 	await screen.findByRole("heading", { name: `${previousSeason} by Gameweek` });
 	expect(archivedFetches).toBe(1);
+
+	client.clear();
+});
+
+test("reuses the cached live detail when switching back from an archived season", async () => {
+	const client = renderPanel(null, createQueryClient());
+	await screen.findByRole("heading", { name: `${currentSeason} by Gameweek` });
+
+	fireEvent.change(screen.getByLabelText("Season"), {
+		target: { value: previousSeason },
+	});
+	await screen.findByRole("heading", { name: `${previousSeason} by Gameweek` });
+
+	fireEvent.change(screen.getByLabelText("Season"), {
+		target: { value: currentSeason },
+	});
+	await screen.findByRole("heading", { name: `${currentSeason} by Gameweek` });
+
+	const playerRequests = requestedUrls().filter((url) =>
+		url.includes("/api/players/"),
+	);
+	expect(playerRequests).toEqual([
+		"/api/players/7?window=5&as_of_gw=2",
+		"/api/players/7?window=5&season=2025-26",
+	]);
 
 	client.clear();
 });

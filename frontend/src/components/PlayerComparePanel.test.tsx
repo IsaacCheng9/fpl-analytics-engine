@@ -892,12 +892,16 @@ test("shares cached player details with Player Detail in both directions", async
 			.filter((url) => url.includes("/api/players/"));
 
 	const client = createQueryClient();
-	const renderDetail = (element: number, asOfGw: number | null) => (
+	const renderDetail = (
+		element: number,
+		asOfGw: number | null,
+		season: string | null = null,
+	) => (
 		<QueryClientProvider client={client}>
 			<PlayerPanel
 				element={element}
 				window={5}
-				season={null}
+				season={season}
 				asOfGw={asOfGw}
 				onWindowChange={() => {}}
 				onSeasonChange={() => {}}
@@ -947,8 +951,11 @@ test("shares cached player details with Player Detail in both directions", async
 			`/api/players/2?window=5${suffix}`,
 		]);
 
-		// Opening the other player from Compare renders at once from the cache.
+		// Opening the other player from Compare renders at once from the cache,
+		// including when Player Detail holds the explicit live season string.
 		view.rerender(renderDetail(2, asOfGw));
+		expect(screen.getByRole("heading", { name: "Saka" })).toBeInTheDocument();
+		view.rerender(renderDetail(2, asOfGw, meta.season));
 		expect(screen.getByRole("heading", { name: "Saka" })).toBeInTheDocument();
 		await act(async () => {});
 		expect(detailRequests()).toHaveLength(2);
