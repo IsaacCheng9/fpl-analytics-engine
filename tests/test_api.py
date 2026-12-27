@@ -2318,12 +2318,18 @@ def test_default_snapshot_caches_defcon_probabilities_without_changing_them(
     season = api._current_season()
     history = api._load_history()
     latest = api._latest_gw(history)
+    venues = (
+        history.select("element")
+        .unique()
+        .join(pl.DataFrame({"was_home": [True, False, None]}), how="cross")
+    )
     expected = {
         (gw, minutes): original(
             history,
             gw,
             min_minutes=minutes,
             prior=api._prior_defcon(api._load_all_seasons(), season, minutes),
+            venues=venues,
         )
         for gw, minutes in ((latest, 60), (latest - 1, 60), (latest, 0))
     }
@@ -2365,9 +2371,20 @@ def test_default_snapshot_caches_defcon_probabilities_without_changing_them(
             rel_tol=1e-12,
             abs_tol=1e-12,
         )
-        probabilities = dict(full.select("element", "prob").iter_rows())
-        assert {row["element"]: row["prob"] for row in response.json()} == (
-            pytest.approx(probabilities, rel=1e-12, abs=1e-12)
+        rows = response.json()
+        assert {row["element"] for row in rows} == set(full["element"])
+        assert len(rows) == full["element"].n_unique()
+        # Each player is served at the venue of their displayed next fixture.
+        by_venue = {
+            (element, was_home): prob
+            for element, was_home, prob in full.select(
+                "element", "was_home", "prob"
+            ).iter_rows()
+        }
+        assert [row["prob"] for row in rows] == pytest.approx(
+            [by_venue[row["element"], row["next_was_home"]] for row in rows],
+            rel=1e-12,
+            abs=1e-12,
         )
 
 

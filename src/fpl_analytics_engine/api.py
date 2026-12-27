@@ -1693,10 +1693,62 @@ def _compute_defcon_probabilities(
     as_of_gw: int,
     min_minutes: int,
 ) -> pl.DataFrame:
-    """Fit the calibrated count model without its unused binary diagnostic."""
+    """Fit the calibrated count model without its unused binary diagnostic.
+
+    Return a home, an away, and a venue-neutral row (null ``was_home``) per
+    player, so callers can pick the venue of the fixture they care about.
+    """
     prior = _resolve_prior_defcon(all_seasons, season, min_minutes)
+    venues = (
+        history.select("element")
+        .unique()
+        .join(pl.DataFrame({"was_home": [True, False, None]}), how="cross")
+    )
     return defcon.calibrated_defcon_count_probabilities(
-        history, as_of_gw, min_minutes=min_minutes, prior=prior, include_binary=False
+        history,
+        as_of_gw,
+        min_minutes=min_minutes,
+        prior=prior,
+        include_binary=False,
+        venues=venues,
+    )
+
+
+def _defcon_probabilities(
+    history: pl.DataFrame,
+    all_seasons: pl.DataFrame,
+    season: str,
+    as_of_gw: int,
+    min_minutes: int,
+) -> pl.DataFrame:
+    """Return per-venue DefCon probabilities, cached for default snapshots."""
+    if _using_default_snapshots(history, all_seasons, season):
+        return _cached_defcon_probabilities(season, as_of_gw, min_minutes)
+    return _compute_defcon_probabilities(
+        history, all_seasons, season, as_of_gw, min_minutes
+    )
+
+
+def _at_next_venue(
+    probabilities: pl.DataFrame,
+    point_in_time_fixtures: pl.DataFrame,
+    teams: pl.DataFrame,
+    gw: int,
+    horizon: int,
+) -> pl.DataFrame:
+    """Keep each player's probability for the venue of their next fixture.
+
+    Players whose club has no fixture in the horizon keep the neutral row.
+    """
+    next_venues = (
+        fixtures.team_fixture_difficulty(point_in_time_fixtures, gw, horizon)
+        .join(teams.select(pl.col("id").alias("team"), "name"), on="team")
+        .select(pl.col("name").alias("team_name"), "next_was_home")
+    )
+    return (
+        probabilities.join(next_venues, on="team_name", how="left")
+        .filter(pl.col("was_home").eq_missing(pl.col("next_was_home")))
+        .drop("was_home", "next_was_home")
     )
 
 
@@ -1742,18 +1794,22 @@ def players_defcon_probability(
     Uses a recalibrated contribution-count model over all eligible appearances
     up to ``as_of_gw`` (defaults to the latest gameweek), incorporating
     prior-season counts when available. The probability is conditional on
-    playing at least ``min_minutes`` (60 by default).
+    playing at least ``min_minutes`` (60 by default) and adjusts for whether
+    the player's next fixture is at home or away.
     """
     _require_current_history(history)
     gw = _resolve_as_of_gw(history, as_of_gw)
-    if _using_default_snapshots(history, all_seasons, current_season):
-        probabilities = _cached_defcon_probabilities(current_season, gw, min_minutes)
-    else:
-        probabilities = _compute_defcon_probabilities(
-            history, all_seasons, current_season, gw, min_minutes
-        )
+    probabilities = _defcon_probabilities(
+        history, all_seasons, current_season, gw, min_minutes
+    )
     ranked = defcon.flag_defcon_probabilities(
-        probabilities,
+        _at_next_venue(
+            probabilities,
+            _resolve_fixtures_as_of(fixtures_data, fixture_snapshots, gw),
+            teams,
+            gw,
+            fdr_horizon,
+        ),
         min_games=min_games,
         position=position.value if position is not None else None,
         top_k=top_k,
