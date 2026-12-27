@@ -297,13 +297,13 @@ def test_vercel_live_overlay_routes_use_short_cdn_cache(
     )
 
 
-def _live_bootstrap() -> dict:
+def _live_bootstrap(deadline_time: str = "2025-08-22T17:30:00Z") -> dict:
     return {
         "elements": _players_snapshot().to_dicts(),
         "events": [
             {
                 "id": 2,
-                "deadline_time": "2026-08-21T17:30:00Z",
+                "deadline_time": deadline_time,
                 "is_current": False,
                 "is_next": True,
             }
@@ -315,12 +315,14 @@ def _live_bootstrap() -> dict:
 def bootstrap_client(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[TestClient, dict]:
-    """Serve live data from a fake bootstrap whose outage tests can toggle."""
-    state = {"offline": False}
+    """Serve a fake bootstrap whose outage and season tests can toggle."""
+    state = {"offline": False, "rolled_over": False}
 
     def bootstrap() -> dict:
         if state["offline"]:
             raise requests.ConnectionError("offline")
+        if state["rolled_over"]:
+            return _live_bootstrap("2026-08-21T17:30:00Z")
         return _live_bootstrap()
 
     overrides = backend_api.app.dependency_overrides
@@ -371,6 +373,21 @@ def test_vercel_shortens_cdn_cache_only_during_live_outages(
     state["offline"] = False
     backend_api._clear_live_bootstrap_cache()
     assert client.get(path).headers == healthy.headers
+
+
+@pytest.mark.parametrize("path", ["/api", "/api/players/form"])
+def test_vercel_shortens_cdn_cache_when_live_season_mismatches_archive(
+    bootstrap_client: tuple[TestClient, dict], path: str
+) -> None:
+    client, state = bootstrap_client
+    state["rolled_over"] = True
+
+    response = client.get(path)
+
+    assert response.status_code == 200
+    assert response.headers[vercel_entrypoint.CDN_CACHE_HEADER] == (
+        vercel_entrypoint.DEGRADED_CDN_CACHE_CONTROL
+    )
 
 
 def test_vercel_built_frontend_redirects_bare_api_without_caching_redirect(

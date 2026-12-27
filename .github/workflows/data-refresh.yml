@@ -2,12 +2,13 @@ name: Data Refresh
 
 on:
   schedule:
-    # Check daily because FPL marks gameweeks data-checked at irregular times.
-    - cron: "17 6 * * *"
+    # Check three times daily because FPL marks gameweeks data-checked at
+    # irregular times and GitHub can delay or drop scheduled runs.
+    - cron: "17 6,14,22 * * *"
   workflow_dispatch:
     inputs:
       force:
-        description: "Refresh and open a PR even if no new gameweek is finalised"
+        description: "Refresh and merge a PR even if no new gameweek is finalised"
         type: boolean
         default: false
 
@@ -34,33 +35,30 @@ jobs:
       - name: Install the project
         run: uv sync --locked --all-extras --dev
 
-      # Fetch only the bootstrap so days without a newly finalised gameweek skip
-      # the ~700 per-player requests of a full refresh.
-      - name: Check for newly finalised gameweeks
+      # Fetch only the bootstrap so days without a newly finalised gameweek or
+      # newly launched preseason skip the ~700 per-player requests of a refresh.
+      - name: Check for newly finalised gameweeks or new season
         id: check
         run: |
           uv run --locked python - <<'PY'
           import os
           from pathlib import Path
 
-          import polars as pl
-
           from fpl_analytics_engine import app, archive
 
           events = app.get_fpl_data()["events"]
-          season = archive.detect_season(events)
-          # Reuse the archive's rule so the gate matches what the refresh adds.
-          finalised = max(archive.completed_gameweek_ids(events), default=0)
-          path = Path("data", season, "player_gw_history.parquet")
-          history = pl.read_parquet(path) if path.exists() else pl.DataFrame()
-          # Preseason snapshots hold an empty history without a round column.
-          archived = history["round"].max() if "round" in history.columns else None
-          archived = archived or 0
-          print(f"{season}: archived through GW{archived}, finalised through GW{finalised}")
+          season, archived, finalised, stale = archive.needs_season_refresh(
+              Path("data"), events
+          )
+          status = "refresh needed" if stale else "up to date"
+          print(
+              f"{season}: archived through GW{archived}, "
+              f"finalised through GW{finalised} ({status})"
+          )
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               print(f"season={season}", file=output)
               print(f"archived={archived}", file=output)
-              print(f"stale={str(finalised > archived).lower()}", file=output)
+              print(f"stale={str(stale).lower()}", file=output)
           PY
 
       # The refresh stages a temporary copy, runs data-health validation and the
@@ -82,7 +80,6 @@ jobs:
           SEASON: ${{ steps.check.outputs.season }}
           ARCHIVED: ${{ steps.check.outputs.archived }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          HAS_PAT: ${{ secrets.DATA_REFRESH_TOKEN != '' }}
         run: |
           uv run --locked python - <<'PY'
           import os
@@ -96,7 +93,13 @@ jobs:
           history = pl.read_parquet(season_dir / "player_gw_history.parquet")
           latest = (history["round"].max() if "round" in history.columns else None) or 0
           events = pl.read_parquet(season_dir / "events.parquet")
-          next_ids = events.filter(pl.col("is_next"))["id"].to_list()
+          next_ids = (
+              events.filter(pl.col("is_next").cast(pl.Boolean).fill_null(False))[
+                  "id"
+              ].to_list()
+              if {"id", "is_next"}.issubset(events.columns)
+              else []
+          )
 
           parts = []
           lines = ["# Summary", ""]
@@ -108,18 +111,21 @@ jobs:
                   f"- Added finalised {added} results to the {season} snapshots, "
                   f"bringing the history to {history.height:,} player-fixture records"
               )
+          elif latest == 0:
+              parts.append(f"{season} preseason snapshots")
+              lines.append(
+                  f"- Refreshed {season} preseason snapshots before GW1 completes "
+                  "(no finalised player gameweek history yet)"
+              )
           if next_ids:
               parts.append(f"GW{next_ids[0]} snapshot context")
           lines += [
               "- Refreshed current player, fixture and gameweek context from the live FPL API",
               "- Passed data-health validation, the real-data smoke check and the "
               f"test suite in the [scheduled refresh run]({os.environ['RUN_URL']})",
+              "  - The same run squash-merges this PR automatically, or enables "
+              "auto-merge if branch protection blocks an immediate merge",
           ]
-          if os.environ["HAS_PAT"] != "true":
-              lines.append(
-                  "  - PRs opened with the default workflow token do not trigger CI, "
-                  "so close and reopen this PR to run the CI workflows"
-              )
           subject = " and ".join(parts) or f"{season} snapshots"
           Path(os.environ["RUNNER_TEMP"], "data-refresh-pr.md").write_text(
               "\n".join(lines) + "\n"
@@ -131,6 +137,7 @@ jobs:
       # Force-update one fixed branch so a later run refreshes the open PR
       # instead of opening a duplicate.
       - name: Open or update the refresh PR
+        id: create-pr
         if: steps.refresh.outcome == 'success'
         uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
@@ -143,3 +150,36 @@ jobs:
           commit-message: ${{ steps.summary.outputs.title }}
           title: ${{ steps.summary.outputs.title }}
           body-path: ${{ runner.temp }}/data-refresh-pr.md
+
+      # Earlier steps already validated this data, so merge it without review.
+      # Use auto-merge only when branch protection blocks the merge, because
+      # GitHub rejects auto-merge on a PR that is already mergeable.
+      - name: Merge the validated refresh PR
+        if: >-
+          steps.create-pr.outputs.pull-request-number != '' &&
+          steps.create-pr.outputs.pull-request-operation != 'closed'
+        env:
+          GH_TOKEN: ${{ secrets.DATA_REFRESH_TOKEN || secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ steps.create-pr.outputs.pull-request-number }}
+          HEAD_SHA: ${{ steps.create-pr.outputs.pull-request-head-sha }}
+        run: |
+          # GitHub reports UNKNOWN while it computes mergeability in the
+          # background, so poll briefly for a settled state.
+          for _ in {1..12}; do
+            merge_state=$(gh pr view "$PR_NUMBER" --json mergeStateStatus --jq .mergeStateStatus)
+            [[ "$merge_state" != "UNKNOWN" ]] && break
+            sleep 5
+          done
+          echo "PR #$PR_NUMBER merge state: $merge_state"
+
+          merge_args=(--squash --delete-branch --match-head-commit "$HEAD_SHA")
+          case "$merge_state" in
+            BLOCKED | BEHIND)
+              gh pr merge "$PR_NUMBER" --auto "${merge_args[@]}"
+              echo "::warning::PR #$PR_NUMBER is $merge_state, so auto-merge is enabled but it has not merged yet."
+              ;;
+            *)
+              # Let gh fail the step on conflicts or any other refusal.
+              gh pr merge "$PR_NUMBER" "${merge_args[@]}"
+              ;;
+          esac

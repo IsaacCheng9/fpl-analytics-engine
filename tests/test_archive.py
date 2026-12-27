@@ -1006,3 +1006,138 @@ def test_archive_rejects_invalid_player_snapshots(
     with pytest.raises(ValueError, match=message):
         archive.archive_season(tmp_path, bootstrap=player_archive, enrich=False)
     assert not list(tmp_path.iterdir())
+
+
+def test_needs_season_refresh_detects_new_preseason_and_missing_raw_files(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    preseason_events = [
+        {
+            "id": 1,
+            "deadline_time": "2027-08-14T17:30:00Z",
+            "finished": False,
+            "data_checked": False,
+        },
+        {
+            "id": 2,
+            "deadline_time": "2027-08-21T17:30:00Z",
+            "finished": False,
+            "data_checked": False,
+        },
+    ]
+
+    # Newly launched preseason: directory does not exist yet -> stale=True.
+    assert archive.needs_season_refresh(tmp_path, preseason_events) == (
+        "2027-28",
+        0,
+        0,
+        True,
+    )
+
+    # Archive the preseason snapshot (all 5 raw files, empty history).
+    bootstrap = {
+        **_enrichable_bootstrap(),
+        "events": preseason_events,
+    }
+    monkeypatch.setattr(app, "get_fixtures", _fixtures)
+    archive.archive_season(tmp_path / "2027-28", bootstrap=bootstrap)
+
+    # Already-archived preseason with all raw files -> stale=False.
+    assert archive.needs_season_refresh(tmp_path, preseason_events) == (
+        "2027-28",
+        0,
+        0,
+        False,
+    )
+
+    # Removing any required raw snapshot marks the season stale again.
+    (tmp_path / "2027-28" / "players.parquet").unlink()
+    assert archive.needs_season_refresh(tmp_path, preseason_events) == (
+        "2027-28",
+        0,
+        0,
+        True,
+    )
+
+
+def test_needs_season_refresh_detects_new_finalised_gameweek(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    preseason_events = [
+        {
+            "id": 1,
+            "deadline_time": "2027-08-14T17:30:00Z",
+            "finished": False,
+            "data_checked": False,
+        },
+        {
+            "id": 2,
+            "deadline_time": "2027-08-21T17:30:00Z",
+            "finished": False,
+            "data_checked": False,
+        },
+    ]
+    bootstrap = {
+        **_enrichable_bootstrap(),
+        "events": preseason_events,
+    }
+    monkeypatch.setattr(app, "get_fixtures", _fixtures)
+    monkeypatch.setattr(archive.time, "sleep", lambda _seconds: None)
+    archive.archive_season(tmp_path / "2027-28", bootstrap=bootstrap)
+
+    # GW1 finishes and is data-checked -> stale=True.
+    gw1_events = [
+        {**preseason_events[0], "finished": True, "data_checked": True},
+        preseason_events[1],
+    ]
+    assert archive.needs_season_refresh(tmp_path, gw1_events) == (
+        "2027-28",
+        0,
+        1,
+        True,
+    )
+
+    # Archive GW1 -> up to date (stale=False).
+    monkeypatch.setattr(app, "get_player_history", lambda _eid: [_history_row(1, 12)])
+    archive.archive_season(
+        tmp_path / "2027-28",
+        bootstrap={**bootstrap, "events": gw1_events},
+    )
+    assert archive.needs_season_refresh(tmp_path, gw1_events) == (
+        "2027-28",
+        1,
+        1,
+        False,
+    )
+
+    # Finished but unchecked GW2 stays non-stale until data_checked is True.
+    gw2_unchecked = [
+        gw1_events[0],
+        {**preseason_events[1], "finished": True, "data_checked": False},
+    ]
+    assert archive.needs_season_refresh(tmp_path, gw2_unchecked) == (
+        "2027-28",
+        1,
+        1,
+        False,
+    )
+
+    gw2_checked = [
+        gw1_events[0],
+        {**preseason_events[1], "finished": True, "data_checked": True},
+    ]
+    assert archive.needs_season_refresh(tmp_path, gw2_checked) == (
+        "2027-28",
+        1,
+        2,
+        True,
+    )
+
+    # Missing enriched.parquet after GW1 is archived also triggers a refresh.
+    (tmp_path / "2027-28" / "enriched.parquet").unlink()
+    assert archive.needs_season_refresh(tmp_path, gw1_events) == (
+        "2027-28",
+        1,
+        1,
+        True,
+    )

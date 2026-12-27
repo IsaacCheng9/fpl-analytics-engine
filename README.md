@@ -517,9 +517,10 @@ The full refresh archives the live season, backfills earlier ones, then runs the
 data-health and smoke checks. It works on a temporary copy and replaces `data/`
 only if every step passes. Run one refresh at a time.
 
-The daily `Data Refresh` GitHub Actions workflow does the same for the live
-season when FPL finalises a new gameweek, then runs the tests and opens or
-updates a pull request. Use its `force` input to refresh without a new gameweek.
+The `Data Refresh` GitHub Actions workflow checks three times a day and does the
+same for the live season when FPL finalises a new gameweek or launches a new
+season. It then runs the tests and opens and merges a pull request. Use its
+`force` input to refresh without a new gameweek.
 
 ### Validating Data
 
