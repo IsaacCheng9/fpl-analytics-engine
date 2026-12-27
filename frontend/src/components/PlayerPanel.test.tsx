@@ -584,6 +584,18 @@ test("exposes dialog semantics and closes on Escape", async () => {
 	expect(dialog).toHaveAttribute("aria-modal", "true");
 	fireEvent.keyDown(document, { key: "Escape" });
 	expect(onClose).toHaveBeenCalledTimes(1);
+
+	const table = await within(dialog).findByRole("region", {
+		name: `${currentSeason} Gameweek Table`,
+	});
+	table.focus();
+	fireEvent.keyDown(table, { key: "Tab" });
+	expect(within(dialog).getByRole("button", { name: "Close" })).toHaveFocus();
+	fireEvent.keyDown(document.activeElement as Element, {
+		key: "Tab",
+		shiftKey: true,
+	});
+	expect(table).toHaveFocus();
 });
 
 test("shows upcoming fixture strip on live season and match context or dashes by season", async () => {

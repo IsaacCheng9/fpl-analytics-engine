@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeftRight } from "lucide-react";
-import { Fragment, useEffect, useMemo, useRef } from "react";
+import { Fragment, useMemo } from "react";
 import {
 	ApiError,
 	type ClubForm,
@@ -8,6 +8,7 @@ import {
 	type DefconProbabilityPlayer,
 	type FormPlayer,
 } from "../api";
+import { useModalDialog } from "../hooks/useModalDialog";
 import {
 	buildCompareRows,
 	type CompareRow,
@@ -216,28 +217,7 @@ export function PlayerComparePanel({
 		contextError ||
 		(leftFatalError && leftQuery.data === undefined) ||
 		(rightFatalError && rightQuery.data === undefined);
-	const dialogRef = useRef<HTMLDivElement>(null);
-	const onCloseRef = useRef(onClose);
-	onCloseRef.current = onClose;
-
-	useEffect(() => {
-		const previousFocus =
-			document.activeElement instanceof HTMLElement
-				? document.activeElement
-				: null;
-		dialogRef.current?.focus();
-
-		function onKeyDown(event: KeyboardEvent) {
-			if (event.key === "Escape" && !event.defaultPrevented) {
-				onCloseRef.current();
-			}
-		}
-		document.addEventListener("keydown", onKeyDown);
-		return () => {
-			document.removeEventListener("keydown", onKeyDown);
-			previousFocus?.focus();
-		};
-	}, []);
+	const dialogRef = useModalDialog(onClose);
 
 	return (
 		<div className="fixed inset-0 z-40 overflow-y-auto p-4">

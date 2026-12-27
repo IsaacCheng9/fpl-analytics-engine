@@ -390,6 +390,26 @@ test("swaps left and right players", async () => {
 	expect(headers[2]).toHaveTextContent("Mbeumo");
 });
 
+test("traps Tab inside the dialog", async () => {
+	renderCompare();
+	const dialog = await screen.findByRole("dialog", { name: "Compare Players" });
+	const lastButton = await within(dialog).findByRole("button", {
+		name: "Saka",
+	});
+	const close = within(dialog).getByRole("button", { name: "Close" });
+
+	close.focus();
+	fireEvent.keyDown(close, { key: "Tab", shiftKey: true });
+	expect(dialog).toContainElement(document.activeElement as HTMLElement);
+	expect(close).not.toHaveFocus();
+	expect(
+		lastButton.compareDocumentPosition(document.activeElement as Element) &
+			Node.DOCUMENT_POSITION_PRECEDING,
+	).toBe(0);
+	fireEvent.keyDown(document.activeElement as Element, { key: "Tab" });
+	expect(close).toHaveFocus();
+});
+
 test("disables Swap when only one player is selected", () => {
 	renderCompare({ leftElement: 1, rightElement: null });
 	expect(screen.getByRole("button", { name: "Swap" })).toBeDisabled();
