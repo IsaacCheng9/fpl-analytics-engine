@@ -6,7 +6,6 @@ import {
 	MIN_FORMATION_COUNT,
 	playerName,
 	playerPosition,
-	playerTeam,
 	type SquadInsightRow,
 	type SquadMetric,
 	squadMetric,
@@ -174,7 +173,7 @@ function nextFreeTransfers(
 function clubLimitWarnings(rows: readonly SquadInsightRow[]): string[] {
 	const counts = new Map<string, number>();
 	for (const row of rows) {
-		const team = playerTeam(row);
+		const team = row.current?.team_name ?? row.pick.team_name;
 		if (team !== null) {
 			counts.set(team, (counts.get(team) ?? 0) + 1);
 		}

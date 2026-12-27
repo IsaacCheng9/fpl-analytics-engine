@@ -277,6 +277,29 @@ describe("compareTransferScenarios", () => {
 		expect(compare(8)).toEqual([]);
 	});
 
+	test("falls back to pick team name when current context omits it", () => {
+		const squad = makeSquad({
+			3: { team: "Arsenal" },
+			4: { team: "Arsenal" },
+			8: { team: "Arsenal" },
+		});
+		const partialCurrent = squad.map((row) =>
+			row.pick.element === 8 && row.current
+				? { ...row, current: { ...row.current, team_name: null } }
+				: row,
+		);
+		const arrival = makeRow(100, { team: "Arsenal" });
+		const { planned } = compareTransferScenarios({
+			...base,
+			squadRows: partialCurrent,
+			transfers: [plan(partialCurrent, 9, arrival)],
+		});
+
+		expect(planned?.warnings).toEqual([
+			"Arsenal would have 4 players (limit 3).",
+		]);
+	});
+
 	test("falls back to projected xGI for both scenarios", () => {
 		const squad = makeSquad();
 		const transfers = [
