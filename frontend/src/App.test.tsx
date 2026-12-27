@@ -4271,6 +4271,32 @@ test("keeps the replacement budget when applying a filter preset", async () => {
 	expect(screen.getByRole("status")).toBeInTheDocument();
 });
 
+test("preserves a restored replacement budget when a preset is clicked before squad context loads", async () => {
+	vi.mocked(fetch).mockImplementation((input) => {
+		if (String(input).includes("/players/current-context")) {
+			return new Promise<Response>(() => {});
+		}
+		return mockApiFetch(input);
+	});
+	window.history.replaceState(
+		null,
+		"",
+		"/?fpl_team=123&bank=0&squad=not-owned&position=MID&max_price=6&replace=2&sell=6",
+	);
+	render(withProviders(<App />));
+	await screen.findByRole("table");
+	expect(screen.queryByRole("status")).not.toBeInTheDocument();
+	openMoreFilters();
+
+	for (const name of ["Nailed Starters", "Value Attack"]) {
+		fireEvent.click(screen.getByRole("button", { name }));
+		expect(screen.getByLabelText("Max Price")).toHaveValue(6);
+		expect(new URLSearchParams(window.location.search).get("max_price")).toBe(
+			"6",
+		);
+	}
+});
+
 test.each([
 	[
 		"the position filter changes",

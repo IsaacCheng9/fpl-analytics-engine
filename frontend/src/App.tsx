@@ -490,7 +490,12 @@ export default function App() {
 		// active replacement search within its budget.
 		const threats = defaultAttackingThreatFilters();
 		const transfers = defaultTransferFilters();
-		const budget = replacingPlayer?.maxPrice ?? null;
+		const budget =
+			replacingPlayer !== null
+				? (replacingPlayer.maxPrice ?? null)
+				: replaceElement !== null && !isReplacementAbandoned
+					? transferFilters.maxPrice
+					: null;
 		transfers.maxPrice = budget;
 		if (preset === "nailed") {
 			transfers.minMinsPerAppearance = 70;
