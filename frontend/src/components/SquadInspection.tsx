@@ -36,6 +36,16 @@ import {
 	squadMetric,
 } from "../lib/squadInsights";
 import {
+	actionableNextFdr,
+	nextSquadSortState,
+	type SquadFlag,
+	type SquadOverviewRow,
+	type SquadSortColumn,
+	type SquadSortState,
+	sortSquadOverviewSections,
+	squadAriaSort,
+} from "../lib/squadOverviewSort";
+import {
 	parseOptionalInputNumber,
 	roundTo1Decimal,
 	SQUAD_BANK_MAX,
@@ -67,19 +77,7 @@ export type ReplacementRequest = {
 	maxPrice?: number;
 };
 
-type SquadInspectionRow = {
-	pick: FplTeamPick;
-	form?: FormPlayer;
-	current?: CurrentPlayerContext;
-	defcon?: DefconProbabilityPlayer;
-	flags: SquadFlag[];
-};
-
-type SquadFlag = {
-	label: string;
-	tone: "good" | "neutral" | "risk" | "watch";
-	title?: string;
-};
+type SquadInspectionRow = SquadOverviewRow;
 
 type SquadSummary = {
 	metric: SquadMetric;
@@ -92,7 +90,46 @@ type SquadSummary = {
 	fdrCount: number;
 };
 
-const TABLE_COLUMN_COUNT = 18;
+type SquadTableColumnDef = {
+	key: SquadSortColumn;
+	label: string;
+	align?: "right";
+	title?: string;
+};
+
+const SQUAD_TABLE_COLUMNS: readonly SquadTableColumnDef[] = [
+	{ key: "player", label: "Player" },
+	{ key: "position", label: "Pos" },
+	{ key: "team", label: "Team" },
+	{ key: "price", label: "Price" },
+	{
+		key: "fixtures",
+		label: "Fixtures",
+		title: "Upcoming fixture run, sorted by average FDR",
+	},
+	{ key: "fdr", label: "FDR", align: "right" },
+	{
+		key: "projected_xgi",
+		label: "Projected xGI",
+		title: "Expected xGI per match, before scaling for doubles or blanks",
+	},
+	{ key: "est_xgi90", label: "Est. xGI/90" },
+	{ key: "window_xgi90", label: "Window xGI/90" },
+	{ key: "season_xgi90", label: "Season xGI/90" },
+	{ key: "window_xg90", label: "Window xG/90" },
+	{ key: "window_xa90", label: "Window xA/90" },
+	{ key: "mins_per_app", label: "Mins/App" },
+	{ key: "start_rate", label: "Start %" },
+	{ key: "defcon_prob", label: "P(Hit | 60+ Mins)" },
+	{ key: "ownership", label: "Owned %" },
+	{
+		key: "flags",
+		label: "Flags",
+		title: "Squad risk and upside flags, sorted by severity",
+	},
+];
+
+const TABLE_COLUMN_COUNT = SQUAD_TABLE_COLUMNS.length + 1;
 
 const flagClass: Record<SquadFlag["tone"], string> = {
 	good: "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-300",
@@ -176,33 +213,6 @@ function buildReplacementRequest(
 		request.maxPrice = roundTo1Decimal(sellingPrice + normalizedBank);
 	}
 	return request;
-}
-
-function actionableNextFdr(
-	current: CurrentPlayerContext | undefined,
-	nextGw: number | null,
-): number | null {
-	if (!current) {
-		return null;
-	}
-	if (nextGw !== null) {
-		const nextGwFixtures = (current.next_fixtures ?? []).filter(
-			(fixture) => fixture.gw === nextGw && Number.isFinite(fixture.fdr),
-		);
-		if (nextGwFixtures.length > 0) {
-			return (
-				nextGwFixtures.reduce((sum, fixture) => sum + fixture.fdr, 0) /
-				nextGwFixtures.length
-			);
-		}
-		if (current.next_fixture_gw !== nextGw) {
-			return null;
-		}
-	}
-	return typeof current.next_fdr === "number" &&
-		Number.isFinite(current.next_fdr)
-		? current.next_fdr
-		: null;
 }
 
 function summarizeSquad(
@@ -760,6 +770,7 @@ function SquadSectionBody({
 	title,
 	rows,
 	isBench,
+	benchSlots,
 	bank,
 	nextGw,
 	stripStartGw,
@@ -770,6 +781,7 @@ function SquadSectionBody({
 	title: string;
 	rows: SquadInspectionRow[];
 	isBench: boolean;
+	benchSlots?: ReadonlyMap<number, number>;
 	bank: number;
 	nextGw: number | null;
 	stripStartGw: number | undefined;
@@ -812,11 +824,12 @@ function SquadSectionBody({
 					row.pick.selling_price,
 				);
 				// Derive bench slot from FPL's 12-15 squad_position so partial benches
-				// preserve true auto-sub slots; fall back to display index otherwise.
+				// and sorted views preserve true auto-sub slots.
 				const benchSlot =
-					row.pick.squad_position >= 12
+					benchSlots?.get(row.pick.element) ??
+					(row.pick.squad_position >= 12
 						? row.pick.squad_position - 11
-						: index + 1;
+						: index + 1);
 				return (
 					<tr
 						key={row.pick.element}
@@ -981,63 +994,128 @@ function SquadTable({
 	onPlayerClick: (element: number) => void;
 	onFindReplacement: (request: ReplacementRequest) => void;
 }) {
+	const [sort, setSort] = useState<SquadSortState>(null);
+
 	if (startingRows.length === 0 && benchRows.length === 0) {
 		return null;
 	}
 
+	const benchSlots = new Map<number, number>(
+		benchRows.map((row, index) => [
+			row.pick.element,
+			row.pick.squad_position >= 12 ? row.pick.squad_position - 11 : index + 1,
+		]),
+	);
+	const { startingRows: displayedStartingRows, benchRows: displayedBenchRows } =
+		sortSquadOverviewSections(startingRows, benchRows, sort, {
+			nextGw,
+			stripStartGw,
+			stripEndGw,
+		});
+	const activeColumn =
+		sort !== null
+			? SQUAD_TABLE_COLUMNS.find((column) => column.key === sort.column)
+			: undefined;
+
 	return (
-		<div className="overflow-x-auto rounded-md border border-zinc-200 dark:border-zinc-800">
-			<table className="w-full min-w-max border-collapse text-sm">
-				<thead className="bg-zinc-100 text-left text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
-					<tr>
-						<th className="px-3 py-2 font-medium">Player</th>
-						<th className="px-3 py-2 font-medium">Pos</th>
-						<th className="px-3 py-2 font-medium">Team</th>
-						<th className="px-3 py-2 font-medium">Price</th>
-						<th className="px-3 py-2 font-medium">Fixtures</th>
-						<th className="px-3 py-2 text-right font-medium">FDR</th>
-						<th
-							title="Expected xGI per match, before scaling for doubles or blanks"
-							className="px-3 py-2 font-medium"
+		<div className="space-y-2">
+			<div className="flex min-h-7 flex-wrap items-center justify-between gap-2">
+				<h3 className="font-semibold text-xs text-zinc-700 uppercase tracking-wide dark:text-zinc-200">
+					Squad Overview
+				</h3>
+				{sort !== null ? (
+					<div className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+						<span>
+							Sorted by{" "}
+							<span className="font-medium text-zinc-700 dark:text-zinc-200">
+								{activeColumn?.label ?? sort.column}
+							</span>{" "}
+							({sort.direction === "asc" ? "ascending" : "descending"})
+						</span>
+						<button
+							type="button"
+							className="cursor-pointer rounded-md border border-zinc-300 bg-white px-2 py-1 font-medium text-xs text-zinc-700 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+							onClick={() => setSort(null)}
 						>
-							Projected xGI
-						</th>
-						<th className="px-3 py-2 font-medium">Est. xGI/90</th>
-						<th className="px-3 py-2 font-medium">Window xGI/90</th>
-						<th className="px-3 py-2 font-medium">Season xGI/90</th>
-						<th className="px-3 py-2 font-medium">Window xG/90</th>
-						<th className="px-3 py-2 font-medium">Window xA/90</th>
-						<th className="px-3 py-2 font-medium">Mins/App</th>
-						<th className="px-3 py-2 font-medium">Start %</th>
-						<th className="px-3 py-2 font-medium">P(Hit | 60+ Mins)</th>
-						<th className="px-3 py-2 font-medium">Owned %</th>
-						<th className="px-3 py-2 font-medium">Flags</th>
-						<th className="px-3 py-2 font-medium">Action</th>
-					</tr>
-				</thead>
-				<SquadSectionBody
-					title="Starting XI"
-					rows={startingRows}
-					isBench={false}
-					bank={bank}
-					nextGw={nextGw}
-					stripStartGw={stripStartGw}
-					stripEndGw={stripEndGw}
-					onPlayerClick={onPlayerClick}
-					onFindReplacement={onFindReplacement}
-				/>
-				<SquadSectionBody
-					title="Bench"
-					rows={benchRows}
-					isBench={true}
-					bank={bank}
-					nextGw={nextGw}
-					stripStartGw={stripStartGw}
-					stripEndGw={stripEndGw}
-					onPlayerClick={onPlayerClick}
-					onFindReplacement={onFindReplacement}
-				/>
-			</table>
+							Reset order
+						</button>
+					</div>
+				) : null}
+			</div>
+			<div className="overflow-x-auto rounded-md border border-zinc-200 dark:border-zinc-800">
+				<table className="w-full min-w-max border-collapse text-sm">
+					<thead className="bg-zinc-100 text-left text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+						<tr>
+							{SQUAD_TABLE_COLUMNS.map((column) => {
+								const ariaSort = squadAriaSort(sort, column.key);
+								const activeDirection =
+									sort !== null && sort.column === column.key
+										? sort.direction
+										: null;
+								return (
+									<th
+										key={column.key}
+										scope="col"
+										aria-sort={ariaSort}
+										title={column.title}
+										className={`p-0 font-medium ${column.align === "right" ? "text-right" : ""}`}
+									>
+										<button
+											type="button"
+											className={`flex w-full cursor-pointer select-none items-center gap-1 px-3 py-2 font-medium hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-sky-500 focus-visible:-outline-offset-2 dark:hover:text-zinc-100 ${
+												column.align === "right"
+													? "justify-end text-right"
+													: "text-left"
+											}`}
+											onClick={() =>
+												setSort((current) =>
+													nextSquadSortState(current, column.key),
+												)
+											}
+										>
+											<span>{column.label}</span>
+											{activeDirection !== null ? (
+												<span
+													aria-hidden="true"
+													className="text-zinc-400 dark:text-zinc-500"
+												>
+													{activeDirection === "asc" ? "^" : "v"}
+												</span>
+											) : null}
+										</button>
+									</th>
+								);
+							})}
+							<th scope="col" className="px-3 py-2 font-medium">
+								Action
+							</th>
+						</tr>
+					</thead>
+					<SquadSectionBody
+						title="Starting XI"
+						rows={displayedStartingRows}
+						isBench={false}
+						bank={bank}
+						nextGw={nextGw}
+						stripStartGw={stripStartGw}
+						stripEndGw={stripEndGw}
+						onPlayerClick={onPlayerClick}
+						onFindReplacement={onFindReplacement}
+					/>
+					<SquadSectionBody
+						title="Bench"
+						rows={displayedBenchRows}
+						isBench={true}
+						benchSlots={benchSlots}
+						bank={bank}
+						nextGw={nextGw}
+						stripStartGw={stripStartGw}
+						stripEndGw={stripEndGw}
+						onPlayerClick={onPlayerClick}
+						onFindReplacement={onFindReplacement}
+					/>
+				</table>
+			</div>
 		</div>
 	);
 }
