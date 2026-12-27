@@ -201,16 +201,16 @@ class FormPlayer(PlayerContext):
         default=None,
         description=(
             "Expected FPL points summed over fixtures in the next three "
-            "gameweeks starting at expected_points_gw, or null when no "
-            "fixtures exist in that window."
+            "gameweeks starting at the next planning gameweek (or "
+            "as_of_gw + 1), or null when no fixtures exist in that window."
         ),
     )
     expected_points_5gw: float | None = Field(
         default=None,
         description=(
             "Expected FPL points summed over fixtures in the next five "
-            "gameweeks starting at expected_points_gw, or null when no "
-            "fixtures exist in that window."
+            "gameweeks starting at the next planning gameweek (or "
+            "as_of_gw + 1), or null when no fixtures exist in that window."
         ),
     )
     window_xg90_per_million: float | None

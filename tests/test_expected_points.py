@@ -422,3 +422,127 @@ def test_backtest_expected_points_multi_gw_horizon_and_point_in_time() -> None:
     ).is_empty()
     with pytest.raises(ValueError, match="horizon must be at least 1"):
         expected_points.backtest_expected_points(history, horizon=0)
+
+
+def test_backtest_defcon_incremental_calibration_matches_reference_and_pit() -> None:
+    rows = []
+    for round_ in range(1, 11):
+        team_h = 1 if round_ % 2 == 1 else 2
+        team_a = 2 if team_h == 1 else 1
+        for team in (1, 2):
+            was_home = team == team_h
+            for index, position in enumerate(("GK", "DEF", "MID", "FWD")):
+                attacks = position in ("MID", "FWD")
+                threshold = 10 if position == "DEF" else 12
+                if position == "GK":
+                    contribution = 0
+                    defcon_hit: bool | None = None
+                else:
+                    # Vary counts across rounds, players, and venues so both
+                    # hits and misses populate the calibration buckets.
+                    offset = (round_ + team + index) % 5 - 2
+                    venue_boost = 2 if (position == "DEF" and not was_home) else 0
+                    contribution = threshold + offset + venue_boost
+                    defcon_hit = contribution >= threshold
+                rows.append(
+                    {
+                        "element": team * 10 + index,
+                        "code": team * 10 + index,
+                        "round": round_,
+                        "fixture": round_,
+                        "team": team,
+                        "team_h": team_h,
+                        "team_a": team_a,
+                        "was_home": was_home,
+                        "kickoff_time": f"2025-08-{round_:02d}T15:00:00Z",
+                        "minutes": 90,
+                        "total_points": index + (2 if defcon_hit else 0),
+                        "value": 50,
+                        "expected_goals": 0.4 if attacks else 0.0,
+                        "expected_assists": 0.1 if attacks else 0.0,
+                        "expected_goal_involvements": 0.5 if attacks else 0.0,
+                        "expected_goals_conceded": 1.0,
+                        "web_name": f"P{team}{index}",
+                        "position": position,
+                        "team_name": f"T{team}",
+                        "defcon_hit": defcon_hit,
+                        "defcon_threshold": None if position == "GK" else threshold,
+                        "defensive_contribution": contribution,
+                        "bonus": 0,
+                        "saves": 3 if position == "GK" else 0,
+                    }
+                )
+    history = pl.DataFrame(
+        rows,
+        schema_overrides={
+            "defcon_hit": pl.Boolean,
+            "defcon_threshold": pl.Int64,
+        },
+    )
+
+    scored = expected_points.backtest_expected_points(history, horizon=1)
+    assert scored["as_of_gw"].unique().sort().to_list() == [6, 7, 8, 9]
+
+    played = history.select(
+        pl.col("round").alias("event"), "team_h", "team_a", "fixture"
+    ).unique("fixture")
+    venues = (
+        history.select("element")
+        .unique()
+        .join(pl.DataFrame({"was_home": [True, False]}), how="cross")
+    )
+
+    for as_of_gw in (6, 7, 8, 9):
+        schedule = expected_points.horizon_schedule(played, as_of_gw + 1, 1)
+        ref_defcon = defcon.calibrated_defcon_count_probabilities(
+            history.filter(pl.col("round") <= as_of_gw),
+            as_of_gw,
+            min_minutes=expected_points.FULL_APPEARANCE_MINUTES,
+            include_binary=False,
+            venues=venues,
+        )
+        reference = _points(
+            expected_points.compute_expected_points(
+                history, as_of_gw, schedule, defcon_probabilities=ref_defcon
+            )
+        )
+        without_defcon = _points(
+            expected_points.compute_expected_points(history, as_of_gw, schedule)
+        )
+        actual = {
+            row["element"]: row["expected_points"]
+            for row in scored.filter(pl.col("as_of_gw") == as_of_gw).to_dicts()
+        }
+        assert actual == pytest.approx(reference)
+        # Outfielders should gain positive expected points from DefCon.
+        assert any(
+            actual[element] > without_defcon[element] + 1e-3 for element in (11, 21)
+        )
+
+    # Mutating DefCon inputs and venue flags after as_of_gw=7 must not alter
+    # GW6 or GW7 projections.
+    mutated = history.with_columns(
+        pl.when((pl.col("round") > 7) & pl.col("defcon_hit").is_not_null())
+        .then(~pl.col("defcon_hit"))
+        .otherwise("defcon_hit")
+        .alias("defcon_hit"),
+        pl.when(pl.col("round") > 7)
+        .then(25)
+        .otherwise("defensive_contribution")
+        .alias("defensive_contribution"),
+        pl.when(pl.col("round") > 7)
+        .then(~pl.col("was_home"))
+        .otherwise("was_home")
+        .alias("was_home"),
+    )
+    mutated_scored = expected_points.backtest_expected_points(mutated, horizon=1)
+    for as_of_gw in (6, 7):
+        before = {
+            row["element"]: row["expected_points"]
+            for row in scored.filter(pl.col("as_of_gw") == as_of_gw).to_dicts()
+        }
+        after = {
+            row["element"]: row["expected_points"]
+            for row in mutated_scored.filter(pl.col("as_of_gw") == as_of_gw).to_dicts()
+        }
+        assert after == pytest.approx(before)
