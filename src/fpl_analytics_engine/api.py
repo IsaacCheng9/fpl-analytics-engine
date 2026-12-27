@@ -2071,13 +2071,15 @@ def _attach_expected_points(
     target_gw: int,
     window: int,
     live_players: pl.DataFrame | None = None,
+    element_codes: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
     """Attach each player's expected points for ``target_gw``.
 
     Pass ``live_players`` only for the live view. It moves transferred players
-    to their current club, and players ruled out by the ``status`` and chance
-    of playing already on ``table`` then score zero. Both columns are null
-    when the gameweek has no known fixtures.
+    to their current club unless both sides carry positive ``code`` values that
+    disagree, and players ruled out by the ``status`` and chance of playing
+    already on ``table`` then score zero. Both columns are null when the
+    gameweek has no known fixtures.
     """
     schedule = expected_points.gameweek_schedule(fixtures_data, target_gw)
     if schedule.is_empty() or "team" not in history.columns:
@@ -2087,8 +2089,19 @@ def _attach_expected_points(
         )
     live_teams = None
     if live_players is not None and {"id", "team"}.issubset(live_players.columns):
-        live_teams = live_players.select(
-            pl.col("id").cast(pl.Int64).alias("element"), pl.col("team").cast(pl.Int64)
+        raw_live_teams = (
+            live_players.select(
+                pl.col("id").cast(pl.Int64).alias("element"),
+                _optional_code_col(live_players, "code", alias="_live_code"),
+                pl.col("team").cast(pl.Int64),
+            )
+            .filter(pl.col("element").is_not_null())
+            .unique(subset=["element"], keep="last")
+        )
+        live_teams = (
+            _with_base_code(raw_live_teams, element_codes)
+            .filter(_live_code_matches())
+            .select("element", "team")
         )
     projected = expected_points.compute_expected_points(
         history,
@@ -2189,6 +2202,7 @@ def players_form(
         max(gw + 1, planning_gw or 0),
         window,
         live_players=players if is_live else None,
+        element_codes=element_codes,
     )
     return [FormPlayer(**row) for row in flagged.select(FORM_COLUMNS).to_dicts()]
 

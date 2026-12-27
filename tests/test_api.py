@@ -5960,3 +5960,132 @@ def test_default_app_serves_preseason_archive_with_empty_history(
         api._clear_live_bootstrap_cache()
         for fn in caches:
             fn.cache_clear()
+
+
+def test_form_expected_points_ignores_live_club_on_code_mismatch(
+    points_client: TestClient,
+) -> None:
+    history = _expected_points_history().with_columns(
+        pl.when(pl.col("element") == 1).then(1001).otherwise(1002).alias("code")
+    )
+    api.app.dependency_overrides[api.get_history] = lambda: history
+    baseline = _expected_points(points_client)[1]
+    assert baseline[0] == 5
+    assert baseline[1] > 0
+
+    # A colliding live row for element 1 (different code, club 30 with no GW5
+    # fixture, and injured status) must not override the player's club or xPts.
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame(
+        {
+            "id": [1],
+            "code": [9999],
+            "team": [30],
+            "status": ["i"],
+            "chance_of_playing_next_round": [0],
+        }
+    )
+    assert _expected_points(points_client)[1] == (5, pytest.approx(baseline[1]))
+
+    # Matching code still moves the player to the new club and zeroes blank GW5.
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame(
+        {"id": [1], "code": [1001], "team": [30], "status": ["a"]}
+    )
+    assert _expected_points(points_client)[1] == (5, 0.0)
+
+
+def test_reconcile_live_snapshot_preserves_cost_change_start_for_selling_prices(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    disk = pl.DataFrame(
+        {
+            "id": [1, 2],
+            "code": [1001, 1002],
+            "web_name": ["Riser", "Faller"],
+            "element_type": [3, 3],
+            "team": [10, 20],
+            "now_cost": [82, 58],
+            "cost_change_start": [2, -2],
+        }
+    )
+    # Element 1 matches disk code and updates price/cost_change_start (+4 from
+    # GW1 8.0m -> 8.4m, so GW1 selling price is 8.2m). Element 2 has a
+    # colliding code so reconciliation restores disk now_cost=58 and
+    # cost_change_start=-2 (GW1 6.0m -> 5.8m, selling price 5.8m).
+    live_payload = {
+        "events": [
+            {
+                "id": 1,
+                "deadline_time": "2025-08-15T17:30:00Z",
+                "is_current": True,
+                "is_next": False,
+            }
+        ],
+        "elements": [
+            {
+                "id": 1,
+                "code": 1001,
+                "web_name": "Riser",
+                "element_type": 3,
+                "team": 10,
+                "now_cost": 84,
+                "cost_change_start": 4,
+            },
+            {
+                "id": 2,
+                "code": 9999,
+                "web_name": "Impostor",
+                "element_type": 3,
+                "team": 20,
+                "now_cost": 120,
+                "cost_change_start": 20,
+            },
+        ],
+    }
+
+    parsed = api._parse_bootstrap_players(live_payload, expected_season="2025-26")
+    assert parsed.sort("id")["cost_change_start"].to_list() == [4, 20]
+    reconciled = api._reconcile_live_snapshot_with_disk(parsed, disk).sort("id")
+    assert reconciled["cost_change_start"].to_list() == [4, -2]
+
+    monkeypatch.setattr(api, "_load_players_snapshot", lambda: disk)
+    del api.app.dependency_overrides[api.get_players_snapshot]
+    api.app.dependency_overrides[api.get_bootstrap_fetcher] = lambda: (
+        lambda: live_payload
+    )
+    api.app.dependency_overrides[api.get_entry_picks_fetcher] = lambda: (
+        lambda _entry_id, _gw: {
+            "picks": [
+                {
+                    "element": 1,
+                    "position": 1,
+                    "multiplier": 1,
+                    "is_captain": False,
+                    "is_vice_captain": False,
+                },
+                {
+                    "element": 2,
+                    "position": 2,
+                    "multiplier": 1,
+                    "is_captain": False,
+                    "is_vice_captain": False,
+                },
+            ]
+        }
+    )
+    api.app.dependency_overrides[api.get_entry_transfers_fetcher] = lambda: (
+        lambda _entry_id: []
+    )
+    api.app.dependency_overrides[api.get_entry_history_fetcher] = lambda: (
+        lambda _entry_id: {
+            "current": [{"event": 1, "event_transfers": 0}],
+            "chips": [],
+        }
+    )
+
+    body = client.get("/fpl-team/123", params={"event": 1}).json()
+    by_el = {pick["element"]: pick for pick in body["picks"]}
+    assert by_el[1]["purchase_price"] == pytest.approx(8.0)
+    assert by_el[1]["selling_price"] == pytest.approx(8.2)
+    assert by_el[2]["web_name"] == "Faller"
+    assert by_el[2]["purchase_price"] == pytest.approx(6.0)
+    assert by_el[2]["selling_price"] == pytest.approx(5.8)
