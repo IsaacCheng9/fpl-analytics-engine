@@ -274,9 +274,13 @@ Badges show availability, set-piece duties, and players one yellow card from a
 suspension. The card warning follows the Premier League cutoffs: five yellows
 within a club's first 19 matches, or ten within its first 32.
 
+Total minutes default to a floor that rises from zero at GW1 to 180 by GW5.
+Searching for a player by name ignores it, so substitutes can still be found.
+
 Green marks favourable values and red marks unfavourable ones, scaled across the
-whole league so that filtering never changes a colour. Context columns and
-recent player xG, xA, and xGI swings stay unshaded.
+whole league so that position, club, price, and search filters never change a
+colour. Player scales leave out those below the minutes floor. Context columns
+and recent player xG, xA, and xGI swings stay unshaded.
 
 ### Squad Inspection
 
