@@ -3577,6 +3577,39 @@ test("adds history entries for view changes but not for filter edits", async () 
 	expect(window.history.length).toBe(initialLength + 2);
 });
 
+test("preserves off-tab Attacking Form filters across browser back navigation", async () => {
+	render(withProviders(<App />));
+	await screen.findByText("Haaland");
+
+	openMoreFilters();
+	fireEvent.change(screen.getByLabelText("Min Window xGI/90"), {
+		target: { value: "0.3" },
+	});
+	expect(
+		new URLSearchParams(window.location.search).get("min_window_xgi90"),
+	).toBe("0.3");
+
+	fireEvent.click(screen.getByRole("tab", { name: "DefCon Form" }));
+	await screen.findByRole("table");
+	expect(window.location.search).toBe("?tab=defcon");
+
+	fireEvent.click(within(screen.getByRole("table")).getByText("Mbeumo"));
+	await screen.findByRole("dialog", { name: "Mbeumo" });
+	expect(window.location.search).toBe("?tab=defcon&player=1");
+
+	await goBack("?tab=defcon");
+	await waitFor(() => {
+		expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+	});
+
+	fireEvent.click(screen.getByRole("tab", { name: "Attacking Form" }));
+	await screen.findByRole("table");
+	expect(
+		new URLSearchParams(window.location.search).get("min_window_xgi90"),
+	).toBe("0.3");
+	expect(screen.getByLabelText("Min Window xGI/90")).toHaveValue(0.3);
+});
+
 test("steps back from Player Detail to Compare and from a replacement search to Squad View", async () => {
 	window.history.replaceState(null, "", "/?fpl_team=123&squad_view=1");
 	render(withProviders(<App />));

@@ -147,9 +147,79 @@ export const DEFAULT_URL_STATE: UrlState = {
 
 const SEASON_PATTERN = /^(\d{4})-(\d{2})$/;
 const MIN_EVIDENCE_SEASON_YEAR = 2023;
+const HISTORY_STATE_KEY = "fplUrlState";
 
 function isBrowser() {
 	return typeof window !== "undefined";
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+function isValidHistoryUrlState(value: unknown): value is UrlState {
+	if (!isRecord(value)) {
+		return false;
+	}
+	for (const key of Object.keys(DEFAULT_URL_STATE)) {
+		if (!(key in value)) {
+			return false;
+		}
+	}
+	const {
+		tab,
+		shortlist,
+		attackingMetrics,
+		attackingThreatFilters,
+		clubColumnVisibility,
+		transferFilters,
+	} = value;
+	if (
+		typeof tab !== "string" ||
+		!(tab in TAB_QUERY_VALUES) ||
+		!Array.isArray(shortlist) ||
+		!shortlist.every(
+			(element) =>
+				typeof element === "number" && Number.isInteger(element) && element > 0,
+		) ||
+		!isRecord(attackingMetrics) ||
+		!ATTACKING_METRICS.every(
+			(metric) => typeof attackingMetrics[metric] === "boolean",
+		) ||
+		!isRecord(attackingThreatFilters) ||
+		!ATTACKING_METRICS.every((metric) => {
+			const group = attackingThreatFilters[metric];
+			return (
+				isRecord(group) &&
+				ATTACKING_THREAT_PERIODS.every((period) => {
+					const threshold = group[period];
+					return (
+						threshold === null ||
+						(typeof threshold === "number" && Number.isFinite(threshold))
+					);
+				})
+			);
+		}) ||
+		!isRecord(clubColumnVisibility) ||
+		!CLUB_COLUMN_GROUPS.every(
+			(group) => typeof clubColumnVisibility[group] === "boolean",
+		) ||
+		!isRecord(transferFilters) ||
+		!Object.keys(DEFAULT_TRANSFER_FILTERS).every(
+			(key) => key in transferFilters,
+		)
+	) {
+		return false;
+	}
+	return true;
+}
+
+export function readHistoryUrlState(historyState: unknown): UrlState | null {
+	if (!isRecord(historyState)) {
+		return null;
+	}
+	const candidate = historyState[HISTORY_STATE_KEY];
+	return isValidHistoryUrlState(candidate) ? candidate : null;
 }
 
 function parseNumber(
@@ -614,12 +684,11 @@ export function writeUrlState(
 	const search = params.toString();
 	const nextUrl = `${window.location.pathname}${search ? `?${search}` : ""}${window.location.hash}`;
 	const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-	if (nextUrl !== currentUrl) {
-		if (push) {
-			window.history.pushState(null, "", nextUrl);
-		} else {
-			window.history.replaceState(null, "", nextUrl);
-		}
+	const historyState = { [HISTORY_STATE_KEY]: state };
+	if (push && nextUrl !== currentUrl) {
+		window.history.pushState(historyState, "", nextUrl);
+	} else {
+		window.history.replaceState(historyState, "", nextUrl);
 	}
 }
 
@@ -640,8 +709,11 @@ export function useUrlState(
 	const navigationRef = useRef(navigationKey(state));
 
 	useEffect(() => {
-		function restore() {
-			const next = readUrlState();
+		function restore(event: PopStateEvent) {
+			const next =
+				readHistoryUrlState(event.state) ??
+				readHistoryUrlState(window.history.state) ??
+				readUrlState();
 			// Mark the restored view as current so normalising its URL never pushes
 			// an entry and discards the forward history.
 			navigationRef.current = navigationKey(next);

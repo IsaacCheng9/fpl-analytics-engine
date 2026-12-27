@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, test } from "vitest";
 import { DEFAULT_PLAYER_WINDOW } from "./state";
-import { DEFAULT_URL_STATE, readUrlState, writeUrlState } from "./urlState";
+import {
+	DEFAULT_URL_STATE,
+	readHistoryUrlState,
+	readUrlState,
+	writeUrlState,
+} from "./urlState";
 
 beforeEach(() => {
 	window.history.replaceState(null, "", "/");
@@ -160,12 +165,13 @@ describe("urlState integer parsing and evidence season sync", () => {
 		}
 
 		for (const [query, replaceElement] of [
-			["replace=7", null],
-			["fpl_team=123&squad_view=1&replace=7", null],
-			["fpl_team=123&replace=0", null],
+			["replace=7&sell=6.4", null],
+			["fpl_team=123&squad_view=1&replace=7&sell=6.4", null],
+			["fpl_team=123&replace=0&sell=6.4", null],
 			["fpl_team=123&replace=7&sell=-1", 7],
+			["fpl_team=123&replace=7&sell=101", 7],
 		] as const) {
-			window.history.replaceState(null, "", `/?${query}&sell=101`);
+			window.history.replaceState(null, "", `/?${query}`);
 			expect(readUrlState()).toMatchObject({ replaceElement, sellPrice: null });
 		}
 	});
@@ -201,5 +207,34 @@ describe("urlState integer parsing and evidence season sync", () => {
 			window.history.replaceState(null, "", `/?fpl_team=123&bank=${invalid}`);
 			expect(readUrlState().squadBank).toBeNull();
 		}
+	});
+
+	test("stores a validated UrlState snapshot in history.state and rejects malformed snapshots", () => {
+		const stateWithOffTabFilter = {
+			...DEFAULT_URL_STATE,
+			tab: "defcon" as const,
+			attackingThreatFilters: {
+				...DEFAULT_URL_STATE.attackingThreatFilters,
+				xgi: { window: 0.3, season: null },
+			},
+		};
+		writeUrlState(stateWithOffTabFilter, { push: true });
+		expect(window.location.search).toBe("?tab=defcon");
+		expect(readHistoryUrlState(window.history.state)).toEqual(
+			stateWithOffTabFilter,
+		);
+
+		expect(readHistoryUrlState(null)).toBeNull();
+		expect(readHistoryUrlState({ fplUrlState: { tab: "form" } })).toBeNull();
+		expect(
+			readHistoryUrlState({
+				fplUrlState: { ...DEFAULT_URL_STATE, tab: "unknown" },
+			}),
+		).toBeNull();
+		expect(
+			readHistoryUrlState({
+				fplUrlState: { ...DEFAULT_URL_STATE, shortlist: ["1"] },
+			}),
+		).toBeNull();
 	});
 });
