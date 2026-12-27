@@ -147,6 +147,26 @@ FIXTURE_SNAPSHOT_SCHEMA: dict[str, type[pl.DataType]] = {
     "observed_at": pl.String,
 }
 
+# Point-in-time player context schema, keyed by completed gameweek and player.
+PLAYER_SNAPSHOT_SCHEMA: dict[str, type[pl.DataType]] = {
+    "as_of_gw": pl.Int64,
+    "observed_at": pl.String,
+    "ep_next_gw": pl.Int64,
+    "element": pl.Int64,
+    "code": pl.Int64,
+    "team": pl.Int64,
+    "now_cost": pl.Int64,
+    "selected_by_percent": pl.Float64,
+    "status": pl.String,
+    "chance_of_playing_next_round": pl.Int64,
+    "ep_next": pl.Float64,
+    "ep_this": pl.Float64,
+    "news": pl.String,
+    "penalties_order": pl.Int64,
+    "corners_and_indirect_freekicks_order": pl.Int64,
+    "direct_freekicks_order": pl.Int64,
+}
+
 
 def load_fixtures(data_dir: Path) -> pl.DataFrame:
     """Read the archived fixtures, or an empty frame if none are archived yet.
@@ -191,6 +211,46 @@ def load_fixture_snapshots(data_dir: Path) -> pl.DataFrame:
             pl.lit(None, dtype=pl.String).alias("observed_at")
         )
     return snapshots
+
+
+def load_player_snapshots(data_dir: Path) -> pl.DataFrame:
+    """Read point-in-time player snapshots, or an empty typed frame if absent.
+
+    Args:
+        data_dir: Directory holding the archived Parquet files.
+
+    Returns:
+        The player context records keyed by ``as_of_gw`` and ``element``, or
+        an empty frame with :data:`PLAYER_SNAPSHOT_SCHEMA`.
+    """
+    path = data_dir / "player_snapshots.parquet"
+    if not path.exists():
+        return pl.DataFrame(schema=PLAYER_SNAPSHOT_SCHEMA)
+    return pl.read_parquet(path)
+
+
+def player_snapshots_as_of(snapshots: pl.DataFrame, as_of_gw: int) -> pl.DataFrame:
+    """Return the player context captured for exactly ``as_of_gw``.
+
+    Never substitute another gameweek or the live player records, because
+    either could leak information published after the cutoff. Rows can still
+    postdate the next deadline when a refresh ran late, so filter for
+    ``ep_next_gw == as_of_gw + 1`` before using ``ep_next`` or treating rows
+    as pre-deadline context. Backfilled ``observed_at`` values record commit
+    timestamps rather than API fetch times, so prefer ``ep_next_gw`` over
+    timestamp comparisons.
+
+    Args:
+        snapshots: Archived observations from :func:`load_player_snapshots`.
+        as_of_gw: Point-in-time cutoff gameweek.
+
+    Returns:
+        The matching rows, or an empty typed frame when the gameweek was not
+        captured.
+    """
+    if "as_of_gw" not in snapshots.columns:
+        return pl.DataFrame(schema=PLAYER_SNAPSHOT_SCHEMA)
+    return snapshots.filter(pl.col("as_of_gw") == as_of_gw)
 
 
 def enrich_history(

@@ -145,8 +145,8 @@ def archive_season(
 
     Returns:
         A mapping of dataset name to the Parquet file path written. Includes
-        ``enriched`` when history exists and ``fixture_snapshots`` when
-        preserved or updated.
+        ``enriched`` when history exists, and ``fixture_snapshots`` and
+        ``player_snapshots`` when preserved or updated.
     """
     if bootstrap is None:
         bootstrap = app.get_fpl_data()
@@ -161,7 +161,7 @@ def archive_season(
         _flatten_nested(app.get_fixtures()), infer_schema_length=None
     )
 
-    # Timestamp the fixture feed before the per-player requests take minutes.
+    # Timestamp both feeds before the per-player requests take minutes.
     observed_at = datetime.now(UTC).isoformat()
     histories: list[dict] = []
     completed_gameweeks = completed_gameweek_ids(bootstrap["events"])
@@ -338,6 +338,129 @@ def _write_fixture_snapshots(
     return path
 
 
+# Bootstrap fields that every player must carry in each observation.
+REQUIRED_PLAYER_SNAPSHOT_COLUMNS = ("id", "code", "team", "now_cost")
+
+
+def _next_event_id(events: pl.DataFrame) -> int | None:
+    """Return the smallest positive event id flagged ``is_next`` at capture."""
+    if (
+        events.is_empty()
+        or "id" not in events.columns
+        or "is_next" not in events.columns
+    ):
+        return None
+    if events.schema["is_next"] not in (pl.Boolean, pl.Null):
+        return None
+    id_dtype = events.schema["id"]
+    if id_dtype != pl.Null and not id_dtype.is_integer():
+        return None
+    next_ids = (
+        events.filter(
+            pl.col("is_next").cast(pl.Boolean).fill_null(False)
+            & pl.col("id").is_not_null()
+        )
+        .select(pl.col("id").cast(pl.Int64))
+        .filter(pl.col("id") > 0)
+        .sort("id")
+    )
+    if next_ids.is_empty():
+        return None
+    return int(next_ids["id"][0])
+
+
+def _build_player_snapshot(
+    players: pl.DataFrame,
+    observation_gw: int,
+    observed_at: str,
+    ep_next_gw: int | None = None,
+) -> pl.DataFrame:
+    """Project and validate bootstrap players onto the point-in-time schema."""
+    missing = [
+        column
+        for column in REQUIRED_PLAYER_SNAPSHOT_COLUMNS
+        if column not in players.columns
+    ]
+    if missing:
+        raise ValueError(
+            "Player snapshot missing required columns: " + ", ".join(missing)
+        )
+    null_required = [
+        column
+        for column in REQUIRED_PLAYER_SNAPSHOT_COLUMNS
+        if players[column].null_count() > 0
+    ]
+    if null_required:
+        raise ValueError(
+            "Player snapshot contains nulls in required columns: "
+            + ", ".join(null_required)
+        )
+    duplicates = players["id"].is_duplicated().sum()
+    if duplicates:
+        raise ValueError(
+            f"Player snapshot contains {duplicates} duplicate player id rows"
+        )
+
+    observed = players.rename({"id": "element"}).with_columns(
+        pl.lit(observation_gw, dtype=pl.Int64).alias("as_of_gw"),
+        pl.lit(observed_at, dtype=pl.String).alias("observed_at"),
+        pl.lit(ep_next_gw, dtype=pl.Int64).alias("ep_next_gw"),
+    )
+    # FPL sends decimals as strings, so null blank or malformed values.
+    return observed.select(
+        pl.col(column).cast(dtype, strict=dtype != pl.Float64)
+        if column in observed.columns
+        else pl.lit(None, dtype=dtype).alias(column)
+        for column, dtype in data.PLAYER_SNAPSHOT_SCHEMA.items()
+    )
+
+
+def _write_player_snapshots(
+    output_dir: Path,
+    players: pl.DataFrame,
+    events: pl.DataFrame,
+    observation_gw: int | None,
+    observed_at: str,
+) -> Path | None:
+    """Preserve prior player snapshots and append ``observation_gw`` if new.
+
+    Existing ``as_of_gw`` observations are never overwritten so a post-deadline
+    or forced refresh before the next gameweek completes cannot replace
+    pre-deadline prices, news, or expected points. Preseason refreshes
+    (``observation_gw is None``) leave any existing file untouched and skip
+    creating a new file when absent.
+    """
+    path = output_dir / "player_snapshots.parquet"
+    if observation_gw is None:
+        return path if path.exists() else None
+
+    existing = data.load_player_snapshots(output_dir)
+    if (
+        not existing.is_empty()
+        and "as_of_gw" in existing.columns
+        and existing.filter(pl.col("as_of_gw") == observation_gw).height > 0
+    ):
+        return path
+
+    observed = _build_player_snapshot(
+        players, observation_gw, observed_at, ep_next_gw=_next_event_id(events)
+    )
+    if existing.is_empty():
+        combined = observed
+    else:
+        existing_aligned = existing.select(
+            [
+                pl.col(column).cast(dtype).alias(column)
+                if column in existing.columns
+                else pl.lit(None, dtype=dtype).alias(column)
+                for column, dtype in data.PLAYER_SNAPSHOT_SCHEMA.items()
+            ]
+        )
+        combined = pl.concat([existing_aligned, observed], how="vertical")
+    combined.sort("as_of_gw", "element").write_parquet(path)
+    return path
+
+
 def _write_snapshot(
     output_dir: Path,
     players: pl.DataFrame,
@@ -369,6 +492,12 @@ def _write_snapshot(
     )
     if fixture_snapshots_path is not None:
         paths["fixture_snapshots"] = fixture_snapshots_path
+
+    player_snapshots_path = _write_player_snapshots(
+        output_dir, players, events, observation_gw, observed_at
+    )
+    if player_snapshots_path is not None:
+        paths["player_snapshots"] = player_snapshots_path
 
     enriched_path = _build_enriched(output_dir) if enrich else None
     if enriched_path is not None:
