@@ -1,5 +1,6 @@
 import { focusManager, QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor } from "@testing-library/react";
+import { render, renderHook, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
 	createQueryClient,
@@ -644,6 +645,88 @@ describe("useDashboardQueries freshness", () => {
 			);
 			expect(countRequests(fetchSpy, "/api/players/current-context")).toBe(3);
 			expect(countRequests(fetchSpy, "/api/fpl-team/123")).toBe(3);
+		});
+
+		client.clear();
+	});
+
+	test.each([
+		["next_gw", { latest_gw: 16, next_gw: 18 }],
+		["latest_gw", { latest_gw: 17, next_gw: 17 }],
+	])("refetches the imported squad when %s advances and keeps it cached if that fails", async (_field, advancedMeta) => {
+		let gameweeks = { latest_gw: 16, next_gw: 17 };
+		let teamResponse: "initial" | "failed" | "updated" = "initial";
+		const fetchSpy = vi.fn((input: RequestInfo | URL) => {
+			const url = new URL(String(input), "http://test");
+			if (url.pathname === "/api/") {
+				return Promise.resolve(
+					jsonResponse({
+						name: "fpl-analytics-engine",
+						season: "2026-27",
+						data_status: "ready",
+						next_deadline: null,
+						...gameweeks,
+					}),
+				);
+			}
+			if (url.pathname === "/api/fpl-team/123") {
+				if (teamResponse === "failed") {
+					return Promise.resolve(new Response(null, { status: 502 }));
+				}
+				return Promise.resolve(
+					jsonResponse({
+						entry_id: 123,
+						as_of_gw: 16,
+						bank: 1.5,
+						owned_elements: teamResponse === "initial" ? [1, 2] : [3],
+						picks: [],
+					}),
+				);
+			}
+			return mockDashboardFetch(input);
+		});
+		vi.stubGlobal("fetch", fetchSpy);
+
+		const client = createQueryClient();
+		const defaults = client.getDefaultOptions();
+		client.setDefaultOptions({
+			...defaults,
+			queries: { ...defaults.queries, retry: false },
+		});
+		const urlState: UrlState = {
+			...readUrlState(),
+			tab: "form",
+			fplTeamId: 123,
+		};
+		const { result } = renderHook(() => useDashboardQueries(urlState), {
+			wrapper: ({ children }: { children: ReactNode }) => (
+				<QueryClientProvider client={client}>{children}</QueryClientProvider>
+			),
+		});
+		await waitFor(() => {
+			expect(result.current.ownedElementList).toEqual([1, 2]);
+		});
+		await flushFocusQueue();
+		// Loading metadata for the first time must not trigger a second import.
+		expect(countRequests(fetchSpy, "/api/fpl-team/123")).toBe(1);
+
+		gameweeks = advancedMeta;
+		teamResponse = "failed";
+		await client.invalidateQueries({ queryKey: ["meta"] });
+		await waitFor(() => {
+			expect(result.current.fplTeamQuery.isRefetchError).toBe(true);
+		});
+		expect(countRequests(fetchSpy, "/api/fpl-team/123")).toBe(2);
+		expect(result.current.importedTeam?.entry_id).toBe(123);
+		expect(result.current.ownedElements).toEqual(new Set([1, 2]));
+
+		// A later healthy refetch on focus replaces the cached squad, even though
+		// the failed attempt left it younger than the live-team stale time.
+		teamResponse = "updated";
+		focusManager.setFocused(false);
+		focusManager.setFocused(true);
+		await waitFor(() => {
+			expect(result.current.ownedElementList).toEqual([3]);
 		});
 
 		client.clear();

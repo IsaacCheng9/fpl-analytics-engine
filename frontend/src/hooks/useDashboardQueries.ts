@@ -1,5 +1,9 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import {
+	keepPreviousData,
+	useQuery,
+	useQueryClient,
+} from "@tanstack/react-query";
+import { useEffect, useMemo, useRef } from "react";
 import {
 	type FplTeamPick,
 	fetchClubForm,
@@ -111,19 +115,41 @@ export function useDashboardQueries(
 		isPlayerTab(tab) && showSquadView && fplTeamId !== null;
 
 	const nextGw = meta.data?.next_gw ?? null;
+	// Leave the gameweek out of the key so a failed refetch at the deadline
+	// keeps the cached squad visible instead of switching to an empty entry.
 	const fplTeamQuery = useQuery({
-		queryKey: ["fplTeam", liveSeason, latestGw, nextGw, fplTeamId],
+		queryKey: ["fplTeam", liveSeason, fplTeamId],
 		queryFn: ({ signal }) => fetchFplTeam(fplTeamId as number, null, signal),
 		enabled: analyticsReady && fplTeamId !== null,
 		staleTime: LIVE_TEAM_STALE_TIME_MS,
 		refetchOnWindowFocus: true,
-		placeholderData: (previousData, previousQuery) =>
-			previousData !== undefined &&
-			previousQuery?.queryKey[1] === liveSeason &&
-			previousData.entry_id === fplTeamId
-				? previousData
-				: undefined,
 	});
+	// Refetch picks when metadata advances the gameweek within a season. Skip
+	// the first observation and season rollovers, which already fetch afresh.
+	const queryClient = useQueryClient();
+	const observedGameweek = useRef<{
+		season: string;
+		latestGw: number;
+		nextGw: number | null;
+	} | null>(null);
+	useEffect(() => {
+		if (!analyticsReady) {
+			return;
+		}
+		const previous = observedGameweek.current;
+		observedGameweek.current = { season: liveSeason, latestGw, nextGw };
+		if (
+			fplTeamId === null ||
+			previous === null ||
+			previous.season !== liveSeason ||
+			(previous.latestGw === latestGw && previous.nextGw === nextGw)
+		) {
+			return;
+		}
+		void queryClient.invalidateQueries({
+			queryKey: ["fplTeam", liveSeason, fplTeamId],
+		});
+	}, [analyticsReady, fplTeamId, latestGw, liveSeason, nextGw, queryClient]);
 	const importedTeam =
 		fplTeamQuery.data?.entry_id === fplTeamId ? fplTeamQuery.data : undefined;
 	const teamImportIdentityError =
