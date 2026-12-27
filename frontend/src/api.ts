@@ -82,6 +82,9 @@ export interface FormPlayer extends PlayerContext {
 	est_xgi90: number | null;
 	projected_minutes: number;
 	projected_xgi: number | null;
+	// Summed over the player's fixtures in expected_points_gw; 0 for a blank.
+	expected_points?: number | null;
+	expected_points_gw?: number | null;
 	window_xg90_per_million: number | null;
 	window_xa90_per_million: number | null;
 	as_of_gw: number;

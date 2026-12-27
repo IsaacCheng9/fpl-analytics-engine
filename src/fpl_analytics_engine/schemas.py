@@ -155,6 +155,21 @@ class FormPlayer(PlayerContext):
     est_xgi90: float | None
     projected_minutes: float
     projected_xgi: float | None
+    expected_points: float | None = Field(
+        default=None,
+        description=(
+            "Expected FPL points summed over the player's fixtures in "
+            "expected_points_gw, or 0 for a blank. Players ruled out by live "
+            "availability score 0 unless as_of_gw is set."
+        ),
+    )
+    expected_points_gw: int | None = Field(
+        default=None,
+        description=(
+            "Gameweek that expected_points covers, or null when its fixtures "
+            "are unknown."
+        ),
+    )
     window_xg90_per_million: float | None
     window_xa90_per_million: float | None
     as_of_gw: int
