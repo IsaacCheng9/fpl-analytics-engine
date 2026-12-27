@@ -1,5 +1,6 @@
 """Tests for the FPL data-fetching layer."""
 
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
@@ -86,6 +87,34 @@ def test_get_entry_event_picks_returns_public_entry_picks(
     monkeypatch.setattr(app._get_session(), "get", fake_get)
 
     assert app.get_entry_event_picks(123, 4) == payload
+
+
+def test_get_entry_transfers_returns_transfer_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = [{"element_in": 5, "element_in_cost": 67, "event": 3}]
+
+    def fake_get(url: str, headers: dict, timeout: float) -> _FakeResponse:
+        assert url == f"{app.FPL_BASE_URL}/entry/123/transfers/"
+        return _FakeResponse(payload)
+
+    monkeypatch.setattr(app._get_session(), "get", fake_get)
+
+    assert app.get_entry_transfers(123) == payload
+
+
+def test_get_entry_history_returns_gameweeks_and_chips(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = {"current": [{"event": 1}], "chips": [{"name": "3xc", "event": 1}]}
+
+    def fake_get(url: str, headers: dict, timeout: float) -> _FakeResponse:
+        assert url == f"{app.FPL_BASE_URL}/entry/123/history/"
+        return _FakeResponse(payload)
+
+    monkeypatch.setattr(app._get_session(), "get", fake_get)
+
+    assert app.get_entry_history(123) == payload
 
 
 def test_get_json_retries_on_transient_failure(
@@ -227,14 +256,25 @@ def test_sessions_are_reused_within_a_thread_and_isolated_across_threads() -> No
 
 
 @pytest.mark.parametrize(
+    "fetch",
+    [
+        lambda: app.get_entry_event_picks(123, 4),
+        lambda: app.get_entry_transfers(123),
+        lambda: app.get_entry_history(123),
+    ],
+    ids=["picks", "transfers", "history"],
+)
+@pytest.mark.parametrize(
     "exc",
     [
         requests.Timeout("stalled"),
         requests.HTTPError("503 error", response=None),
     ],
 )
-def test_entry_event_picks_fail_faster_than_bulk_fetches(
-    monkeypatch: pytest.MonkeyPatch, exc: requests.RequestException
+def test_entry_fetches_fail_faster_than_bulk_fetches(
+    monkeypatch: pytest.MonkeyPatch,
+    exc: requests.RequestException,
+    fetch: Callable[[], object],
 ) -> None:
     timeouts: list[float] = []
     sleeps: list[float] = []
@@ -247,10 +287,10 @@ def test_entry_event_picks_fail_faster_than_bulk_fetches(
     monkeypatch.setattr(app.time, "sleep", sleeps.append)
 
     with pytest.raises(type(exc)):
-        app.get_entry_event_picks(123, 4)
-    assert timeouts == [app.ENTRY_PICKS_TIMEOUT_SECONDS] * 2
-    assert sleeps == [app.ENTRY_PICKS_RETRY_BACKOFF_SECONDS]
-    # Keep each gameweek picks fetch below a typical serverless timeout.
+        fetch()
+    assert timeouts == [app.ENTRY_TIMEOUT_SECONDS] * 2
+    assert sleeps == [app.ENTRY_RETRY_BACKOFF_SECONDS]
+    # Keep each entry fetch below a typical serverless timeout.
     assert sum(timeouts) + sum(sleeps) < 10
 
     # Bulk fetches keep the patient retry policy.
