@@ -31,7 +31,11 @@ import {
 	buildActiveFilterChips,
 	countMoreFilters,
 } from "./lib/activeFilterChips";
-import { evidenceSeasons } from "./lib/evidenceSeason";
+import {
+	DEFAULT_FORM_HORIZON,
+	evidenceSeasons,
+	seasonHasDefconAndClub,
+} from "./lib/evidenceSeason";
 import {
 	computeBlockedClubs,
 	filterAttackingThreatCandidates,
@@ -186,6 +190,8 @@ export default function App() {
 		urlState.fplTeamId?.toString() ?? "",
 	);
 
+	const [formHorizon, setFormHorizon] = useState(DEFAULT_FORM_HORIZON);
+
 	const {
 		meta,
 		analyticsReady,
@@ -226,7 +232,14 @@ export default function App() {
 		compareOptionElements,
 		active,
 		teamOptions,
-	} = useDashboardQueries(urlState, { isReplacing: replacingPlayer !== null });
+	} = useDashboardQueries(urlState, {
+		isReplacing: replacingPlayer !== null,
+		formHorizon,
+	});
+	// Earlier seasons only have a form backtest, so ignore the other queries.
+	const evidenceQueries = seasonHasDefconAndClub(evidenceSeason)
+		? [defconValidationQuery, clubValidationQuery, formValidationQuery]
+		: [formValidationQuery];
 
 	useEffect(() => {
 		if (shortlist.length === 0 && showShortlistedOnly) {
@@ -1275,15 +1288,11 @@ export default function App() {
 				) : null}
 
 				{tab === "evidence" ? (
-					defconValidationQuery.isPending ||
-					clubValidationQuery.isPending ||
-					formValidationQuery.isPending ? (
+					evidenceQueries.some((query) => query.isPending) ? (
 						<p className="text-sm text-zinc-500 dark:text-zinc-400">
 							Loading...
 						</p>
-					) : defconValidationQuery.isError ||
-						clubValidationQuery.isError ||
-						formValidationQuery.isError ? (
+					) : evidenceQueries.some((query) => query.isError) ? (
 						<div className="flex items-center gap-3">
 							<p className="text-red-600 text-sm dark:text-red-400">
 								Failed to load research data. Try again in a moment.
@@ -1292,14 +1301,10 @@ export default function App() {
 								type="button"
 								className="rounded-md px-2.5 py-1 text-sm text-zinc-700 ring-1 ring-zinc-300 hover:bg-zinc-50 dark:text-zinc-200 dark:ring-zinc-700 dark:hover:bg-zinc-800"
 								onClick={() => {
-									if (defconValidationQuery.isError) {
-										void defconValidationQuery.refetch();
-									}
-									if (clubValidationQuery.isError) {
-										void clubValidationQuery.refetch();
-									}
-									if (formValidationQuery.isError) {
-										void formValidationQuery.refetch();
+									for (const query of evidenceQueries) {
+										if (query.isError) {
+											void query.refetch();
+										}
 									}
 								}}
 							>
@@ -1325,12 +1330,12 @@ export default function App() {
 									season={evidenceSeason}
 									seasons={evidenceSeasons(liveSeason)}
 									liveSeason={liveSeason}
-									isLoadingSeason={
-										defconValidationQuery.isPlaceholderData ||
-										clubValidationQuery.isPlaceholderData ||
-										formValidationQuery.isPlaceholderData
-									}
+									isLoadingSeason={evidenceQueries.some(
+										(query) => query.isPlaceholderData,
+									)}
 									onSeasonChange={setEvidenceSeasonChoice}
+									formHorizon={formHorizon}
+									onFormHorizonChange={setFormHorizon}
 								/>
 							</Suspense>
 						</ErrorBoundary>

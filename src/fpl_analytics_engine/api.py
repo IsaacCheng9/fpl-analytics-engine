@@ -17,7 +17,15 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi import Path as ApiPath
 
 from fpl_analytics_engine import app as fpl_client
-from fpl_analytics_engine import club, data, defcon, fixtures, form, player
+from fpl_analytics_engine import (
+    club,
+    data,
+    defcon,
+    expected_points,
+    fixtures,
+    form,
+    player,
+)
 from fpl_analytics_engine.data_health import DEFCON_START_SEASON
 from fpl_analytics_engine.domain import ELEMENT_TYPE_TO_POSITION, Position
 from fpl_analytics_engine.schemas import (
@@ -113,6 +121,8 @@ FORM_COLUMNS = [
     "est_xgi90",
     "projected_minutes",
     "projected_xgi",
+    "expected_points",
+    "expected_points_gw",
     "window_xg90_per_million",
     "window_xa90_per_million",
     *CONTEXT_COLUMNS,
@@ -1548,6 +1558,63 @@ def players_current_context(
     return [CurrentPlayerContext(**row) for row in context.to_dicts()]
 
 
+def _attach_expected_points(
+    table: pl.DataFrame,
+    history: pl.DataFrame,
+    all_seasons: pl.DataFrame,
+    season: str,
+    prior: pl.DataFrame | None,
+    fixtures_data: pl.DataFrame,
+    gw: int,
+    target_gw: int,
+    window: int,
+    live_players: pl.DataFrame | None = None,
+) -> pl.DataFrame:
+    """Attach each player's expected points for ``target_gw``.
+
+    Pass ``live_players`` only for the live view. It moves transferred players
+    to their current club, and players ruled out by the ``status`` and chance
+    of playing already on ``table`` then score zero. Both columns are null
+    when the gameweek has no known fixtures.
+    """
+    schedule = expected_points.gameweek_schedule(fixtures_data, target_gw)
+    if schedule.is_empty() or "team" not in history.columns:
+        return table.with_columns(
+            pl.lit(None, dtype=pl.Float64).alias("expected_points"),
+            pl.lit(None, dtype=pl.Int64).alias("expected_points_gw"),
+        )
+    live_teams = None
+    if live_players is not None and {"id", "team"}.issubset(live_players.columns):
+        live_teams = live_players.select(
+            pl.col("id").cast(pl.Int64).alias("element"), pl.col("team").cast(pl.Int64)
+        )
+    projected = expected_points.compute_expected_points(
+        history,
+        gw,
+        schedule,
+        prior=prior,
+        defcon_probabilities=_defcon_probabilities(
+            history,
+            all_seasons,
+            season,
+            gw,
+            expected_points.FULL_APPEARANCE_MINUTES,
+        ),
+        teams=live_teams,
+        window=window,
+    ).select("element", "expected_points")
+    ruled_out = (
+        pl.lit(False) if live_players is None else expected_points.is_unavailable()
+    )
+    return table.join(projected, on="element", how="left").with_columns(
+        pl.when(ruled_out)
+        .then(0.0)
+        .otherwise("expected_points")
+        .alias("expected_points"),
+        pl.lit(target_gw, dtype=pl.Int64).alias("expected_points_gw"),
+    )
+
+
 @app.get("/players/form")
 def players_form(
     history: Annotated[pl.DataFrame, Depends(get_history)],
@@ -1556,6 +1623,10 @@ def players_form(
     teams: Annotated[pl.DataFrame, Depends(get_teams)],
     players: Annotated[pl.DataFrame, Depends(get_players_snapshot)],
     prior: Annotated[pl.DataFrame | None, Depends(get_prior_rates)],
+    all_seasons: Annotated[pl.DataFrame, Depends(get_all_seasons)],
+    current_season: Annotated[str, Depends(get_current_season)],
+    events: Annotated[pl.DataFrame, Depends(get_events)],
+    now: Annotated[datetime, Depends(get_current_time)],
     window: int = Query(form.DEFAULT_WINDOW, ge=1, le=20),
     position: Position | None = None,
     min_minutes: int = Query(0, ge=0),
@@ -1572,6 +1643,11 @@ def players_form(
     persist, so ``min_delta`` filters on it only when set. Defaults to the
     latest gameweek in the data; pass ``as_of_gw`` to evaluate the
     point-in-time view after an earlier gameweek.
+
+    ``expected_points`` covers the gameweek in ``expected_points_gw``. That is
+    the next one managers can still plan for by default, so it skips a
+    gameweek already in progress, or the one straight after an explicit
+    ``as_of_gw``. Live availability rules players out only by default.
     """
     _require_current_history(history)
     gw = _resolve_as_of_gw(history, as_of_gw)
@@ -1587,6 +1663,22 @@ def players_form(
         flagged = _overlay_live_prices(flagged, players)
     flagged = _attach_context(
         flagged, fixtures_data, fixture_snapshots, teams, players, gw, fdr_horizon
+    )
+    is_live = as_of_gw is None
+    planning_gw = _resolve_planning_start_gw(events, now) if is_live else None
+    flagged = _attach_expected_points(
+        flagged,
+        history,
+        all_seasons,
+        current_season,
+        prior,
+        fixtures_data
+        if is_live
+        else _resolve_fixtures_as_of(fixtures_data, fixture_snapshots, gw),
+        gw,
+        max(gw + 1, planning_gw or 0),
+        window,
+        live_players=players if is_live else None,
     )
     return [FormPlayer(**row) for row in flagged.select(FORM_COLUMNS).to_dicts()]
 
@@ -1609,7 +1701,7 @@ def _compute_form_validation(
         window=window,
         horizon=horizon,
         top_k=form.VALIDATION_TOP_K,
-        **form.summarise_form_validation(scored, block_size=horizon),
+        **form.summarise_form_validation(scored, block_size=horizon, horizon=horizon),
     )
 
 
@@ -1693,10 +1785,62 @@ def _compute_defcon_probabilities(
     as_of_gw: int,
     min_minutes: int,
 ) -> pl.DataFrame:
-    """Fit the calibrated count model without its unused binary diagnostic."""
+    """Fit the calibrated count model without its unused binary diagnostic.
+
+    Return a home, an away, and a venue-neutral row (null ``was_home``) per
+    player, so callers can pick the venue of the fixture they care about.
+    """
     prior = _resolve_prior_defcon(all_seasons, season, min_minutes)
+    venues = (
+        history.select("element")
+        .unique()
+        .join(pl.DataFrame({"was_home": [True, False, None]}), how="cross")
+    )
     return defcon.calibrated_defcon_count_probabilities(
-        history, as_of_gw, min_minutes=min_minutes, prior=prior, include_binary=False
+        history,
+        as_of_gw,
+        min_minutes=min_minutes,
+        prior=prior,
+        include_binary=False,
+        venues=venues,
+    )
+
+
+def _defcon_probabilities(
+    history: pl.DataFrame,
+    all_seasons: pl.DataFrame,
+    season: str,
+    as_of_gw: int,
+    min_minutes: int,
+) -> pl.DataFrame:
+    """Return per-venue DefCon probabilities, cached for default snapshots."""
+    if _using_default_snapshots(history, all_seasons, season):
+        return _cached_defcon_probabilities(season, as_of_gw, min_minutes)
+    return _compute_defcon_probabilities(
+        history, all_seasons, season, as_of_gw, min_minutes
+    )
+
+
+def _at_next_venue(
+    probabilities: pl.DataFrame,
+    point_in_time_fixtures: pl.DataFrame,
+    teams: pl.DataFrame,
+    gw: int,
+    horizon: int,
+) -> pl.DataFrame:
+    """Keep each player's probability for the venue of their next fixture.
+
+    Players whose club has no fixture in the horizon keep the neutral row.
+    """
+    next_venues = (
+        fixtures.team_fixture_difficulty(point_in_time_fixtures, gw, horizon)
+        .join(teams.select(pl.col("id").alias("team"), "name"), on="team")
+        .select(pl.col("name").alias("team_name"), "next_was_home")
+    )
+    return (
+        probabilities.join(next_venues, on="team_name", how="left")
+        .filter(pl.col("was_home").eq_missing(pl.col("next_was_home")))
+        .drop("was_home", "next_was_home")
     )
 
 
@@ -1723,6 +1867,8 @@ def players_defcon_probability(
     players: Annotated[pl.DataFrame, Depends(get_players_snapshot)],
     all_seasons: Annotated[pl.DataFrame, Depends(get_all_seasons)],
     current_season: Annotated[str, Depends(get_current_season)],
+    events: Annotated[pl.DataFrame, Depends(get_events)],
+    now: Annotated[datetime, Depends(get_current_time)],
     position: Position | None = None,
     min_games: int = Query(0, ge=0),
     min_minutes: int = Query(
@@ -1742,18 +1888,32 @@ def players_defcon_probability(
     Uses a recalibrated contribution-count model over all eligible appearances
     up to ``as_of_gw`` (defaults to the latest gameweek), incorporating
     prior-season counts when available. The probability is conditional on
-    playing at least ``min_minutes`` (60 by default).
+    playing at least ``min_minutes`` (60 by default) and adjusts for whether
+    the player's next fixture is at home or away. For live requests, the next
+    fixture starts from the first gameweek managers can still plan for rather
+    than a locked gameweek already in progress.
     """
     _require_current_history(history)
     gw = _resolve_as_of_gw(history, as_of_gw)
-    if _using_default_snapshots(history, all_seasons, current_season):
-        probabilities = _cached_defcon_probabilities(current_season, gw, min_minutes)
-    else:
-        probabilities = _compute_defcon_probabilities(
-            history, all_seasons, current_season, gw, min_minutes
-        )
+    probabilities = _defcon_probabilities(
+        history, all_seasons, current_season, gw, min_minutes
+    )
+    is_live = as_of_gw is None
+    planning_gw = _resolve_planning_start_gw(events, now) if is_live else None
+    venue_after_gw = max(gw, (planning_gw or 0) - 1)
+    venue_fixtures = (
+        fixtures_data
+        if is_live
+        else _resolve_fixtures_as_of(fixtures_data, fixture_snapshots, gw)
+    )
     ranked = defcon.flag_defcon_probabilities(
-        probabilities,
+        _at_next_venue(
+            probabilities,
+            venue_fixtures,
+            teams,
+            venue_after_gw,
+            fdr_horizon,
+        ),
         min_games=min_games,
         position=position.value if position is not None else None,
         top_k=top_k,

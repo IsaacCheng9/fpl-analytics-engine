@@ -36,6 +36,9 @@ DEFAULT_COUNT_CALIBRATION_PRIOR_STRENGTH = 50.0
 # as current-season games accumulate.
 PRIOR_MIN_GAMES = 3
 PRIOR_MAX_WEIGHT_GAMES = 10.0
+# League-average appearances added to each position's home and away samples
+# when fitting venue multipliers, so early-season splits stay close to 1.0.
+VENUE_PRIOR_APPEARANCES = 300.0
 
 _PRIOR_DEFCON_SCHEMA: dict[str, type[pl.DataType]] = {
     "code": pl.Int64,
@@ -107,6 +110,79 @@ def prior_season_defcon(history: pl.DataFrame, min_minutes: int = 1) -> pl.DataF
             threshold_expr.alias("prior_threshold"),
         )
         .select("code", "prior_count", "prior_hits", "prior_games", "prior_threshold")
+    )
+
+
+def _venue_col(history: pl.DataFrame) -> pl.Expr:
+    """Select the home flag, falling back to nulls when it is not archived."""
+    if "was_home" in history.columns:
+        return pl.col("was_home").cast(pl.Boolean)
+    return pl.lit(None, dtype=pl.Boolean).alias("was_home")
+
+
+def venue_multipliers(
+    history: pl.DataFrame, as_of_gw: int, min_minutes: int = 1
+) -> pl.DataFrame:
+    """Fit shrunk home and away DefCon count multipliers per position.
+
+    Divide each position's mean count at a venue by its mean count overall,
+    after adding ``VENUE_PRIOR_APPEARANCES`` average appearances to the venue
+    sample. The multiplier therefore starts at 1.0 and only moves towards the
+    observed split as evidence accumulates.
+
+    Args:
+        history: Enriched per-gameweek history.
+        as_of_gw: Gameweek to evaluate as of; later gameweeks are ignored.
+        min_minutes: Minimum minutes for a game to count as an appearance;
+            appearances always require positive minutes.
+
+    Returns:
+        One row per ``position`` and ``was_home`` with a ``multiplier``.
+        Empty when no eligible appearance records its venue.
+    """
+    eligible = history.filter(
+        (pl.col("round") <= as_of_gw)
+        & _eligible_minutes(min_minutes)
+        & pl.col("defcon_hit").is_not_null()
+    ).select(
+        "position", _venue_col(history), pl.col("defensive_contribution").alias("count")
+    )
+    position_mean = pl.col("count").mean().over("position")
+    return (
+        eligible.drop_nulls()
+        .with_columns(position_mean.alias("mean"))
+        .filter(pl.col("mean") > 0)
+        .group_by("position", "was_home")
+        .agg(
+            ((pl.col("count").sum() / pl.col("mean").first()) + VENUE_PRIOR_APPEARANCES)
+            .truediv(pl.len() + VENUE_PRIOR_APPEARANCES)
+            .alias("multiplier")
+        )
+    )
+
+
+def _next_appearances(history: pl.DataFrame, min_minutes: int) -> pl.DataFrame:
+    """Return each eligible appearance's venue and realised DefCon hit."""
+    return history.filter(
+        _eligible_minutes(min_minutes) & pl.col("defcon_hit").is_not_null()
+    ).select(
+        "element",
+        pl.col("round").cast(pl.Int64).alias("next_round"),
+        _venue_col(history),
+        pl.col("defcon_hit").cast(pl.Float64).alias("hit"),
+    )
+
+
+def _attach_outcomes(
+    predictions: pl.DataFrame, appearances: pl.DataFrame
+) -> pl.DataFrame:
+    """Pair each venue-specific prediction with its realised appearances."""
+    return predictions.join(
+        appearances,
+        on=["element", "next_round", "was_home"],
+        how="inner",
+        nulls_equal=True,
+        maintain_order="left_right",
     )
 
 
@@ -562,6 +638,7 @@ def defcon_count_probabilities(
     empirical_bayes: bool = True,
     min_games_for_prior: int = 3,
     prior: pl.DataFrame | None = None,
+    venues: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
     """Estimate DefCon hit probability from the contribution count.
 
@@ -579,6 +656,11 @@ def defcon_count_probabilities(
     matches (skipping ``DEF`` to/from ``MID``/``FWD`` reclassifications whose
     CBIT and CBIRT counts are on different scales).
 
+    When ``venues`` gives the next fixture's home flag, the player's expected
+    count is scaled by the position's :func:`venue_multipliers` before the
+    threshold probability is taken, because defenders in particular record
+    more contributions away from home.
+
     Note: back-testing shows this is sharper than the binary model (lower Brier)
     but overconfident at the extremes (worse calibration), so the dashboard
     surfaces its recalibrated version.
@@ -593,10 +675,14 @@ def defcon_count_probabilities(
         min_games_for_prior: Minimum games for a player to inform the prior.
         prior: Optional output of :func:`prior_season_defcon` for the previous
             season. Ignored when empty or when ``history`` has no ``code``.
+        venues: Optional ``element`` and ``was_home`` rows for the fixtures
+            being predicted. Players without a row get a venue-neutral
+            probability.
 
     Returns:
-        One row per eligible player with the empirical hit rate and the
-        count-model probability.
+        One row per eligible player with the empirical hit rate, the
+        count-model probability, and ``was_home``. A player listed at both
+        venues gets one row for each.
     """
     position_dtype = history.schema.get("position", pl.String)
     eligible = history.filter(
@@ -605,7 +691,9 @@ def defcon_count_probabilities(
         & pl.col("defcon_hit").is_not_null()
     )
     if eligible.is_empty():
-        return _empty_probabilities_frame(position_dtype)
+        return _empty_probabilities_frame(position_dtype).insert_column(
+            -1, pl.Series("was_home", [], dtype=pl.Boolean)
+        )
 
     # Resolve club and labels from full point-in-time history so mid-season
     # transfers always carry their latest club even before a 60+ min game.
@@ -644,6 +732,16 @@ def defcon_count_probabilities(
         )
         per_player = per_player.join(prior_lookup, on="code", how="left")
 
+    if venues is None:
+        venues = pl.DataFrame(schema={"element": pl.Int64, "was_home": pl.Boolean})
+    per_player = per_player.join(
+        venues.select("element", "was_home").unique(), on="element", how="left"
+    ).join(
+        venue_multipliers(history, as_of_gw, min_minutes),
+        on=["position", "was_home"],
+        how="left",
+    )
+
     records = []
     for row in per_player.iter_rows(named=True):
         shape_prior, rate_prior = priors.get(row["position"], (prior_strength, 1.0))
@@ -667,8 +765,11 @@ def defcon_count_probabilities(
         else:
             post_shape = shape_prior + row["total_count"]
             post_rate = rate_prior + row["games"]
+        # Scaling the Poisson rate by m keeps the predictive distribution
+        # negative binomial, with success probability rate / (rate + m).
+        multiplier = 1.0 if row["multiplier"] is None else row["multiplier"]
         prob = _negbin_at_least(
-            int(row["threshold"]), post_shape, post_rate / (post_rate + 1.0)
+            int(row["threshold"]), post_shape, post_rate / (post_rate + multiplier)
         )
         records.append(
             {
@@ -680,6 +781,7 @@ def defcon_count_probabilities(
                 "hits": row["hits"],
                 "raw_rate": row["hits"] / row["games"],
                 "prob": prob,
+                "was_home": row["was_home"],
                 "as_of_gw": as_of_gw,
             }
         )
@@ -694,6 +796,7 @@ def defcon_count_probabilities(
             "hits": pl.UInt32,
             "raw_rate": pl.Float64,
             "prob": pl.Float64,
+            "was_home": pl.Boolean,
             "as_of_gw": pl.Int64,
         },
     )
@@ -707,6 +810,7 @@ def _count_and_binary_probabilities(
     empirical_bayes: bool,
     min_games_for_prior: int,
     prior: pl.DataFrame | None = None,
+    venues: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
     """Return count and binary model probabilities for one as-of gameweek."""
     count_model = defcon_count_probabilities(
@@ -717,6 +821,7 @@ def _count_and_binary_probabilities(
         empirical_bayes,
         min_games_for_prior,
         prior,
+        venues,
     ).rename({"prob": "count_prob"})
     binary_model = defcon_probabilities(
         history,
@@ -795,8 +900,8 @@ def backtest_defcon_count_probabilities(
 ) -> pl.DataFrame:
     """Score the recalibrated count model against following-GW outcomes.
 
-    Score each eligible next-gameweek appearance separately, repeating the
-    same as-of prediction for double-gameweek fixtures. Calibration is nested
+    Score each eligible next-gameweek appearance separately, adjusting the
+    as-of prediction for the venue of that fixture. Calibration is nested
     point-in-time: predictions made after GW N use only scored appearances
     through GW N, never outcomes from the target gameweek N + 1. Retain all
     preceding calibration appearances regardless of the scored range.
@@ -827,9 +932,7 @@ def backtest_defcon_count_probabilities(
     if not score_gameweeks:
         return pl.DataFrame()
 
-    next_hit = history.filter(
-        _eligible_minutes(min_minutes) & pl.col("defcon_hit").is_not_null()
-    ).select("element", "round", pl.col("defcon_hit").alias("hit"))
+    appearances = _next_appearances(history, min_minutes)
 
     frames = [
         _count_and_binary_probabilities(
@@ -840,23 +943,14 @@ def backtest_defcon_count_probabilities(
             empirical_bayes,
             min_games_for_prior,
             prior,
-        ).with_columns((pl.lit(as_of_gw) + 1).alias("next_round"))
+            appearances.filter(pl.col("next_round") == as_of_gw + 1),
+        ).with_columns(pl.lit(as_of_gw + 1, dtype=pl.Int64).alias("next_round"))
         for as_of_gw in range(1, max(score_gameweeks) + 1)
     ]
     if not frames:
         return pl.DataFrame()
 
-    raw_scored = (
-        pl.concat(frames, how="vertical")
-        .join(
-            next_hit,
-            left_on=["element", "next_round"],
-            right_on=["element", "round"],
-            how="left",
-        )
-        .filter(pl.col("hit").is_not_null())
-        .with_columns(pl.col("hit").cast(pl.Float64))
-    )
+    raw_scored = _attach_outcomes(pl.concat(frames, how="vertical"), appearances)
 
     calibrated_frames = []
     for as_of_gw in score_gameweeks:
@@ -899,9 +993,7 @@ def _raw_count_calibration_rows(
     if last_gw < 1:
         return pl.DataFrame()
 
-    next_hit = history.filter(
-        _eligible_minutes(min_minutes) & pl.col("defcon_hit").is_not_null()
-    ).select("element", "round", pl.col("defcon_hit").alias("hit"))
+    appearances = _next_appearances(history, min_minutes)
 
     frames = [
         defcon_count_probabilities(
@@ -912,24 +1004,16 @@ def _raw_count_calibration_rows(
             empirical_bayes,
             min_games_for_prior,
             prior,
+            appearances.filter(pl.col("next_round") == gw + 1),
         ).select(
             "element",
+            "was_home",
             pl.col("prob").alias("count_prob"),
-            (pl.lit(gw) + 1).alias("next_round"),
+            pl.lit(gw + 1, dtype=pl.Int64).alias("next_round"),
         )
         for gw in range(1, last_gw + 1)
     ]
-    return (
-        pl.concat(frames, how="vertical")
-        .join(
-            next_hit,
-            left_on=["element", "next_round"],
-            right_on=["element", "round"],
-            how="left",
-        )
-        .filter(pl.col("hit").is_not_null())
-        .with_columns(pl.col("hit").cast(pl.Float64))
-    )
+    return _attach_outcomes(pl.concat(frames, how="vertical"), appearances)
 
 
 def calibrated_defcon_count_probabilities(
@@ -944,6 +1028,7 @@ def calibrated_defcon_count_probabilities(
     prior: pl.DataFrame | None = None,
     *,
     include_binary: bool = True,
+    venues: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
     """Estimate calibrated DefCon hit probabilities from contribution counts.
 
@@ -961,11 +1046,13 @@ def calibrated_defcon_count_probabilities(
             count model and its calibration history.
         include_binary: Also fit the binary model for the diagnostic
             ``binary_prob`` column, which never affects ``prob``.
+        venues: Optional ``element`` and ``was_home`` rows for the fixtures
+            being predicted, forwarded to :func:`defcon_count_probabilities`.
 
     Returns:
-        One row per eligible player with calibrated ``prob``, raw hit-rate,
-        uncalibrated count probability, and, when ``include_binary`` is set,
-        binary-model probability.
+        One row per eligible player and venue with calibrated ``prob``, raw
+        hit-rate, uncalibrated count probability, ``was_home``, and, when
+        ``include_binary`` is set, binary-model probability.
     """
     columns = [
         "element",
@@ -978,6 +1065,7 @@ def calibrated_defcon_count_probabilities(
         "prob",
         "count_prob",
         *(["binary_prob"] if include_binary else []),
+        "was_home",
         "as_of_gw",
     ]
     model_args = (
@@ -988,6 +1076,7 @@ def calibrated_defcon_count_probabilities(
         empirical_bayes,
         min_games_for_prior,
         prior,
+        venues,
     )
     current = (
         _count_and_binary_probabilities(*model_args)

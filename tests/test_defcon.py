@@ -279,8 +279,8 @@ def test_count_backtest_range_only_selects_scored_appearances(gw_range: range) -
         assert selected.is_empty()
     else:
         assert_frame_equal(
-            selected.sort("as_of_gw", "element", "hit"),
-            expected.sort("as_of_gw", "element", "hit"),
+            selected.sort("as_of_gw", "element", "was_home", "hit"),
+            expected.sort("as_of_gw", "element", "was_home", "hit"),
         )
 
 
@@ -1048,8 +1048,8 @@ def test_min_minutes_zero_excludes_zero_minute_players_on_real_snapshots() -> No
     bt_0 = defcon.backtest_defcon_count_probabilities(h26, min_minutes=0, prior=prior_0)
     bt_1 = defcon.backtest_defcon_count_probabilities(h26, min_minutes=1, prior=prior_1)
     assert_frame_equal(
-        bt_0.sort("as_of_gw", "element", "hit"),
-        bt_1.sort("as_of_gw", "element", "hit"),
+        bt_0.sort("as_of_gw", "element", "was_home", "hit"),
+        bt_1.sort("as_of_gw", "element", "was_home", "hit"),
         rel_tol=1e-12,
         abs_tol=1e-12,
     )
@@ -1075,8 +1075,8 @@ def test_backtest_real_snapshots_improve_2026_27_and_preserve_2025_26() -> None:
     )
     # Polars parallel group_by can shift empirical-Bayes variance by 1 ULP.
     assert_frame_equal(
-        base_25.sort("as_of_gw", "element", "hit"),
-        with_prior_25.sort("as_of_gw", "element", "hit"),
+        base_25.sort("as_of_gw", "element", "was_home", "hit"),
+        with_prior_25.sort("as_of_gw", "element", "was_home", "hit"),
         rel_tol=1e-12,
         abs_tol=1e-12,
     )
@@ -1178,3 +1178,94 @@ def test_live_2026_27_count_model_has_no_material_deterioration() -> None:
     assert 0.0 <= ece_prior < LIVE_MAX_ECE, (
         f"Live 10-bin ECE exceeded {LIVE_MAX_ECE:.2f} ({summary})."
     )
+
+
+def _venue_history(rounds: int = 20) -> pl.DataFrame:
+    """Build defenders averaging 7 counts at home and 9 away."""
+    return pl.DataFrame(
+        [
+            {
+                **_game(element, round_, hit=False),
+                "was_home": (element + round_) % 2 == 0,
+                "defensive_contribution": 7 if (element + round_) % 2 == 0 else 9,
+                "defcon_threshold": 10,
+            }
+            for element in range(1, 21)
+            for round_ in range(1, rounds + 1)
+        ]
+    )
+
+
+def _multipliers(history: pl.DataFrame, as_of_gw: int) -> dict[bool, float]:
+    table = defcon.venue_multipliers(history, as_of_gw)
+    return dict(table.select("was_home", "multiplier").iter_rows())
+
+
+def test_venue_multipliers_shrink_towards_one_and_grow_with_evidence() -> None:
+    history = _venue_history()
+
+    early, late = _multipliers(history, 1), _multipliers(history, 20)
+
+    # Ten of 20 appearances are at home, against a mean count of 8.
+    prior = defcon.VENUE_PRIOR_APPEARANCES
+    assert early[True] == pytest.approx((10 * 7 / 8 + prior) / (10 + prior))
+    assert late[True] < early[True] < 1.0 < early[False] < late[False]
+
+
+def test_venue_multipliers_ignore_later_gameweeks() -> None:
+    history = _venue_history()
+    changed = history.with_columns(
+        pl.when(pl.col("round") > 10)
+        .then(30)
+        .otherwise("defensive_contribution")
+        .alias("defensive_contribution")
+    )
+
+    assert _multipliers(changed, 10) == pytest.approx(_multipliers(history, 10))
+    assert _multipliers(changed, 11) != pytest.approx(_multipliers(history, 11))
+
+
+def test_count_model_adjusts_only_for_known_venues() -> None:
+    history = _venue_history()
+    venues = pl.DataFrame({"element": [1, 2, 2], "was_home": [True, True, False]})
+
+    neutral = defcon.defcon_count_probabilities(history, 20)
+    table = defcon.defcon_count_probabilities(history, 20, venues=venues)
+
+    probs = {(row["element"], row["was_home"]): row["prob"] for row in table.to_dicts()}
+    base = dict(neutral.select("element", "prob").iter_rows())
+    assert neutral["was_home"].null_count() == neutral.height
+    assert probs[1, True] < base[1]
+    # A player listed at both venues gets a row for each.
+    assert probs[2, True] < base[2] < probs[2, False]
+    # Players without a venue stay neutral.
+    assert probs[3, None] == pytest.approx(base[3])
+
+
+def test_count_model_is_neutral_without_archived_venues() -> None:
+    history = _venue_history()
+    venues = pl.DataFrame({"element": [1], "was_home": [True]})
+
+    without = defcon.defcon_count_probabilities(
+        history.drop("was_home"), 20, venues=venues
+    )
+    neutral = defcon.defcon_count_probabilities(history, 20)
+
+    assert without.filter(pl.col("element") == 1)["prob"].item() == pytest.approx(
+        neutral.filter(pl.col("element") == 1)["prob"].item()
+    )
+
+
+def test_count_backtest_scores_each_double_gameweek_venue_once() -> None:
+    history = _venue_history()
+    # Player 1 plays at home and away in the final gameweek.
+    double = history.filter(pl.col("element") == 1, pl.col("round") == 20).with_columns(
+        ~pl.col("was_home")
+    )
+    scored = defcon.backtest_defcon_count_probabilities(
+        pl.concat([history, double]), range(19, 20)
+    ).filter(pl.col("element") == 1)
+
+    by_venue = dict(scored.select("was_home", "count_prob").iter_rows())
+    assert scored.height == 2
+    assert by_venue[True] < by_venue[False]

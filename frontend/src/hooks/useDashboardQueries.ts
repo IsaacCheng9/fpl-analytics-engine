@@ -17,7 +17,12 @@ import {
 	fetchFplTeam,
 	fetchMeta,
 } from "../api";
-import { defaultEvidenceSeason, evidenceSeasons } from "../lib/evidenceSeason";
+import {
+	DEFAULT_FORM_HORIZON,
+	defaultEvidenceSeason,
+	evidenceSeasons,
+	seasonHasDefconAndClub,
+} from "../lib/evidenceSeason";
 import {
 	LIVE_TEAM_STALE_TIME_MS,
 	SNAPSHOT_QUERY_OPTIONS,
@@ -73,7 +78,7 @@ function keepSameSeasonData(liveSeason: string) {
 
 export function useDashboardQueries(
 	urlState: UrlState,
-	options: { isReplacing?: boolean } = {},
+	options: { isReplacing?: boolean; formHorizon?: number } = {},
 ) {
 	const {
 		tab,
@@ -127,8 +132,9 @@ export function useDashboardQueries(
 		refetchOnWindowFocus: true,
 	});
 	// Invalidate cached picks for the live season when metadata advances the
-	// gameweek. Skip the first observation and season rollovers, which already
-	// fetch afresh.
+	// gameweek, plus live form and DefCon probability queries when nextGw
+	// advances within the same snapshot. Skip the first observation and season
+	// rollovers, which already fetch afresh.
 	const queryClient = useQueryClient();
 	const observedGameweek = useRef<{
 		season: string;
@@ -151,6 +157,14 @@ export function useDashboardQueries(
 		void queryClient.invalidateQueries({
 			queryKey: ["fplTeam", liveSeason],
 		});
+		if (previous.latestGw === latestGw) {
+			void queryClient.invalidateQueries({
+				queryKey: ["form", liveSeason, latestGw],
+			});
+			void queryClient.invalidateQueries({
+				queryKey: ["defconProb", liveSeason, latestGw],
+			});
+		}
 	}, [analyticsReady, latestGw, liveSeason, nextGw, queryClient]);
 	const importedTeam =
 		fplTeamQuery.data?.entry_id === fplTeamId ? fplTeamQuery.data : undefined;
@@ -222,6 +236,8 @@ export function useDashboardQueries(
 			? evidenceSeasonChoice
 			: defaultEvidenceSeason(liveSeason, latestGw);
 	const validationSnapshotGw = evidenceSeason === liveSeason ? latestGw : null;
+	const hasDefconAndClub = seasonHasDefconAndClub(evidenceSeason);
+	const formHorizon = options.formHorizon ?? DEFAULT_FORM_HORIZON;
 	// Keep the previous season on screen while a newly selected one loads, so
 	// the season selector stays put. Validation endpoints read archived
 	// snapshots only and never carry live bootstrap overlays; include latestGw
@@ -230,14 +246,22 @@ export function useDashboardQueries(
 		queryKey: ["defconValidation", evidenceSeason, validationSnapshotGw],
 		queryFn: ({ signal }) =>
 			fetchDefconProbabilityValidation({ season: evidenceSeason }, signal),
-		enabled: analyticsReady && tab === "evidence",
+		enabled: analyticsReady && tab === "evidence" && hasDefconAndClub,
 		placeholderData: keepPreviousData,
 		...SNAPSHOT_QUERY_OPTIONS,
 	});
 	const formValidationQuery = useQuery({
-		queryKey: ["formValidation", evidenceSeason, validationSnapshotGw],
+		queryKey: [
+			"formValidation",
+			evidenceSeason,
+			validationSnapshotGw,
+			formHorizon,
+		],
 		queryFn: ({ signal }) =>
-			fetchFormValidation({ season: evidenceSeason }, signal),
+			fetchFormValidation(
+				{ season: evidenceSeason, horizon: formHorizon },
+				signal,
+			),
 		enabled: analyticsReady && tab === "evidence",
 		placeholderData: keepPreviousData,
 		...SNAPSHOT_QUERY_OPTIONS,
@@ -246,7 +270,7 @@ export function useDashboardQueries(
 		queryKey: ["clubValidation", evidenceSeason, validationSnapshotGw],
 		queryFn: ({ signal }) =>
 			fetchClubFormValidation({ season: evidenceSeason }, signal),
-		enabled: analyticsReady && tab === "evidence",
+		enabled: analyticsReady && tab === "evidence" && hasDefconAndClub,
 		placeholderData: keepPreviousData,
 		...SNAPSHOT_QUERY_OPTIONS,
 	});

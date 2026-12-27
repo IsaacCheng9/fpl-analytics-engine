@@ -3,12 +3,14 @@ import type { CurrentPlayerContext, FormPlayer, FplTeamPick } from "../api";
 import {
 	countNextGwFixtures,
 	effectiveProjectedXgi,
+	effectiveProjection,
 	findSquadNextGw,
 	findStartSitCues,
 	hasBlankNextGw,
 	MIN_PROJECTION_GAIN,
 	rankCaptainCandidates,
 	type SquadInsightRow,
+	squadMetric,
 } from "./squadInsights";
 
 function makePick(
@@ -121,6 +123,8 @@ function makeRow({
 	isStarting = true,
 	isCaptain = false,
 	projectedXgi = 0.4,
+	expectedPoints,
+	expectedPointsGw = 11,
 	estXgi90 = 0.4,
 	status = "a",
 	nextFixtures,
@@ -139,6 +143,8 @@ function makeRow({
 	isStarting?: boolean;
 	isCaptain?: boolean;
 	projectedXgi?: number | null;
+	expectedPoints?: number | null;
+	expectedPointsGw?: number | null;
 	estXgi90?: number | null;
 	status?: string | null;
 	nextFixtures?: CurrentPlayerContext["next_fixtures"];
@@ -167,6 +173,8 @@ function makeRow({
 				position,
 				team_name: teamName,
 				projected_xgi: projectedXgi,
+				expected_points: expectedPoints,
+				expected_points_gw: expectedPointsGw,
 				est_xgi90: estXgi90,
 				status,
 			});
@@ -610,7 +618,7 @@ describe("double and blank gameweek scaling", () => {
 			reason: "projection",
 			bench: { webName: "DoubleMid" },
 		});
-		expect(upgrade.bench.projectedXgi).toBeCloseTo(0.6);
+		expect(upgrade.bench.projection).toBeCloseTo(0.6);
 		expect(upgrade.projectionGain).toBeCloseTo(0.2);
 
 		const injured = starters.map((row) =>
@@ -624,7 +632,7 @@ describe("double and blank gameweek scaling", () => {
 		expect(cover).toMatchObject({
 			reason: "unavailable",
 			bench: { webName: "DoubleMid" },
-			starter: { webName: "Mid1", projectedXgi: 0 },
+			starter: { webName: "Mid1", projection: 0 },
 		});
 	});
 });
@@ -1304,5 +1312,145 @@ describe("findStartSitCues", () => {
 		expect(
 			findStartSitCues([midGw5IncompleteGw6], [benchCover], { nextGw: 6 }),
 		).toEqual([]);
+	});
+});
+
+describe("expected points", () => {
+	const starters = [
+		makeRow({
+			element: 1,
+			webName: "Keeper",
+			position: "GK",
+			expectedPoints: 4,
+		}),
+		...[2, 3, 4, 5].map((element) =>
+			makeRow({
+				element,
+				webName: `Def${element}`,
+				position: "DEF",
+				projectedXgi: 0.05,
+				expectedPoints: 4,
+			}),
+		),
+		...[6, 7, 8, 9].map((element) =>
+			makeRow({
+				element,
+				webName: `Mid${element}`,
+				projectedXgi: 0.3,
+				expectedPoints: element === 6 ? 2.5 : 4,
+			}),
+		),
+		...[10, 11].map((element) =>
+			makeRow({
+				element,
+				webName: `Fwd${element}`,
+				position: "FWD",
+				projectedXgi: 0.4,
+				expectedPoints: 4,
+			}),
+		),
+	];
+	const benchDefender = (expectedPoints: number, expectedPointsGw = 11) =>
+		makeRow({
+			element: 12,
+			webName: "BenchDef",
+			position: "DEF",
+			projectedXgi: 0.05,
+			expectedPoints,
+			expectedPointsGw,
+			isStarting: false,
+		});
+
+	test("starts a defender whose points beat a midfielder with more xGI", () => {
+		const cues = findStartSitCues(starters, [benchDefender(3.1)], {
+			nextGw: 11,
+		});
+
+		expect(cues).toHaveLength(1);
+		expect(cues[0]).toMatchObject({
+			reason: "projection",
+			metric: "points",
+			bench: { webName: "BenchDef", projection: 3.1 },
+			starter: { webName: "Mid6", projection: 2.5 },
+		});
+	});
+
+	test("ignores gains below half a point", () => {
+		expect(
+			findStartSitCues(starters, [benchDefender(2.9)], { nextGw: 11 }),
+		).toEqual([]);
+	});
+
+	test("falls back to xGI for the whole squad when points miss the gameweek", () => {
+		const stale = benchDefender(9, 10);
+
+		expect(squadMetric(starters, 11)).toBe("points");
+		expect(squadMetric([...starters, stale], 11)).toBe("xgi");
+		expect(squadMetric(starters, 12)).toBe("xgi");
+		expect(squadMetric(starters, null)).toBe("xgi");
+		expect(squadMetric([], 11)).toBe("xgi");
+		expect(findStartSitCues(starters, [stale], { nextGw: 11 })).toEqual([]);
+	});
+
+	test("ignores players without form when choosing the metric", () => {
+		const missing = makeRow({ element: 13, webName: "New", omitForm: true });
+
+		expect(squadMetric([...starters, missing], 11)).toBe("points");
+		expect(effectiveProjection(missing, 11, "points")).toBeNull();
+	});
+
+	test("does not scale points for doubles but zeroes blanks and absences", () => {
+		const leg = {
+			gw: 11,
+			opponent_name: "Everton",
+			opponent_short_name: "EVE",
+			was_home: true,
+			fdr: 2,
+		};
+		const row = (overrides: Partial<Parameters<typeof makeRow>[0]>) =>
+			makeRow({
+				element: 1,
+				webName: "Player",
+				expectedPoints: 8,
+				...overrides,
+			});
+
+		expect(
+			effectiveProjection(row({ nextFixtures: [leg, leg] }), 11, "points"),
+		).toBe(8);
+		expect(
+			effectiveProjection(
+				row({ nextFixtures: [{ ...leg, gw: 12 }] }),
+				11,
+				"points",
+			),
+		).toBe(0);
+		expect(effectiveProjection(row({ status: "i" }), 11, "points")).toBe(0);
+	});
+
+	test("keeps ranking captains by projected xGI", () => {
+		const candidates = rankCaptainCandidates(
+			[
+				makeRow({
+					element: 1,
+					webName: "Points",
+					projectedXgi: 0.3,
+					expectedPoints: 9,
+				}),
+				makeRow({
+					element: 2,
+					webName: "Threat",
+					projectedXgi: 0.8,
+					expectedPoints: 5,
+				}),
+			],
+			2,
+			{ nextGw: 11 },
+		);
+
+		expect(candidates.map((candidate) => candidate.webName)).toEqual([
+			"Threat",
+			"Points",
+		]);
 	});
 });

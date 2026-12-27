@@ -578,6 +578,74 @@ describe("SquadInspection", () => {
 		expect(within(total).queryByText(/with data/)).not.toBeInTheDocument();
 	});
 
+	test("totals expected points and ranks start or sit swaps by them", () => {
+		const squad = [
+			{ web_name: "Raya", position: "GK", xgi: 0, points: 4.2 },
+			{ web_name: "Saka", position: "MID", xgi: 0.6, points: 5.1 },
+			{ web_name: "Rice", position: "MID", xgi: 0.3, points: 3 },
+			{ web_name: "Palmer", position: "MID", xgi: 0.2, points: 4 },
+		].map((player, index) => ({ ...player, element: index + 1 }));
+		const renderSquad = (expectedPointsGw: number) =>
+			render(
+				<SquadInspection
+					picks={squad.map(({ element, web_name, position }) =>
+						makePick({
+							element,
+							web_name,
+							position,
+							squad_position: element === 4 ? 13 : element,
+							is_starting: element !== 4,
+						}),
+					)}
+					formPlayers={squad.map(({ xgi, points, ...player }) =>
+						makeForm({
+							...player,
+							projected_xgi: xgi,
+							expected_points: points,
+							expected_points_gw: expectedPointsGw,
+						}),
+					)}
+					currentPlayers={squad.map(({ element, web_name, position }) =>
+						makeCurrent({ element, web_name, position }),
+					)}
+					defconPlayers={[]}
+					window={5}
+					asOfGw={null}
+					latestGw={10}
+					nextGw={11}
+					loading={false}
+					error={false}
+					onPlayerClick={() => {}}
+					onFindReplacement={() => {}}
+				/>,
+			);
+
+		const { unmount } = renderSquad(11);
+		const total = screen.getByText("Starting XI Projected Points")
+			.parentElement as HTMLElement;
+		expect(within(total).getByText("12.3")).toBeInTheDocument();
+		const startSit = screen.getByRole("region", { name: "Start / Sit Watch" });
+		expect(startSit).toHaveTextContent(
+			"Bench vs Starting XI by Expected Points",
+		);
+		expect(startSit).toHaveTextContent(
+			"Start Palmer (4.0 xPts) over Rice (3.0 xPts)",
+		);
+		// Captaincy still ranks and labels by xGI.
+		expect(
+			screen.getByRole("region", { name: "Captaincy Shortlist" }),
+		).toHaveTextContent("1. SakaEverton (H) (FDR 2)0.60 xGI");
+		unmount();
+
+		// Points for another gameweek fall back to xGI, which finds no swap.
+		renderSquad(12);
+		expect(screen.getByText("Starting XI Projected xGI")).toBeInTheDocument();
+		expect(
+			screen.getByRole("region", { name: "Start / Sit Watch" }),
+		).toHaveTextContent("Bench vs Starting XI by Projected xGI");
+		expect(screen.queryByText(/xPts/)).not.toBeInTheDocument();
+	});
+
 	test("counts a double gameweek match that has no FDR yet", () => {
 		// test_api.py checks that /players/current-context returns this payload.
 		// Man City double, but next_fixtures lists only the match with an FDR.

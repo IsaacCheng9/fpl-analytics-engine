@@ -29,10 +29,18 @@ PRIOR_MIN_MINUTES = 900
 # blend with the season rate beat either rate alone in backtests.
 PROJECTED_MINUTES_WINDOW_WEIGHT = 0.5
 PRIOR_METRICS = ("xg", "xa", "xgi")
+# League-average matches added to each club's record and each venue's sample
+# when rating fixtures, so early-season factors stay close to 1.0. Backtests
+# over 2023-24 to 2026-27 were flat across 5-20 club matches.
+CLUB_PRIOR_MATCHES = 10
+VENUE_PRIOR_MATCHES = 20
 DEFAULT_VALIDATION_HORIZON = 4
 VALIDATION_MIN_SEASON_MINUTES = 450
 VALIDATION_MIN_WINDOW_MINUTES = 270
+# Later minutes a player needs for a realised per-90 rate. Shorter horizons
+# need fewer, as one match can never supply 180 minutes.
 VALIDATION_MIN_FUTURE_MINUTES = 180
+VALIDATION_MIN_FUTURE_MINUTES_PER_GW = 45
 VALIDATION_TOP_K = 20
 VALIDATION_BOOTSTRAP_REPS = 1000
 # Match the forecast horizon so overlapping multi-GW outcomes stay grouped.
@@ -133,6 +141,103 @@ def prior_season_rates(history: pl.DataFrame) -> pl.DataFrame:
                 pl.col(f"_prior_{metric}_minutes").alias(f"prior_{metric}_minutes")
                 for metric in PRIOR_METRICS
             ),
+        )
+    )
+
+
+def _shrunk_ratio(stat: str, mean: float, prior_matches: int) -> pl.Expr:
+    """Average a per-match stat relative to the league, shrunk towards 1.0."""
+    return (pl.col(stat).sum() / mean + prior_matches) / (pl.len() + prior_matches)
+
+
+def fixture_factors(
+    history: pl.DataFrame, as_of_gw: int, schedule: pl.DataFrame
+) -> pl.DataFrame:
+    """Rate scheduled fixtures by venue and opponent from past club xG.
+
+    Club xG is the sum of its players' xG in a match, and xGC is the
+    opponent's. Each club's attack and defence, and each venue's attack, are
+    expressed relative to the league mean and shrunk towards 1.0. Only matches
+    up to and including ``as_of_gw`` inform them.
+
+    Args:
+        history: Enriched single-season history with fixture-time ``team`` and
+            ``was_home`` columns.
+        as_of_gw: Gameweek to evaluate as of; later gameweeks are ignored.
+        schedule: Fixtures to rate, one row per club, with ``team``,
+            ``opponent`` and ``was_home``.
+
+    Returns:
+        ``schedule`` with ``attack_factor``, which scales a player's expected
+        attacking output for the fixture, and ``expected_xgc``, the xG the club
+        should concede. Clubs without a past match rate as average. Both
+        columns are neutral (1.0 and null) when no club xG is available.
+    """
+    required = {"fixture", "team", "was_home", "expected_goals"}
+    matches = (
+        history.filter(pl.col("round") <= as_of_gw)
+        .drop_nulls(["fixture", "team", "was_home"])
+        .group_by("fixture", "team", "was_home")
+        .agg(pl.col("expected_goals").sum().alias("xg"))
+        if required.issubset(history.columns)
+        else pl.DataFrame()
+    )
+    mean = 0.0 if matches.is_empty() else cast(float, matches["xg"].mean())
+    if mean <= 0:
+        return schedule.with_columns(
+            pl.lit(1.0).alias("attack_factor"),
+            pl.lit(None, dtype=pl.Float64).alias("expected_xgc"),
+        )
+
+    conceded = matches.select("fixture", ~pl.col("was_home"), pl.col("xg").alias("xgc"))
+    clubs = (
+        matches.join(conceded, on=["fixture", "was_home"])
+        .group_by("team")
+        .agg(
+            _shrunk_ratio("xg", mean, CLUB_PRIOR_MATCHES).alias("attack"),
+            _shrunk_ratio("xgc", mean, CLUB_PRIOR_MATCHES).alias("defence"),
+        )
+    )
+    venue_attack = matches.group_by("was_home").agg(
+        _shrunk_ratio("xg", mean, VENUE_PRIOR_MATCHES).alias("venue")
+    )
+    return (
+        schedule.join(clubs.select("team", "defence"), on="team", how="left")
+        .join(
+            clubs.select(
+                pl.col("team").alias("opponent"),
+                pl.col("attack").alias("opponent_attack"),
+                pl.col("defence").alias("opponent_defence"),
+            ),
+            on="opponent",
+            how="left",
+        )
+        .join(venue_attack, on="was_home", how="left")
+        .join(
+            venue_attack.select(
+                ~pl.col("was_home"), pl.col("venue").alias("opponent_venue")
+            ),
+            on="was_home",
+            how="left",
+        )
+        .with_columns(
+            pl.col(
+                "defence",
+                "opponent_attack",
+                "opponent_defence",
+                "venue",
+                "opponent_venue",
+            ).fill_null(1.0)
+        )
+        .select(
+            *schedule.columns,
+            (pl.col("venue") * pl.col("opponent_defence")).alias("attack_factor"),
+            (
+                mean
+                * pl.col("opponent_venue")
+                * pl.col("opponent_attack")
+                * pl.col("defence")
+            ).alias("expected_xgc"),
         )
     )
 
@@ -706,6 +811,7 @@ def summarise_form_validation(
     scored: pl.DataFrame,
     top_k: int = VALIDATION_TOP_K,
     block_size: int = VALIDATION_BOOTSTRAP_BLOCK_SIZE,
+    horizon: int = DEFAULT_VALIDATION_HORIZON,
 ) -> dict:
     """Score each ranking signal and the persistence of recent swings.
 
@@ -715,6 +821,8 @@ def summarise_form_validation(
         block_size: Moving-block bootstrap length passed to
             :func:`_slate_slope` (defaults to
             ``VALIDATION_BOOTSTRAP_BLOCK_SIZE``).
+        horizon: Later gameweeks scored by the backtest, which sets the later
+            minutes a player needs to count towards xGI persistence.
 
     Returns:
         A summary with the number of predictions and gameweeks, the share of
@@ -749,7 +857,11 @@ def summarise_form_validation(
     # Per-90 persistence needs enough minutes on both sides to be a rate.
     rates = scored.filter(
         pl.col("window_minutes") >= VALIDATION_MIN_WINDOW_MINUTES,
-        pl.col("future_xgi_minutes") >= VALIDATION_MIN_FUTURE_MINUTES,
+        pl.col("future_xgi_minutes")
+        >= min(
+            VALIDATION_MIN_FUTURE_MINUTES,
+            VALIDATION_MIN_FUTURE_MINUTES_PER_GW * horizon,
+        ),
         pl.col("delta_xgi90").is_not_null(),
     )
     swing, low, high = _slate_slope(

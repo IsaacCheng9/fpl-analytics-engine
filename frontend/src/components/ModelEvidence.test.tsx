@@ -1,4 +1,5 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import type { ComponentProps } from "react";
 import { expect, test, vi } from "vitest";
 import type { DefconProbabilityValidation, FormValidation } from "../api";
 import { ModelEvidence } from "./ModelEvidence";
@@ -39,6 +40,7 @@ const validation: DefconProbabilityValidation = {
 function renderEvidence(
 	defconValidation = validation,
 	formValidation: FormValidation | undefined = undefined,
+	overrides: Partial<ComponentProps<typeof ModelEvidence>> = {},
 ) {
 	render(
 		<ModelEvidence
@@ -49,6 +51,9 @@ function renderEvidence(
 			seasons={["2026-27", "2025-26"]}
 			liveSeason="2026-27"
 			onSeasonChange={vi.fn()}
+			formHorizon={4}
+			onFormHorizonChange={vi.fn()}
+			{...overrides}
 		/>,
 	);
 }
@@ -156,4 +161,60 @@ test("shows a single-slate persistence estimate without an interval", () => {
 	expect(
 		forecastRow("Even Blend (Projected Mins)").getByText("21.5"),
 	).toBeInTheDocument();
+});
+
+const emptyFormValidation: FormValidation = {
+	window: 5,
+	horizon: 1,
+	top_k: 20,
+	n_predictions: 0,
+	n_gameweeks: 0,
+	swing_persistence: null,
+	swing_persistence_low: null,
+	swing_persistence_high: null,
+	minutes_persistence: null,
+	minutes_forecast: [],
+	signals: [],
+};
+
+test("explains missing DefCon and club backtests for earlier seasons", () => {
+	renderEvidence(undefined, emptyFormValidation, {
+		season: "2024-25",
+		seasons: ["2026-27", "2025-26", "2024-25", "2023-24"],
+	});
+
+	expect(screen.getByText("Player Form Signals")).toBeInTheDocument();
+	expect(
+		screen.getAllByText(/Not available for 2024-25\./).map((note) => {
+			return note.closest("section")?.querySelector("h3")?.textContent;
+		}),
+	).toEqual(["DefCon Probability Model", "Recent Club Form"]);
+	expect(screen.queryByText("Calibrated Count Brier")).not.toBeInTheDocument();
+	expect(screen.queryByText("Baseline MAE")).not.toBeInTheDocument();
+});
+
+test("switches the form horizon and describes a single gameweek", () => {
+	const onFormHorizonChange = vi.fn();
+	renderEvidence(validation, emptyFormValidation, {
+		formHorizon: 1,
+		onFormHorizonChange,
+	});
+
+	const horizons = within(
+		screen.getByRole("group", { name: "Form Backtest Horizon" }),
+	);
+	expect(horizons.getByRole("button", { name: "1 GW" })).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	fireEvent.click(horizons.getByRole("button", { name: "4 GW" }));
+	expect(onFormHorizonChange).toHaveBeenCalledWith(4);
+
+	expect(screen.getByText(/xGI over the next gameweek\./)).toHaveTextContent(
+		"270+ window minutes and 45+ later minutes",
+	);
+	expect(screen.getByText("Top 20 Next-GW xGI")).toBeInTheDocument();
+	expect(
+		screen.getByText(/results start once GW7 is complete/),
+	).toHaveTextContent("Each needs the following gameweek of results");
 });

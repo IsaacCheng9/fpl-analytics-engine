@@ -8,6 +8,9 @@ import { MAX_GAMEWEEK } from "../components/FixtureStrip";
 import { isUnavailableStatus, statusLabel } from "./playerStatus";
 
 export const MIN_PROJECTION_GAIN = 0.1;
+// In backtests, projected gains of 0.50-0.75 points returned about 0.6 points,
+// while smaller ones picked the better player barely more often than chance.
+export const MIN_POINTS_GAIN = 0.5;
 export const DEFAULT_CAPTAIN_LIMIT = 3;
 export const DEFAULT_START_SIT_LIMIT = 3;
 
@@ -41,11 +44,14 @@ export type CaptainCandidate = {
 	isDoubtful: boolean;
 };
 
+// Expected points compare positions fairly, with projected xGI as a fallback.
+export type SquadMetric = "points" | "xgi";
+
 export type StartSitPlayerRef = {
 	element: number;
 	webName: string;
 	position: string | null;
-	projectedXgi: number | null;
+	projection: number | null;
 	nextFixtureLabel: string | null;
 	nextFdr: number | null;
 	isDoubtful: boolean;
@@ -53,6 +59,7 @@ export type StartSitPlayerRef = {
 
 export type StartSitCue = {
 	reason: "unavailable" | "projection";
+	metric: SquadMetric;
 	bench: StartSitPlayerRef;
 	starter: StartSitPlayerRef;
 	starterIssue: string | null;
@@ -270,6 +277,46 @@ export function effectiveProjectedXgi(
 	return isFiniteNumber(projectedXgi) ? projectedXgi * fixtureCount : null;
 }
 
+function expectedPoints(
+	row: SquadInsightRow,
+	nextGw: number | null,
+): number | null {
+	const points = row.form?.expected_points;
+	return nextGw !== null &&
+		row.form?.expected_points_gw === nextGw &&
+		isFiniteNumber(points)
+		? points
+		: null;
+}
+
+// Choose one unit for the whole squad so points are never compared with xGI.
+// Use expected points only when they cover nextGw for every player with form.
+export function squadMetric(
+	rows: readonly SquadInsightRow[],
+	nextGw: number | null,
+): SquadMetric {
+	const withForm = rows.filter((row) => row.form !== undefined);
+	return withForm.length > 0 &&
+		withForm.every((row) => expectedPoints(row, nextGw) !== null)
+		? "points"
+		: "xgi";
+}
+
+// Project a player over their nextGw fixtures in the squad's unit. Expected
+// points already sum doubles, so only xGI needs scaling by fixture count.
+export function effectiveProjection(
+	row: SquadInsightRow,
+	nextGw: number | null,
+	metric: SquadMetric,
+): number | null {
+	if (metric === "xgi") {
+		return effectiveProjectedXgi(row, nextGw);
+	}
+	return isUnavailableStatus(liveStatus(row)) || hasBlankNextGw(row, nextGw)
+		? 0
+		: expectedPoints(row, nextGw);
+}
+
 function getNextFixtureSummary(
 	row: SquadInsightRow,
 	nextGw: number | null,
@@ -326,13 +373,14 @@ function getNextFixtureSummary(
 function toPlayerRef(
 	row: SquadInsightRow,
 	nextGw: number | null,
+	metric: SquadMetric,
 ): StartSitPlayerRef {
 	const { nextFixtureLabel, nextFdr } = getNextFixtureSummary(row, nextGw);
 	return {
 		element: row.pick.element,
 		webName: playerName(row),
 		position: playerPosition(row),
-		projectedXgi: effectiveProjectedXgi(row, nextGw),
+		projection: effectiveProjection(row, nextGw, metric),
 		nextFixtureLabel,
 		nextFdr,
 		isDoubtful: liveStatus(row) === "d",
@@ -447,6 +495,7 @@ function compareBenchCoverCandidates(
 	left: SquadInsightRow,
 	right: SquadInsightRow,
 	nextGw: number | null,
+	metric: SquadMetric,
 	isGoalkeeper: boolean,
 ): number {
 	// Always prefer fit bench players over doubtful ones for unavailable cover.
@@ -456,13 +505,13 @@ function compareBenchCoverCandidates(
 		return leftDoubtful - rightDoubtful;
 	}
 
-	if (!isGoalkeeper) {
-		const xgiDiff = compareNullableDesc(
-			effectiveProjectedXgi(left, nextGw),
-			effectiveProjectedXgi(right, nextGw),
+	if (!isGoalkeeper || metric === "points") {
+		const projectionDiff = compareNullableDesc(
+			effectiveProjection(left, nextGw, metric),
+			effectiveProjection(right, nextGw, metric),
 		);
-		if (xgiDiff !== 0) {
-			return xgiDiff;
+		if (projectionDiff !== 0) {
+			return projectionDiff;
 		}
 	}
 
@@ -480,7 +529,8 @@ function compareBenchCoverCandidates(
 }
 
 // Identify formation-legal bench-to-starter swap cues for unavailable or
-// blanking starters first, then projection-based outfield upgrades.
+// blanking starters first, then outfield upgrades by expected points, or by
+// projected xGI when expected points do not cover nextGw.
 export function findStartSitCues(
 	startingRows: readonly SquadInsightRow[],
 	benchRows: readonly SquadInsightRow[],
@@ -491,11 +541,13 @@ export function findStartSitCues(
 		return [];
 	}
 
-	const minProjectionGain = options?.minProjectionGain ?? MIN_PROJECTION_GAIN;
+	const squadRows = [...startingRows, ...benchRows];
 	const nextGw =
-		options?.nextGw !== undefined
-			? options.nextGw
-			: findSquadNextGw([...startingRows, ...benchRows]);
+		options?.nextGw !== undefined ? options.nextGw : findSquadNextGw(squadRows);
+	const metric = squadMetric(squadRows, nextGw);
+	const minProjectionGain =
+		options?.minProjectionGain ??
+		(metric === "points" ? MIN_POINTS_GAIN : MIN_PROJECTION_GAIN);
 
 	const formationCounts: Record<OutfieldPosition, number> = {
 		DEF: 0,
@@ -566,14 +618,15 @@ export function findStartSitCues(
 		const chosen = optionsByStarter[0];
 		const isGk = chosen.starterPos === "GK";
 		chosen.replacements.sort((left, right) =>
-			compareBenchCoverCandidates(left, right, nextGw, isGk),
+			compareBenchCoverCandidates(left, right, nextGw, metric, isGk),
 		);
 		const bestBench = chosen.replacements[0];
 
 		cues.push({
 			reason: "unavailable",
-			bench: toPlayerRef(bestBench, nextGw),
-			starter: toPlayerRef(chosen.row, nextGw),
+			metric,
+			bench: toPlayerRef(bestBench, nextGw, metric),
+			starter: toPlayerRef(chosen.row, nextGw, metric),
 			starterIssue: chosen.issue,
 			projectionGain: null,
 		});
@@ -599,7 +652,7 @@ export function findStartSitCues(
 		if (starterUnavailableIssue(row, nextGw) !== null) {
 			return false;
 		}
-		return effectiveProjectedXgi(row, nextGw) !== null;
+		return effectiveProjection(row, nextGw, metric) !== null;
 	});
 
 	const projectionBench = eligibleBench.filter((row) => {
@@ -613,7 +666,7 @@ export function findStartSitCues(
 		if (liveStatus(row) === "d") {
 			return false;
 		}
-		return effectiveProjectedXgi(row, nextGw) !== null;
+		return effectiveProjection(row, nextGw, metric) !== null;
 	});
 
 	while (cues.length < limit) {
@@ -623,7 +676,7 @@ export function findStartSitCues(
 			starter: SquadInsightRow;
 			starterPos: OutfieldPosition;
 			gain: number;
-			benchXgi: number;
+			benchProjection: number;
 		} | null = null;
 
 		for (const benchRow of projectionBench) {
@@ -631,8 +684,8 @@ export function findStartSitCues(
 				continue;
 			}
 			const benchPos = playerPosition(benchRow);
-			const benchXgi = effectiveProjectedXgi(benchRow, nextGw);
-			if (!isOutfieldPosition(benchPos) || benchXgi === null) {
+			const benchProjection = effectiveProjection(benchRow, nextGw, metric);
+			if (!isOutfieldPosition(benchPos) || benchProjection === null) {
 				continue;
 			}
 
@@ -641,15 +694,19 @@ export function findStartSitCues(
 					continue;
 				}
 				const starterPos = playerPosition(starterRow);
-				const starterXgi = effectiveProjectedXgi(starterRow, nextGw);
-				if (!isOutfieldPosition(starterPos) || starterXgi === null) {
+				const starterProjection = effectiveProjection(
+					starterRow,
+					nextGw,
+					metric,
+				);
+				if (!isOutfieldPosition(starterPos) || starterProjection === null) {
 					continue;
 				}
 				if (!isFormationLegalSwap(formationCounts, benchPos, starterPos)) {
 					continue;
 				}
 
-				const gain: number = benchXgi - starterXgi;
+				const gain: number = benchProjection - starterProjection;
 				if (gain + FLOAT_EPSILON < minProjectionGain) {
 					continue;
 				}
@@ -661,7 +718,7 @@ export function findStartSitCues(
 						starter: starterRow,
 						starterPos,
 						gain,
-						benchXgi,
+						benchProjection,
 					};
 					continue;
 				}
@@ -670,8 +727,8 @@ export function findStartSitCues(
 				let isBetter = false;
 				if (Math.abs(gainDiff) > FLOAT_EPSILON) {
 					isBetter = gainDiff > 0;
-				} else if (benchXgi !== bestPair.benchXgi) {
-					isBetter = benchXgi > bestPair.benchXgi;
+				} else if (benchProjection !== bestPair.benchProjection) {
+					isBetter = benchProjection > bestPair.benchProjection;
 				} else if (
 					benchRow.pick.squad_position !== bestPair.bench.pick.squad_position
 				) {
@@ -698,7 +755,7 @@ export function findStartSitCues(
 						starter: starterRow,
 						starterPos,
 						gain,
-						benchXgi,
+						benchProjection,
 					};
 				}
 			}
@@ -710,8 +767,9 @@ export function findStartSitCues(
 
 		cues.push({
 			reason: "projection",
-			bench: toPlayerRef(bestPair.bench, nextGw),
-			starter: toPlayerRef(bestPair.starter, nextGw),
+			metric,
+			bench: toPlayerRef(bestPair.bench, nextGw, metric),
+			starter: toPlayerRef(bestPair.starter, nextGw, metric),
 			starterIssue: null,
 			projectionGain: bestPair.gain,
 		});

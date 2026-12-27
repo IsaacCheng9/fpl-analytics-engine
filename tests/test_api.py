@@ -2318,12 +2318,18 @@ def test_default_snapshot_caches_defcon_probabilities_without_changing_them(
     season = api._current_season()
     history = api._load_history()
     latest = api._latest_gw(history)
+    venues = (
+        history.select("element")
+        .unique()
+        .join(pl.DataFrame({"was_home": [True, False, None]}), how="cross")
+    )
     expected = {
         (gw, minutes): original(
             history,
             gw,
             min_minutes=minutes,
             prior=api._prior_defcon(api._load_all_seasons(), season, minutes),
+            venues=venues,
         )
         for gw, minutes in ((latest, 60), (latest - 1, 60), (latest, 0))
     }
@@ -2365,9 +2371,20 @@ def test_default_snapshot_caches_defcon_probabilities_without_changing_them(
             rel_tol=1e-12,
             abs_tol=1e-12,
         )
-        probabilities = dict(full.select("element", "prob").iter_rows())
-        assert {row["element"]: row["prob"] for row in response.json()} == (
-            pytest.approx(probabilities, rel=1e-12, abs=1e-12)
+        rows = response.json()
+        assert {row["element"] for row in rows} == set(full["element"])
+        assert len(rows) == full["element"].n_unique()
+        # Each player is served at the venue of their displayed next fixture.
+        by_venue = {
+            (element, was_home): prob
+            for element, was_home, prob in full.select(
+                "element", "was_home", "prob"
+            ).iter_rows()
+        }
+        assert [row["prob"] for row in rows] == pytest.approx(
+            [by_venue[row["element"], row["next_was_home"]] for row in rows],
+            rel=1e-12,
+            abs=1e-12,
         )
 
 
@@ -3177,6 +3194,7 @@ def test_defcon_probability_isolates_synthetic_history_override() -> None:
         api.app.dependency_overrides[api.get_fixtures_data] = lambda: pl.DataFrame()
         api.app.dependency_overrides[api.get_teams] = _empty_teams
         api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame()
+        api.app.dependency_overrides[api.get_events] = _empty_events
         api.app.dependency_overrides[api.get_current_season] = lambda: "2026-27"
         with TestClient(api.app) as isolated_client:
             probs = isolated_client.get("/players/defcon-probability").json()
@@ -4192,6 +4210,7 @@ def test_real_2026_27_historical_fdr_uses_point_in_time_snapshots() -> None:
     api.app.dependency_overrides[api.get_fixtures_data] = lambda: fixtures_on_disk
     api.app.dependency_overrides[api.get_fixture_snapshots] = lambda: snapshots_on_disk
     api.app.dependency_overrides[api.get_players_snapshot] = lambda: players_on_disk
+    api.app.dependency_overrides[api.get_events] = _empty_events
     try:
         with TestClient(api.app) as real_client:
             clubs_gw1 = real_client.get("/clubs/form", params={"as_of_gw": 1}).json()
@@ -4509,3 +4528,217 @@ def test_default_snapshot_player_detail_before_first_appearance_returns_metadata
             default_client.get("/players/999999", params={"as_of_gw": 1}).status_code
             == 404
         )
+
+
+def _expected_points_history() -> pl.DataFrame:
+    """Build four gameweeks of club 10 hosting club 20."""
+    rows = [
+        {
+            **_game(element, round_, xgi=0.5),
+            "expected_goals": 0.5,
+            "team": team,
+            "team_name": name,
+            "fixture": round_,
+            "was_home": team == 10,
+        }
+        for round_ in (1, 2, 3, 4)
+        for element, team, name in ((1, 10, "Arsenal"), (2, 20, "Chelsea"))
+    ]
+    return pl.DataFrame(rows, schema_overrides={"defcon_hit": pl.Boolean})
+
+
+def _expected_points_fixtures(*events: int) -> pl.DataFrame:
+    return pl.DataFrame(
+        {
+            "id": list(range(1, len(events) + 1)),
+            "event": list(events),
+            "kickoff_time": ["2026-09-01T14:00:00Z"] * len(events),
+            "team_h": [10] * len(events),
+            "team_a": [20] * len(events),
+            "team_h_difficulty": [3] * len(events),
+            "team_a_difficulty": [3] * len(events),
+        }
+    )
+
+
+@pytest.fixture
+def points_client(client: TestClient) -> TestClient:
+    overrides = api.app.dependency_overrides
+    overrides[api.get_history] = _expected_points_history
+    overrides[api.get_teams] = lambda: pl.DataFrame(
+        {"id": [10, 20], "name": ["Arsenal", "Chelsea"]}
+    )
+    overrides[api.get_fixtures_data] = lambda: _expected_points_fixtures(3, 5, 6, 6)
+    return client
+
+
+def _expected_points(client: TestClient, **params: int) -> dict[int, tuple]:
+    rows = client.get("/players/form", params={"window": 2, **params}).json()
+    return {
+        row["element"]: (row["expected_points_gw"], row["expected_points"])
+        for row in rows
+    }
+
+
+def test_form_expected_points_follow_the_planning_gameweek(
+    points_client: TestClient,
+) -> None:
+    next_gw = _expected_points(points_client)
+    # GW5 has locked but is not archived yet, so managers plan for GW6.
+    api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
+        [
+            _event(5, "2026-07-31T10:00:00Z", current=True),
+            _event(6, "2026-08-07T10:00:00Z", next_=True),
+        ]
+    )
+    planning = _expected_points(points_client)
+    historical = _expected_points(points_client, as_of_gw=4)
+
+    assert next_gw[1][0] == 5
+    assert next_gw[1][1] > 0
+    # GW6 is a double at the same venue.
+    assert planning[1] == (6, pytest.approx(2 * next_gw[1][1]))
+    assert historical == next_gw
+
+
+def test_form_expected_points_zero_unavailable_players_only_when_live(
+    points_client: TestClient,
+) -> None:
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame(
+        {
+            "id": [1, 2],
+            "team": [10, 20],
+            "status": ["i", "d"],
+            "chance_of_playing_next_round": [None, 0],
+        }
+    )
+
+    live = _expected_points(points_client)
+    historical = _expected_points(points_client, as_of_gw=4)
+
+    assert live == {1: (5, 0.0), 2: (5, 0.0)}
+    assert all(points > 0 for _, points in historical.values())
+
+
+def test_form_expected_points_use_the_live_club(points_client: TestClient) -> None:
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame(
+        {"id": [1], "team": [30], "status": ["a"]}
+    )
+
+    # Player 1 has joined a club without a GW5 fixture.
+    assert _expected_points(points_client)[1] == (5, 0.0)
+    assert _expected_points(points_client, as_of_gw=4)[1][1] > 0
+
+
+def test_form_expected_points_use_the_archived_schedule_for_past_gameweeks(
+    points_client: TestClient,
+) -> None:
+    # GW3 was scheduled as a double when GW2 finished.
+    api.app.dependency_overrides[api.get_fixture_snapshots] = lambda: (
+        _expected_points_fixtures(3, 3).with_columns(pl.lit(2).alias("as_of_gw"))
+    )
+
+    past = _expected_points(points_client, as_of_gw=2)
+    assert past[1][0] == 3
+    api.app.dependency_overrides[api.get_fixture_snapshots] = pl.DataFrame
+    single = _expected_points(points_client, as_of_gw=2)
+    assert past[1][1] == pytest.approx(2 * single[1][1])
+
+
+def test_form_expected_points_are_null_without_known_fixtures(
+    points_client: TestClient,
+) -> None:
+    api.app.dependency_overrides[api.get_fixtures_data] = pl.DataFrame
+
+    assert set(_expected_points(points_client).values()) == {(None, None)}
+
+
+def test_defcon_probability_uses_the_next_fixture_venue(client: TestClient) -> None:
+    # Ten clubs' defenders record 14 counts away and 6 at home.
+    api.app.dependency_overrides[api.get_history] = lambda: pl.DataFrame(
+        [
+            {
+                **_game(element, round_, position="DEF", defcon_hit=away),
+                "defensive_contribution": 14 if away else 6,
+                "was_home": not away,
+                "team_name": "Arsenal" if element % 2 else "Chelsea",
+            }
+            for element in range(1, 21)
+            for round_ in range(1, 11)
+            for away in ((element // 2 + round_) % 2 == 0,)
+        ]
+    )
+    api.app.dependency_overrides[api.get_teams] = lambda: pl.DataFrame(
+        {"id": [10, 20], "name": ["Arsenal", "Chelsea"]}
+    )
+    neutral = client.get("/players/defcon-probability").json()
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: (
+        _expected_points_fixtures(11)
+    )
+    rows = client.get("/players/defcon-probability").json()
+
+    base = {row["element"]: row["prob"] for row in neutral}
+    assert len(rows) == len(neutral) == 20
+    for row in rows:
+        if row["next_was_home"]:
+            assert row["prob"] < base[row["element"]]
+        else:
+            assert row["prob"] > base[row["element"]]
+
+
+def test_defcon_probability_live_venue_follows_planning_gameweek(
+    client: TestClient,
+) -> None:
+    # Away defenders record 14 counts and home defenders record 6.
+    api.app.dependency_overrides[api.get_history] = lambda: pl.DataFrame(
+        [
+            {
+                **_game(element, round_, position="DEF", defcon_hit=away),
+                "defensive_contribution": 14 if away else 6,
+                "was_home": not away,
+                "team_name": "Arsenal" if element % 2 else "Chelsea",
+            }
+            for element in range(1, 21)
+            for round_ in range(1, 11)
+            for away in ((element // 2 + round_) % 2 == 0,)
+        ]
+    )
+    api.app.dependency_overrides[api.get_teams] = lambda: pl.DataFrame(
+        {"id": [10, 20], "name": ["Arsenal", "Chelsea"]}
+    )
+    # GW11 has Arsenal at home; GW12 flips the venue so Arsenal is away.
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: pl.DataFrame(
+        {
+            "id": [1, 2],
+            "event": [11, 12],
+            "kickoff_time": ["2026-08-01T14:00:00Z", "2026-08-08T14:00:00Z"],
+            "team_h": [10, 20],
+            "team_a": [20, 10],
+            "team_h_difficulty": [3, 3],
+            "team_a_difficulty": [3, 3],
+        }
+    )
+    # GW11 has locked before it is archived, so managers plan for GW12.
+    api.app.dependency_overrides[api.get_events] = lambda: pl.DataFrame(
+        [
+            _event(11, "2026-07-31T10:00:00Z", current=True),
+            _event(12, "2026-08-07T10:00:00Z", next_=True),
+        ]
+    )
+
+    live = {
+        row["element"]: row for row in client.get("/players/defcon-probability").json()
+    }
+    historical = {
+        row["element"]: row
+        for row in client.get(
+            "/players/defcon-probability", params={"as_of_gw": 10}
+        ).json()
+    }
+
+    for element, live_row in live.items():
+        hist_row = historical[element]
+        if live_row["team_name"] == "Arsenal":
+            assert live_row["prob"] > hist_row["prob"]
+        else:
+            assert live_row["prob"] < hist_row["prob"]

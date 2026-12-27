@@ -16,13 +16,16 @@ import {
 } from "../lib/playerStatus";
 import {
 	type CaptainCandidate,
-	effectiveProjectedXgi,
+	effectiveProjection,
 	findStartSitCues,
 	hasBlankNextGw,
 	isSeasonOver,
 	rankCaptainCandidates,
 	resolvePlanningGw,
+	type SquadMetric,
 	type StartSitCue,
+	type StartSitPlayerRef,
+	squadMetric,
 } from "../lib/squadInsights";
 import {
 	parseOptionalInputNumber,
@@ -66,8 +69,9 @@ type SquadFlag = {
 };
 
 type SquadSummary = {
-	projectedXgiTotal: number | null;
-	projectedXgiCount: number;
+	metric: SquadMetric;
+	projectedTotal: number | null;
+	projectedCount: number;
 	startingCount: number;
 	riskPlayers: number;
 	watchPlayers: number;
@@ -188,15 +192,16 @@ function summarizeSquad(
 	nextGw: number | null,
 	projectionGw: number | null,
 ): SquadSummary {
-	let projectedXgiSum = 0;
-	let projectedXgiCount = 0;
+	const metric = squadMetric([...startingRows, ...benchRows], projectionGw);
+	let projectedSum = 0;
+	let projectedCount = 0;
 	let fdrSum = 0;
 	let fdrCount = 0;
 	for (const row of startingRows) {
-		const projectedXgi = effectiveProjectedXgi(row, projectionGw);
-		if (projectedXgi !== null) {
-			projectedXgiSum += projectedXgi;
-			projectedXgiCount += 1;
+		const projection = effectiveProjection(row, projectionGw, metric);
+		if (projection !== null) {
+			projectedSum += projection;
+			projectedCount += 1;
 		}
 		const nextFdr = actionableNextFdr(row.current, nextGw);
 		if (nextFdr !== null) {
@@ -217,8 +222,9 @@ function summarizeSquad(
 	}
 
 	return {
-		projectedXgiTotal: projectedXgiCount > 0 ? projectedXgiSum : null,
-		projectedXgiCount,
+		metric,
+		projectedTotal: projectedCount > 0 ? projectedSum : null,
+		projectedCount,
 		startingCount: startingRows.length,
 		riskPlayers,
 		watchPlayers,
@@ -389,24 +395,29 @@ function SquadSummaryBar({
 	onBankInputBlur: () => void;
 	onResetBank: () => void;
 }) {
+	const usesPoints = summary.metric === "points";
 	return (
 		<div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-zinc-200 bg-zinc-50 px-3 py-2.5 dark:border-zinc-800 dark:bg-zinc-950/60">
 			<div className="flex flex-wrap items-center gap-x-6 gap-y-2">
 				<div>
 					<div
-						title="Totals every next-gameweek fixture, so doubles count twice and unavailable or blanking starters count as zero"
+						title={
+							usesPoints
+								? "Expected FPL points from goals, assists, minutes, clean sheets, DefCon, bonus, and saves, before captaincy. Totals every next-gameweek fixture, so doubles count twice and unavailable or blanking starters count as zero"
+								: "Totals every next-gameweek fixture, so doubles count twice and unavailable or blanking starters count as zero. Shown because expected points do not cover this gameweek"
+						}
 						className="font-medium text-xs text-zinc-500 dark:text-zinc-400"
 					>
-						Starting XI Projected xGI
+						Starting XI Projected {usesPoints ? "Points" : "xGI"}
 					</div>
 					<div className="mt-0.5 flex items-baseline gap-1.5">
 						<span className="font-semibold text-base text-zinc-900 dark:text-zinc-100">
-							{fmtNum(summary.projectedXgiTotal)}
+							{fmtNum(summary.projectedTotal, usesPoints ? 1 : 2)}
 						</span>
 						{summary.startingCount > 0 &&
-						summary.projectedXgiCount < summary.startingCount ? (
+						summary.projectedCount < summary.startingCount ? (
 							<span className="text-xs text-zinc-500 dark:text-zinc-400">
-								({summary.projectedXgiCount}/{summary.startingCount} with data)
+								({summary.projectedCount}/{summary.startingCount} with data)
 							</span>
 						) : null}
 					</div>
@@ -502,6 +513,20 @@ function SquadSummaryBar({
 	);
 }
 
+// Label a cue's projection in the squad's unit. Goalkeepers have no meaningful
+// xGI, so only show theirs in points.
+function cueProjection(player: StartSitPlayerRef, metric: SquadMetric): string {
+	if (
+		player.projection === null ||
+		(metric === "xgi" && player.position === "GK")
+	) {
+		return "";
+	}
+	return metric === "points"
+		? ` (${fmtNum(player.projection, 1)} xPts)`
+		: ` (${fmtNum(player.projection)} xGI)`;
+}
+
 function formatFdrValue(fdr: number): string {
 	return Number.isInteger(fdr) ? String(fdr) : fdr.toFixed(1);
 }
@@ -509,11 +534,13 @@ function formatFdrValue(fdr: number): string {
 function SquadInsightsPanel({
 	captainCandidates,
 	startSitCues,
+	metric,
 	seasonOver,
 	onPlayerClick,
 }: {
 	captainCandidates: CaptainCandidate[];
 	startSitCues: StartSitCue[];
+	metric: SquadMetric;
 	seasonOver: boolean;
 	onPlayerClick: (element: number) => void;
 }) {
@@ -609,8 +636,16 @@ function SquadInsightsPanel({
 					>
 						Start / Sit Watch
 					</h3>
-					<span className="text-[11px] text-zinc-500 dark:text-zinc-400">
-						Bench vs Starting XI
+					<span
+						title={
+							metric === "points"
+								? "Expected FPL points (xPts) compare defenders and attackers fairly. Swaps need a gain of at least 0.5"
+								: "Swaps need a gain of at least 0.10 projected xGI. Shown because expected points do not cover this gameweek"
+						}
+						className="text-[11px] text-zinc-500 dark:text-zinc-400"
+					>
+						Bench vs Starting XI by{" "}
+						{metric === "points" ? "Expected Points" : "Projected xGI"}
 					</span>
 				</div>
 				{startSitCues.length === 0 ? (
@@ -622,11 +657,6 @@ function SquadInsightsPanel({
 				) : (
 					<ul className="mt-2 space-y-1.5 text-xs text-zinc-700 dark:text-zinc-300">
 						{startSitCues.map((cue) => {
-							const benchHasXgi =
-								cue.bench.position !== "GK" && cue.bench.projectedXgi != null;
-							const starterHasXgi =
-								cue.starter.position !== "GK" &&
-								cue.starter.projectedXgi != null;
 							const key = `${cue.reason}-${cue.bench.element}-${cue.starter.element}`;
 
 							if (cue.reason === "unavailable") {
@@ -656,9 +686,7 @@ function SquadInsightsPanel({
 											>
 												{cue.bench.webName}
 											</button>
-											{benchHasXgi
-												? ` (${fmtNum(cue.bench.projectedXgi)} xGI)`
-												: ""}
+											{cueProjection(cue.bench, cue.metric)}
 											{cue.bench.isDoubtful ? (
 												<span
 													className={`ml-1.5 inline-flex rounded-full border px-1.5 py-0.5 font-medium text-[10px] ${flagClass.watch}`}
@@ -688,10 +716,7 @@ function SquadInsightsPanel({
 										>
 											{cue.bench.webName}
 										</button>
-										{benchHasXgi
-											? ` (${fmtNum(cue.bench.projectedXgi)} xGI)`
-											: ""}{" "}
-										over{" "}
+										{cueProjection(cue.bench, cue.metric)} over{" "}
 										<button
 											type="button"
 											aria-label={`Inspect ${cue.starter.webName}`}
@@ -700,9 +725,7 @@ function SquadInsightsPanel({
 										>
 											{cue.starter.webName}
 										</button>
-										{starterHasXgi
-											? ` (${fmtNum(cue.starter.projectedXgi)} xGI)`
-											: ""}
+										{cueProjection(cue.starter, cue.metric)}
 									</span>
 								</li>
 							);
@@ -1314,6 +1337,7 @@ export function SquadInspection({
 					<SquadInsightsPanel
 						captainCandidates={captainCandidates}
 						startSitCues={startSitCues}
+						metric={summary.metric}
 						seasonOver={isSeasonOver(planningGw)}
 						onPlayerClick={onPlayerClick}
 					/>
