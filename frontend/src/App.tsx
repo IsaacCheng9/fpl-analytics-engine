@@ -10,6 +10,7 @@ import {
 	DEFCON_HEAT_KEYS,
 	DEFCON_PROB_HEAT_KEYS,
 	FORM_HEAT_KEYS,
+	heatReferenceRows,
 } from "./columns";
 import { ActiveFilterChips } from "./components/ActiveFilterChips";
 import { DashboardFilterBar } from "./components/DashboardFilterBar";
@@ -670,22 +671,31 @@ export default function App() {
 	const historicalReplacementPriceByElement =
 		asOfGw !== null ? replacementPriceByElement : undefined;
 
+	const formHeatRows = useMemo(
+		() => heatReferenceRows(formQuery.data ?? [], minMinutes, gameweeksPlayed),
+		[formQuery.data, minMinutes, gameweeksPlayed],
+	);
+	const defconHeatRows = useMemo(
+		() =>
+			heatReferenceRows(defconQuery.data ?? [], minMinutes, gameweeksPlayed),
+		[defconQuery.data, minMinutes, gameweeksPlayed],
+	);
 	const formColumns = useMemo(
 		() =>
 			buildFormColumns(
-				computeRanges(formQuery.data ?? [], FORM_HEAT_KEYS),
+				computeRanges(formHeatRows, FORM_HEAT_KEYS),
 				attackingMetrics,
 				historicalReplacementPriceByElement,
 			),
-		[formQuery.data, attackingMetrics, historicalReplacementPriceByElement],
+		[formHeatRows, attackingMetrics, historicalReplacementPriceByElement],
 	);
 	const defconColumns = useMemo(
 		() =>
 			buildDefconColumns(
-				computeRanges(defconQuery.data ?? [], DEFCON_HEAT_KEYS),
+				computeRanges(defconHeatRows, DEFCON_HEAT_KEYS),
 				historicalReplacementPriceByElement,
 			),
-		[defconQuery.data, historicalReplacementPriceByElement],
+		[defconHeatRows, historicalReplacementPriceByElement],
 	);
 	const defconProbColumns = useMemo(
 		() =>

@@ -28,6 +28,7 @@ import {
 	type AttackingMetricVisibility,
 	type ClubColumnGroup,
 	type ClubColumnVisibility,
+	defaultMinMinutes,
 	type TransferFilterRow,
 } from "./state";
 
@@ -131,6 +132,28 @@ export function computeRanges(
 				: { min: 0, max: 0 };
 	}
 	return ranges;
+}
+
+// Pick the league-wide rows that set the heat ranges. Per-90 rates from a
+// one-minute cameo can dwarf every regular starter's, so never let an explicit
+// low minutes floor pull the cohort below the automatic one. Fall back to the
+// chosen floor, then to every row, when too few minutes have been played.
+export function heatReferenceRows<T extends { window_minutes: number | null }>(
+	rows: T[],
+	minMinutes: number,
+	gameweeksPlayed: number,
+): T[] {
+	const floors = [
+		Math.max(minMinutes, defaultMinMinutes(gameweeksPlayed)),
+		minMinutes,
+	];
+	for (const floor of floors) {
+		const cohort = rows.filter((row) => (row.window_minutes ?? 0) >= floor);
+		if (cohort.length > 0) {
+			return cohort;
+		}
+	}
+	return rows;
 }
 
 // Render the cell text; the table cell owns the background fill.
