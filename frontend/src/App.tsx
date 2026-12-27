@@ -1447,6 +1447,8 @@ export default function App() {
 							freeHitGw={planningSquad.freeHitGw}
 							activeChip={importedTeam?.active_chip ?? null}
 							autosubsReverted={planningSquad.autosubsReverted}
+							freeTransfers={importedTeam?.free_transfers ?? null}
+							chipsRemaining={importedTeam?.chips_remaining ?? null}
 							nextGw={meta.data.next_gw}
 							importedBank={importedTeamBank}
 							bankOverride={squadBank}

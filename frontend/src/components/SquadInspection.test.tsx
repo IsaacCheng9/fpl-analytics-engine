@@ -2820,6 +2820,67 @@ describe("SquadInspection", () => {
 		);
 	});
 
+	describe("squad state bar", () => {
+		const chips = [
+			{ name: "wildcard", label: "Wildcard", expires_gw: 19 },
+			{ name: "bboost", label: "Bench Boost", expires_gw: 19 },
+		];
+
+		function renderState(
+			props: Partial<React.ComponentProps<typeof SquadInspection>>,
+		) {
+			render(
+				<SquadInspection
+					picks={picks}
+					formPlayers={[]}
+					currentPlayers={[]}
+					defconPlayers={[]}
+					window={5}
+					asOfGw={null}
+					latestGw={17}
+					picksGw={17}
+					nextGw={18}
+					loading={false}
+					error={false}
+					onPlayerClick={() => {}}
+					onFindReplacement={() => {}}
+					{...props}
+				/>,
+			);
+		}
+
+		test("shows free transfers and first-half chips with their expiry", () => {
+			renderState({ freeTransfers: 2, chipsRemaining: chips });
+
+			expect(screen.getByText("2 FT")).toBeInTheDocument();
+			expect(screen.getByText("Wildcard")).toBeInTheDocument();
+			expect(screen.getByText("Bench Boost")).toBeInTheDocument();
+			expect(screen.getByText("Expires GW19")).toBeInTheDocument();
+		});
+
+		test("omits the expiry for second-half chips", () => {
+			renderState({
+				freeTransfers: 1,
+				chipsRemaining: [{ ...chips[0], expires_gw: null }],
+			});
+
+			expect(screen.getByText("Wildcard")).toBeInTheDocument();
+			expect(screen.queryByText(/Expires/)).not.toBeInTheDocument();
+		});
+
+		test("distinguishes no chips left from unavailable history", () => {
+			renderState({ freeTransfers: null, chipsRemaining: [] });
+			expect(screen.getByText("Chips Remaining")).toBeInTheDocument();
+			expect(screen.getByText("None")).toBeInTheDocument();
+			expect(screen.queryByText(/Free Transfers/)).not.toBeInTheDocument();
+		});
+
+		test("hides the bar when the history is unavailable", () => {
+			renderState({});
+			expect(screen.queryByText("Chips Remaining")).not.toBeInTheDocument();
+		});
+	});
+
 	// Archived metrics can trail the live Free Hit gameweek, so both are normal.
 	test.each([
 		17, 18,

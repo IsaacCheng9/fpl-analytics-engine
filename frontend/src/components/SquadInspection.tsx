@@ -3,6 +3,7 @@ import type {
 	CurrentPlayerContext,
 	DefconProbabilityPlayer,
 	FormPlayer,
+	FplChipAvailability,
 	FplTeamPick,
 } from "../api";
 import {
@@ -47,6 +48,7 @@ import {
 	MAX_GAMEWEEK,
 } from "./FixtureStrip";
 import { PlayerStatusBadges } from "./PlayerStatusBadges";
+import { SquadStateBar } from "./SquadStateBar";
 
 // Carry player identity alongside position, club, and budget inputs so callers
 // can enforce the 3-club limit and let users refine the selling price. Set
@@ -1051,6 +1053,8 @@ export function SquadInspection({
 	freeHitGw = null,
 	activeChip = null,
 	autosubsReverted = 0,
+	freeTransfers = null,
+	chipsRemaining = null,
 	nextGw,
 	importedBank = null,
 	bankOverride = null,
@@ -1073,6 +1077,8 @@ export function SquadInspection({
 	freeHitGw?: number | null;
 	activeChip?: string | null;
 	autosubsReverted?: number;
+	freeTransfers?: number | null;
+	chipsRemaining?: FplChipAvailability[] | null;
 	nextGw?: number | null;
 	importedBank?: number | null;
 	bankOverride?: number | null;
@@ -1380,6 +1386,12 @@ export function SquadInspection({
 						onBankInputBlur={normaliseBankInput}
 						onResetBank={handleResetBank}
 					/>
+					{isSeasonOver(planningGw) ? null : (
+						<SquadStateBar
+							freeTransfers={freeTransfers}
+							chipsRemaining={chipsRemaining}
+						/>
+					)}
 					<SquadInsightsPanel
 						captainCandidates={captainCandidates}
 						startSitCues={startSitCues}
