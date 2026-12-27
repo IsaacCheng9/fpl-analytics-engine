@@ -1,6 +1,11 @@
-import { useId, useMemo, useState } from "react";
-import type { CurrentPlayerContext, FormPlayer } from "../api";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import type {
+	CurrentPlayerContext,
+	FormPlayer,
+	FplChipAvailability,
+} from "../api";
 import { fmtDelta, fmtNum, fmtPrice } from "../lib/format";
+import { formatChipLabel, normaliseActiveChip } from "../lib/fplChip";
 import {
 	effectiveProjection,
 	playerName,
@@ -10,10 +15,15 @@ import {
 	squadMetric,
 } from "../lib/squadInsights";
 import {
+	clearTransferPlan,
 	compareTransferScenarios,
-	MAX_PLANNED_TRANSFERS,
+	isDefaultTransferPlan,
+	loadTransferPlan,
+	maxTransfersForChip,
 	normaliseSellingPriceOverride,
+	type PlannerChip,
 	resolveTransfers,
+	saveTransferPlan,
 	sellingPrice,
 	setTransferSellingPriceOverride,
 	type TransferDraft,
@@ -29,6 +39,21 @@ type KeyedDraft = TransferDraft & {
 	sellPriceInput: string | null;
 };
 
+export type PendingTransferRequest = {
+	outElement: number;
+	inElement: number | null;
+	sellingPriceOverride?: number | null;
+	nonce: number;
+};
+
+const CHIP_OPTIONS: readonly { code: PlannerChip; label: string }[] = [
+	{ code: "none", label: "No Chip" },
+	{ code: "wildcard", label: "Wildcard" },
+	{ code: "freehit", label: "Free Hit" },
+	{ code: "bboost", label: "Bench Boost" },
+	{ code: "3xc", label: "Triple Captain" },
+];
+
 const buttonClass =
 	"cursor-pointer rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 font-medium text-xs text-zinc-700 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800";
 
@@ -36,10 +61,123 @@ function emptyDraft(id: number): KeyedDraft {
 	return { id, outElement: null, inElement: null, sellPriceInput: null };
 }
 
-function scenarioLabel({ transferCount, hitCost }: TransferScenario): string {
+function nextDraftId(drafts: readonly KeyedDraft[]): number {
+	return drafts.reduce((max, draft) => Math.max(max, draft.id), -1) + 1;
+}
+
+function toKeyedDrafts(drafts: readonly TransferDraft[]): KeyedDraft[] {
+	if (drafts.length === 0) {
+		return [emptyDraft(0)];
+	}
+	return drafts.map((draft, index) => {
+		const base: KeyedDraft = {
+			id: index,
+			outElement: draft.outElement,
+			inElement: draft.inElement,
+			sellPriceInput: null,
+		};
+		return setTransferSellingPriceOverride(base, draft.sellingPriceOverride);
+	});
+}
+
+function loadInitialPlan(storageKey: string | null | undefined): {
+	drafts: KeyedDraft[];
+	chip: PlannerChip;
+} {
+	if (!storageKey) {
+		return { drafts: [emptyDraft(0)], chip: "none" };
+	}
+	const loaded = loadTransferPlan(storageKey);
+	if (loaded === null) {
+		return { drafts: [emptyDraft(0)], chip: "none" };
+	}
+	return {
+		drafts: toKeyedDrafts(loaded.drafts),
+		chip: loaded.chip,
+	};
+}
+
+function scenarioLabel({
+	transferCount,
+	hitCost,
+	chip,
+}: TransferScenario): string {
+	if (chip === "none") {
+		return hitCost > 0
+			? `${transferCount} Transfers (-${hitCost})`
+			: `${transferCount} FT`;
+	}
+	const chipName = formatChipLabel(chip) ?? chip;
+	if (transferCount === 0) {
+		return chipName;
+	}
+	if (chip === "wildcard" || chip === "freehit") {
+		return `${chipName} (${transferCount})`;
+	}
 	return hitCost > 0
-		? `${transferCount} Transfers (-${hitCost})`
-		: `${transferCount} FT`;
+		? `${chipName} (${transferCount}, -${hitCost})`
+		: `${chipName} (${transferCount} FT)`;
+}
+
+function formatCaptainCell(scenario: TransferScenario, digits: number): string {
+	if (scenario.captain === null) {
+		return "-";
+	}
+	const projection = fmtNum(scenario.captain.projection, digits);
+	const multiplierSuffix = scenario.chip === "3xc" ? " x3" : "";
+	return `${scenario.captain.webName} (${projection}${multiplierSuffix})`;
+}
+
+type ChipButtonState = {
+	status: "available" | "used" | "deferred";
+	badge: string | null;
+	title: string | undefined;
+};
+
+function chipButtonState(
+	code: PlannerChip,
+	label: string,
+	chipsRemaining: readonly FplChipAvailability[] | null | undefined,
+	nextGw: number | null,
+): ChipButtonState {
+	if (code === "none" || chipsRemaining == null) {
+		return { status: "available", badge: null, title: undefined };
+	}
+	const availability = chipsRemaining.find(
+		(entry) => normaliseActiveChip(entry.name) === code,
+	);
+	if (!availability) {
+		return {
+			status: "used",
+			badge: "Used",
+			title: `${label} has already been used for this half of the season. Click to simulate anyway.`,
+		};
+	}
+	if (
+		availability.available_from_gw != null &&
+		nextGw !== null &&
+		nextGw < availability.available_from_gw
+	) {
+		return {
+			status: "deferred",
+			badge: `GW${availability.available_from_gw}`,
+			title: `${label} is unavailable until GW${availability.available_from_gw}. Click to simulate anyway.`,
+		};
+	}
+	return { status: "available", badge: null, title: undefined };
+}
+
+function chipButtonClass(
+	isActive: boolean,
+	status: ChipButtonState["status"],
+): string {
+	if (isActive) {
+		return "cursor-pointer rounded-full border border-sky-600 bg-sky-600 px-2.5 py-0.5 font-medium text-white text-xs focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-sky-500 dark:bg-sky-500 dark:text-zinc-950";
+	}
+	if (status !== "available") {
+		return "cursor-pointer rounded-full border border-dashed border-zinc-300 bg-zinc-100 px-2.5 py-0.5 font-medium text-xs text-zinc-500 hover:bg-zinc-200/70 focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800";
+	}
+	return "cursor-pointer rounded-full border border-zinc-300 bg-white px-2.5 py-0.5 font-medium text-xs text-zinc-700 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800";
 }
 
 export function TransferPlanner({
@@ -49,6 +187,10 @@ export function TransferPlanner({
 	bank,
 	freeTransfers,
 	nextGw,
+	chipsRemaining = null,
+	storageKey = null,
+	pendingTransfer = null,
+	onPendingTransferHandled,
 }: {
 	squadRows: SquadInsightRow[];
 	currentPlayers: CurrentPlayerContext[];
@@ -56,10 +198,145 @@ export function TransferPlanner({
 	bank: number;
 	freeTransfers: number | null;
 	nextGw: number | null;
+	chipsRemaining?: readonly FplChipAvailability[] | null;
+	storageKey?: string | null;
+	pendingTransfer?: PendingTransferRequest | null;
+	onPendingTransferHandled?: () => void;
 }) {
 	const headingId = useId();
 	const inputId = useId();
-	const [drafts, setDrafts] = useState<KeyedDraft[]>([emptyDraft(0)]);
+	const [initialPlan] = useState(() => loadInitialPlan(storageKey));
+	const [drafts, setDrafts] = useState<KeyedDraft[]>(initialPlan.drafts);
+	const [chip, setChip] = useState<PlannerChip>(initialPlan.chip);
+	const [prevStorageKey, setPrevStorageKey] = useState(storageKey);
+
+	// Reload persisted drafts when switching storageKey (e.g. changing team ID)
+	// before effects run so the previous team's plan never overwrites the new key.
+	if (prevStorageKey !== storageKey) {
+		setPrevStorageKey(storageKey);
+		const reloaded = loadInitialPlan(storageKey);
+		setDrafts(reloaded.drafts);
+		setChip(reloaded.chip);
+	}
+
+	const hasMountedRef = useRef(false);
+	const syncedKeyRef = useRef<string | null | undefined>(storageKey);
+	useEffect(() => {
+		if (!hasMountedRef.current) {
+			hasMountedRef.current = true;
+			syncedKeyRef.current = storageKey;
+			return;
+		}
+		if (syncedKeyRef.current !== storageKey) {
+			syncedKeyRef.current = storageKey;
+			return;
+		}
+		if (!storageKey) {
+			return;
+		}
+		if (isDefaultTransferPlan(drafts, chip)) {
+			clearTransferPlan(storageKey);
+		} else {
+			saveTransferPlan(storageKey, { drafts, chip });
+		}
+	}, [storageKey, drafts, chip]);
+
+	const activeMaxTransfers = maxTransfersForChip(chip);
+	const lastHandledNonceRef = useRef<number | null>(null);
+	useEffect(() => {
+		if (
+			pendingTransfer === null ||
+			lastHandledNonceRef.current === pendingTransfer.nonce
+		) {
+			return;
+		}
+		lastHandledNonceRef.current = pendingTransfer.nonce;
+		setDrafts((current) => {
+			const incoming = pendingTransfer.inElement;
+			const clearDuplicateIncoming = (draft: KeyedDraft): KeyedDraft =>
+				incoming !== null && draft.inElement === incoming
+					? { ...draft, inElement: null }
+					: draft;
+
+			const existingIndex = current.findIndex(
+				(draft) => draft.outElement === pendingTransfer.outElement,
+			);
+			if (existingIndex !== -1) {
+				return current.map((draft, index) => {
+					if (index !== existingIndex) {
+						return clearDuplicateIncoming(draft);
+					}
+					const nextInElement = incoming !== null ? incoming : draft.inElement;
+					const base = { ...draft, inElement: nextInElement };
+					if (pendingTransfer.sellingPriceOverride !== undefined) {
+						return {
+							...setTransferSellingPriceOverride(
+								base,
+								pendingTransfer.sellingPriceOverride,
+							),
+							sellPriceInput: null,
+						};
+					}
+					return base;
+				});
+			}
+
+			const emptyIndex = current.findIndex(
+				(draft) => draft.outElement === null && draft.inElement === null,
+			);
+			if (emptyIndex !== -1) {
+				return current.map((draft, index) =>
+					index === emptyIndex
+						? {
+								...setTransferSellingPriceOverride(
+									{
+										...draft,
+										outElement: pendingTransfer.outElement,
+										inElement: incoming,
+									},
+									pendingTransfer.sellingPriceOverride,
+								),
+								sellPriceInput: null,
+							}
+						: clearDuplicateIncoming(draft),
+				);
+			}
+
+			if (current.length < activeMaxTransfers) {
+				const base: KeyedDraft = {
+					id: nextDraftId(current),
+					outElement: pendingTransfer.outElement,
+					inElement: incoming,
+					sellPriceInput: null,
+				};
+				return [
+					...current.map(clearDuplicateIncoming),
+					setTransferSellingPriceOverride(
+						base,
+						pendingTransfer.sellingPriceOverride,
+					),
+				];
+			}
+
+			const lastIndex = current.length - 1;
+			return current.map((draft, index) =>
+				index === lastIndex
+					? {
+							...setTransferSellingPriceOverride(
+								{
+									...draft,
+									outElement: pendingTransfer.outElement,
+									inElement: incoming,
+								},
+								pendingTransfer.sellingPriceOverride,
+							),
+							sellPriceInput: null,
+						}
+					: clearDuplicateIncoming(draft),
+			);
+		});
+		onPendingTransferHandled?.();
+	}, [pendingTransfer, activeMaxTransfers, onPendingTransferHandled]);
 
 	const formByElement = useMemo(
 		() => new Map(formPlayers.map((player) => [player.element, player])),
@@ -118,11 +395,16 @@ export function TransferPlanner({
 		bank,
 		freeTransfers,
 		nextGw,
+		chip,
+		chipsRemaining,
 	});
 	const digits = metric === "points" ? 1 : 2;
 	const unit = metric === "points" ? "xPts" : "xGI";
+	const totalRowLabel =
+		chip === "bboost" ? `Projected ${unit}` : `Best XI ${unit}`;
 	const comparison: Array<[string, (scenario: TransferScenario) => string]> = [
-		[`Best XI ${unit}`, (scenario) => fmtNum(scenario.projectedTotal, digits)],
+		[totalRowLabel, (scenario) => fmtNum(scenario.projectedTotal, digits)],
+		["Optimal Captain", (scenario) => formatCaptainCell(scenario, digits)],
 		[
 			`Gross ${unit} Change`,
 			(scenario) => fmtDelta(scenario.grossDelta, digits),
@@ -144,6 +426,13 @@ export function TransferPlanner({
 			(scenario) => scenario.nextFreeTransfers?.toString() ?? "-",
 		],
 	];
+
+	const hasActivePlan =
+		chip !== "none" ||
+		drafts.length > 1 ||
+		drafts.some(
+			(draft) => draft.outElement !== null || draft.inElement !== null,
+		);
 
 	function updateDraft(id: number, changes: Partial<TransferDraft>) {
 		setDrafts((current) =>
@@ -243,6 +532,11 @@ export function TransferPlanner({
 		});
 	}
 
+	function clearPlan() {
+		setDrafts((current) => [emptyDraft(nextDraftId(current))]);
+		setChip("none");
+	}
+
 	return (
 		<section
 			aria-labelledby={headingId}
@@ -256,11 +550,41 @@ export function TransferPlanner({
 					Transfer Planner
 				</h3>
 				<span className="text-[11px] text-zinc-500 dark:text-zinc-400">
-					Next-GW Best XI Before Captaincy
+					{chip === "bboost"
+						? "Next-GW All 15 + Captain (Bench Boost)"
+						: "Next-GW Best XI + Captain"}
 				</span>
 			</div>
 
-			<div className="mt-2 grid gap-4 lg:grid-cols-2">
+			<fieldset className="mt-2 flex flex-wrap items-center gap-1.5">
+				<legend className="sr-only">Chip Simulation</legend>
+				{CHIP_OPTIONS.map(({ code, label }) => {
+					const isActive = chip === code;
+					const state = chipButtonState(code, label, chipsRemaining, nextGw);
+					return (
+						<button
+							key={code}
+							type="button"
+							aria-pressed={isActive}
+							title={state.title}
+							className={chipButtonClass(isActive, state.status)}
+							onClick={() => setChip(code)}
+						>
+							{label}
+							{state.badge ? (
+								<>
+									{" "}
+									<span className="text-[10px] opacity-80">
+										({state.badge})
+									</span>
+								</>
+							) : null}
+						</button>
+					);
+				})}
+			</fieldset>
+
+			<div className="mt-2.5 grid gap-4 lg:grid-cols-2">
 				<div className="space-y-3">
 					{drafts.map((draft, index) => {
 						const others = drafts.filter((other) => other.id !== draft.id);
@@ -396,20 +720,27 @@ export function TransferPlanner({
 							</fieldset>
 						);
 					})}
-					{drafts.length < MAX_PLANNED_TRANSFERS ? (
-						<button
-							type="button"
-							className={buttonClass}
-							onClick={() =>
-								setDrafts((current) => [
-									...current,
-									emptyDraft(Math.max(...current.map(({ id }) => id)) + 1),
-								])
-							}
-						>
-							Add Transfer
-						</button>
-					) : null}
+					<div className="flex flex-wrap items-center gap-2">
+						{drafts.length < activeMaxTransfers ? (
+							<button
+								type="button"
+								className={buttonClass}
+								onClick={() =>
+									setDrafts((current) => [
+										...current,
+										emptyDraft(nextDraftId(current)),
+									])
+								}
+							>
+								Add Transfer
+							</button>
+						) : null}
+						{hasActivePlan ? (
+							<button type="button" className={buttonClass} onClick={clearPlan}>
+								Clear Plan
+							</button>
+						) : null}
+					</div>
 				</div>
 
 				<div>
@@ -452,8 +783,8 @@ export function TransferPlanner({
 					</table>
 					{planned === null ? (
 						<p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
-							Pick a player to sell and a replacement to compare with rolling
-							the transfer.
+							Pick a player to sell and a replacement, or select a chip, to
+							compare with rolling.
 						</p>
 					) : null}
 					{planned?.warnings.map((warning) => (
