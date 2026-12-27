@@ -154,6 +154,9 @@ export function TransferPlanner({
 	}
 
 	function changeOutgoing(draft: KeyedDraft, outElement: number | null) {
+		if (draft.outElement === outElement) {
+			return;
+		}
 		const outgoing =
 			outElement === null ? undefined : squadByElement.get(outElement);
 		const incoming =
@@ -178,32 +181,45 @@ export function TransferPlanner({
 
 	function handleSellPriceChange(id: number, rawValue: string) {
 		const trimmed = rawValue.trim();
-		const parsed = trimmed === "" ? null : Number(trimmed);
 		setDrafts((current) =>
-			current.map((draft) =>
-				draft.id === id
-					? {
-							...setTransferSellingPriceOverride(draft, parsed),
-							sellPriceInput: rawValue,
-						}
-					: draft,
-			),
+			current.map((draft) => {
+				if (draft.id !== id) {
+					return draft;
+				}
+				if (trimmed === "") {
+					return { ...draft, sellPriceInput: rawValue };
+				}
+				return {
+					...setTransferSellingPriceOverride(draft, Number(trimmed)),
+					sellPriceInput: rawValue,
+				};
+			}),
 		);
 	}
 
 	function normaliseSellPriceInput(id: number) {
 		setDrafts((current) =>
-			current.map((draft) =>
-				draft.id === id
-					? {
-							...draft,
-							sellPriceInput:
-								draft.sellingPriceOverride != null
-									? draft.sellingPriceOverride.toFixed(1)
-									: null,
-						}
-					: draft,
-			),
+			current.map((draft) => {
+				if (draft.id !== id) {
+					return draft;
+				}
+				if (
+					draft.sellPriceInput !== null &&
+					draft.sellPriceInput.trim() === ""
+				) {
+					return {
+						...setTransferSellingPriceOverride(draft, null),
+						sellPriceInput: null,
+					};
+				}
+				return {
+					...draft,
+					sellPriceInput:
+						draft.sellingPriceOverride != null
+							? draft.sellingPriceOverride.toFixed(1)
+							: null,
+				};
+			}),
 		);
 	}
 

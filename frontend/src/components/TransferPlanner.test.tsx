@@ -323,4 +323,84 @@ describe("TransferPlanner selling-price overrides", () => {
 			"\u00a30.3m",
 		]);
 	});
+
+	test("preserves selling-price override and raw input when re-selecting the same outgoing player", () => {
+		const planner = renderPlanner({
+			squadOverrides: { 8: { price: 7.5, sell: null } },
+			bank: 0.5,
+		});
+
+		choose(planner, "Out 1", /^Player 8 /);
+		choose(planner, "In 1", /^Star /);
+
+		const sellInput = planner.getByLabelText(
+			/Sell \u00a3 price for transfer 1/,
+		);
+		fireEvent.change(sellInput, { target: { value: "7.20" } });
+
+		choose(planner, "Out 1", /^Player 8 /);
+
+		expect(sellInput).toHaveDisplayValue("7.20");
+		expect(
+			planner.getByRole("button", { name: "Reset sell price for transfer 1" }),
+		).toBeInTheDocument();
+		expect(
+			planner.getByText("Sell \u00a37.2m \u00b7 Buy \u00a38.0m"),
+		).toBeInTheDocument();
+		expect(comparisonRow(planner, "Bank")).toEqual([
+			"\u00a30.5m",
+			"-\u00a30.3m",
+		]);
+	});
+
+	test("preserves override while sell-price input is cleared mid-edit and resets on blur", () => {
+		const planner = renderPlanner({
+			squadOverrides: { 8: { price: 7.5, sell: null } },
+			bank: 0.5,
+		});
+
+		choose(planner, "Out 1", /^Player 8 /);
+		choose(planner, "In 1", /^Star /);
+
+		const sellInput = planner.getByLabelText(
+			/Sell \u00a3 price for transfer 1/,
+		);
+		fireEvent.change(sellInput, { target: { value: "7.2" } });
+
+		// Clearing to "" while focused keeps the override and Reset button intact.
+		fireEvent.change(sellInput, { target: { value: "" } });
+
+		expect(sellInput).toHaveValue(null);
+		expect(
+			planner.getByRole("button", { name: "Reset sell price for transfer 1" }),
+		).toBeInTheDocument();
+		expect(
+			planner.getByText("Sell \u00a37.2m \u00b7 Buy \u00a38.0m"),
+		).toBeInTheDocument();
+		expect(comparisonRow(planner, "Bank")).toEqual([
+			"\u00a30.5m",
+			"-\u00a30.3m",
+		]);
+		expect(
+			planner.queryByText(/estimated from the market price/),
+		).not.toBeInTheDocument();
+
+		// Blurring an empty input clears the override and restores the default price.
+		fireEvent.blur(sellInput);
+
+		expect(sellInput).toHaveValue(7.5);
+		expect(
+			planner.queryByRole("button", { name: /Reset sell price/ }),
+		).not.toBeInTheDocument();
+		expect(
+			planner.getByText("Sell \u00a37.5m (est.) \u00b7 Buy \u00a38.0m"),
+		).toBeInTheDocument();
+		expect(comparisonRow(planner, "Bank")).toEqual([
+			"\u00a30.5m",
+			"\u00a30.0m (est.)",
+		]);
+		expect(
+			planner.getByText(/estimated from the market price/),
+		).toBeInTheDocument();
+	});
 });
