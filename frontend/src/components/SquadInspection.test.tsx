@@ -4111,7 +4111,7 @@ describe("SquadInspection", () => {
 			expect(flagOrder[flagOrder.length - 1]).toBe("Raya");
 		});
 
-		test("renders and sorts xPts and xPts/£m consistently with availability, blanks, missing data, unanchored nextGw, and season end", () => {
+		test("renders and sorts xPts and xPts per million consistently with availability, blanks, missing data, unanchored nextGw, and season end", () => {
 			const xptsPicks: FplTeamPick[] = [
 				makePick({
 					element: 1,
@@ -4334,7 +4334,7 @@ describe("SquadInspection", () => {
 				"NoXpts",
 			]);
 
-			// Sort by xPts/£m desc: Rogers (1.00) beats Salah (0.60), InjuredStar (0.00), NoXpts (null last).
+			// Sort by xPts per million desc: Rogers (1.00) beats Salah (0.60), InjuredStar (0.00), NoXpts (null last).
 			const xptsPerMButton = within(headers[xptsPerMIdx]).getByRole("button", {
 				name: "xPts/\u00a3m",
 			});

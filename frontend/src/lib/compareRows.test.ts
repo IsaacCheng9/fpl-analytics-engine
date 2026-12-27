@@ -501,7 +501,7 @@ describe("buildCompareRows", () => {
 		expect(winningSide(nfByLabel("Season Points"))).toBeNull();
 	});
 
-	test("places Expected Points and Expected Points Per £m in Projection above Projected xGI with GW labels and stale-cutoff protection", () => {
+	test("places Expected Points and Expected Points per million in Projection above Projected xGI with GW labels and stale-cutoff protection", () => {
 		const left = makeSide({
 			form: makeForm({
 				as_of_gw: 10,
@@ -586,7 +586,7 @@ describe("buildCompareRows", () => {
 			right: "-",
 		});
 
-		// Zero price yields "-" for Expected Points Per £m while keeping Expected Points.
+		// Zero price yields "-" for Expected Points per million while keeping Expected Points.
 		const zeroPriceLeft = makeSide({
 			form: makeForm({
 				as_of_gw: 10,

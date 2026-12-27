@@ -851,8 +851,8 @@ describe("heatReferenceRows", () => {
 	});
 });
 
-describe("Attacking Form xPts and xPts Per £m columns", () => {
-	test("places xPts and xPts Per £m immediately after Projected Mins and before Est. xGI Per 90 with heat shading and tooltips", () => {
+describe("Attacking Form xPts and xPts per million columns", () => {
+	test("places xPts and xPts per million immediately after Projected Mins and before Est. xGI Per 90 with heat shading and tooltips", () => {
 		const players = [
 			makeFormPlayer({
 				element: 1,
@@ -944,7 +944,7 @@ describe("Attacking Form xPts and xPts Per £m columns", () => {
 		expect(cellFor("NoXpts", xptsPerMCol).style.backgroundColor).toBe("");
 	});
 
-	test("sorts xPts and xPts Per £m with missing values always last in both directions", () => {
+	test("sorts xPts and xPts per million with missing values always last in both directions", () => {
 		const players = [
 			makeFormPlayer({
 				element: 1,

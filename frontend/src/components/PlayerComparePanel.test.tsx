@@ -1065,7 +1065,7 @@ test("shares cached player details with Player Detail in both directions", async
 	client.clear();
 });
 
-test("renders Expected Points and Expected Points Per £m rows in Projection with higher-is-better highlighting", async () => {
+test("renders Expected Points and Expected Points per million rows in Projection with higher-is-better highlighting", async () => {
 	vi.stubGlobal(
 		"fetch",
 		vi.fn((input: RequestInfo | URL) => {
