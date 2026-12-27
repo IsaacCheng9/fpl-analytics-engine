@@ -15,7 +15,9 @@ import { isUnavailableStatus } from "./playerStatus";
 import {
 	effectiveProjection,
 	hasBlankNextGw,
+	isSeasonOver,
 	MIN_FORMATION_COUNT,
+	type ProjectionRow,
 	playerName,
 	playerPosition,
 	type SquadInsightRow,
@@ -31,6 +33,11 @@ const OUTFIELD_STARTERS = 10;
 const FLOAT_EPSILON = 1e-9;
 
 export type PlannerChip = "none" | "wildcard" | "freehit" | "bboost" | "3xc";
+
+export type PlannerHorizon = 1 | 3 | 5;
+
+export const PLANNER_HORIZONS = [1, 3, 5] as const;
+export const DEFAULT_PLANNER_HORIZON: PlannerHorizon = 1;
 
 const PLANNER_CHIPS: readonly PlannerChip[] = [
 	"none",
@@ -56,6 +63,13 @@ export type TransferDraft = {
 export type PersistedTransferPlan = {
 	drafts: TransferDraft[];
 	chip: PlannerChip;
+	horizon?: PlannerHorizon;
+};
+
+export type LoadedTransferPlan = {
+	drafts: TransferDraft[];
+	chip: PlannerChip;
+	horizon: PlannerHorizon;
 };
 
 export type PlannedTransfer = {
@@ -86,6 +100,8 @@ export type TransferScenario = {
 
 export type ScenarioComparison = {
 	metric: SquadMetric;
+	horizon: PlannerHorizon;
+	effectiveHorizon: PlannerHorizon;
 	roll: TransferScenario;
 	planned: TransferScenario | null;
 };
@@ -93,6 +109,7 @@ export type ScenarioComparison = {
 type PlayingPosition = "GK" | "DEF" | "MID" | "FWD";
 
 type ScoredPlayer = {
+	row: SquadInsightRow;
 	element: number;
 	webName: string;
 	position: PlayingPosition;
@@ -125,6 +142,66 @@ function isPlayingPosition(
 export function isPlannerChip(value: unknown): value is PlannerChip {
 	return (
 		typeof value === "string" && PLANNER_CHIPS.includes(value as PlannerChip)
+	);
+}
+
+export function isPlannerHorizon(value: unknown): value is PlannerHorizon {
+	return value === 1 || value === 3 || value === 5;
+}
+
+function liveStatus(row: ProjectionRow): string | null {
+	return (row.current ?? row.form)?.status ?? null;
+}
+
+function multiGwExpectedPoints(
+	row: ProjectionRow,
+	nextGw: number | null,
+	horizon: 3 | 5,
+): number | null {
+	if (nextGw === null || isSeasonOver(nextGw)) {
+		return null;
+	}
+	if (row.form?.expected_points_gw !== nextGw) {
+		return null;
+	}
+	const raw =
+		horizon === 3 ? row.form.expected_points_3gw : row.form.expected_points_5gw;
+	return typeof raw === "number" && Number.isFinite(raw) ? raw : null;
+}
+
+// Project a player over the requested horizon in the chosen metric. Multi-GW
+// horizons read pre-summed backend expected_points_{3,5}gw and still return 0
+// for unavailable players (while preserving non-zero later fixtures when only
+// nextGw is a blank).
+export function horizonProjection(
+	row: ProjectionRow,
+	nextGw: number | null,
+	metric: SquadMetric,
+	horizon: PlannerHorizon,
+): number | null {
+	if (horizon === 1 || metric === "xgi") {
+		return effectiveProjection(row, nextGw, metric);
+	}
+	if (nextGw === null || isSeasonOver(nextGw)) {
+		return null;
+	}
+	if (isUnavailableStatus(liveStatus(row))) {
+		return 0;
+	}
+	return multiGwExpectedPoints(row, nextGw, horizon);
+}
+
+function hasMultiGwPoints(
+	rows: readonly ProjectionRow[],
+	nextGw: number | null,
+	horizon: 3 | 5,
+): boolean {
+	const withForm = rows.filter((row) => row.form !== undefined);
+	return (
+		withForm.length > 0 &&
+		withForm.every(
+			(row) => multiGwExpectedPoints(row, nextGw, horizon) !== null,
+		)
 	);
 }
 
@@ -197,8 +274,9 @@ function sanitiseDraft(value: unknown): TransferDraft | null {
 export function isDefaultTransferPlan(
 	drafts: readonly TransferDraft[],
 	chip: PlannerChip,
+	horizon: PlannerHorizon = DEFAULT_PLANNER_HORIZON,
 ): boolean {
-	if (chip !== "none") {
+	if (chip !== "none" || horizon !== DEFAULT_PLANNER_HORIZON) {
 		return false;
 	}
 	if (drafts.length === 0) {
@@ -217,7 +295,7 @@ export function isDefaultTransferPlan(
 
 export function loadTransferPlan(
 	storageKey: string,
-): PersistedTransferPlan | null {
+): LoadedTransferPlan | null {
 	if (typeof window === "undefined") {
 		return null;
 	}
@@ -244,6 +322,9 @@ export function loadTransferPlan(
 		return null;
 	}
 	const chip = isPlannerChip(record.chip) ? record.chip : "none";
+	const horizon = isPlannerHorizon(record.horizon)
+		? record.horizon
+		: DEFAULT_PLANNER_HORIZON;
 	const drafts: TransferDraft[] = [];
 	for (const entry of record.drafts) {
 		if (drafts.length >= MAX_CHIP_TRANSFERS) {
@@ -254,7 +335,7 @@ export function loadTransferPlan(
 			drafts.push(clean);
 		}
 	}
-	return { drafts, chip };
+	return { drafts, chip, horizon };
 }
 
 export function saveTransferPlan(
@@ -265,6 +346,9 @@ export function saveTransferPlan(
 		return;
 	}
 	const chip: PlannerChip = isPlannerChip(plan.chip) ? plan.chip : "none";
+	const horizon: PlannerHorizon = isPlannerHorizon(plan.horizon)
+		? plan.horizon
+		: DEFAULT_PLANNER_HORIZON;
 	const drafts: TransferDraft[] = [];
 	for (const entry of plan.drafts) {
 		if (drafts.length >= MAX_CHIP_TRANSFERS) {
@@ -276,7 +360,10 @@ export function saveTransferPlan(
 		}
 	}
 	try {
-		window.localStorage.setItem(storageKey, JSON.stringify({ drafts, chip }));
+		window.localStorage.setItem(
+			storageKey,
+			JSON.stringify({ drafts, chip, horizon }),
+		);
 	} catch {
 		// Ignore storage quota or security errors.
 	}
@@ -372,6 +459,7 @@ function scoreSquadRows(
 	rows: readonly SquadInsightRow[],
 	nextGw: number | null,
 	metric: SquadMetric,
+	horizon: PlannerHorizon,
 ): ScoredPlayer[] {
 	const scored: ScoredPlayer[] = [];
 	for (const row of rows) {
@@ -379,14 +467,16 @@ function scoreSquadRows(
 		if (!isPlayingPosition(position)) {
 			continue;
 		}
-		const projection = effectiveProjection(row, nextGw, metric);
-		const status = (row.current ?? row.form)?.status ?? null;
+		const projection = horizonProjection(row, nextGw, metric, horizon);
+		const status = liveStatus(row);
 		const isAvailable =
-			!isUnavailableStatus(status) && !hasBlankNextGw(row, nextGw);
+			!isUnavailableStatus(status) &&
+			(horizon > 1 || !hasBlankNextGw(row, nextGw));
 		const positionEligible = metric === "points" || position !== "GK";
 		const captainEligible =
 			isAvailable && positionEligible && projection !== null && projection > 0;
 		scored.push({
+			row,
 			element: row.pick.element,
 			webName: playerName(row),
 			position,
@@ -422,28 +512,30 @@ export function bestStartingXiTotal(
 	}).total;
 }
 
-// Compute the optimal projected total and optimal captain across every legal
-// formation (or all 15 players when Bench Boost is active). Adding 1x captain
-// normally (or 2x under Triple Captain) within each legal formation guarantees
-// the exact optimum.
-export function bestLineupProjection(
+type SolvedLineup = LineupProjection & {
+	benchRows: SquadInsightRow[];
+};
+
+function solveBestLineup(
 	rows: readonly SquadInsightRow[],
 	nextGw: number | null,
 	metric: SquadMetric,
 	{
 		captainBonusMultiplier = 1,
 		includeBench = false,
+		horizon = DEFAULT_PLANNER_HORIZON,
 	}: {
 		captainBonusMultiplier?: number;
 		includeBench?: boolean;
+		horizon?: PlannerHorizon;
 	} = {},
-): LineupProjection {
+): SolvedLineup {
 	if (rows.length === 0) {
-		return { total: null, captain: null };
+		return { total: null, captain: null, benchRows: [] };
 	}
-	const scored = scoreSquadRows(rows, nextGw, metric);
+	const scored = scoreSquadRows(rows, nextGw, metric, horizon);
 	if (scored.every(({ projection }) => projection === null)) {
-		return { total: null, captain: null };
+		return { total: null, captain: null, benchRows: [] };
 	}
 
 	const byPosition: Record<PlayingPosition, ScoredPlayer[]> = {
@@ -504,7 +596,7 @@ export function bestLineupProjection(
 			OUTFIELD_STARTERS;
 
 	if (!hasLegalFormation) {
-		return { total: null, captain: null };
+		return { total: null, captain: null, benchRows: [] };
 	}
 
 	if (includeBench) {
@@ -515,12 +607,13 @@ export function bestLineupProjection(
 				.map((player) => toCaptain(player)),
 		);
 		const bonus = captain ? captain.projection * captainBonusMultiplier : 0;
-		return { total: baseTotal + bonus, captain };
+		return { total: baseTotal + bonus, captain, benchRows: [] };
 	}
 
 	const { GK, DEF, MID, FWD } = prefixTotals;
 	let bestTotal: number | null = null;
 	let bestCaptain: PlannerCaptain | null = null;
+	let bestFormation: { def: number; mid: number; fwd: number } | null = null;
 
 	for (let def = MIN_FORMATION_COUNT.DEF; def < DEF.length; def += 1) {
 		for (let mid = MIN_FORMATION_COUNT.MID; mid < MID.length; mid += 1) {
@@ -541,22 +634,53 @@ export function bestLineupProjection(
 			if (bestTotal === null) {
 				bestTotal = total;
 				bestCaptain = captain;
+				bestFormation = { def, mid, fwd };
 				continue;
 			}
 			const diff = total - bestTotal;
 			if (diff > FLOAT_EPSILON) {
 				bestTotal = total;
 				bestCaptain = captain;
+				bestFormation = { def, mid, fwd };
 			} else if (Math.abs(diff) <= FLOAT_EPSILON && captain !== null) {
 				if (bestCaptain === null || compareCaptains(captain, bestCaptain) < 0) {
 					bestTotal = total;
 					bestCaptain = captain;
+					bestFormation = { def, mid, fwd };
 				}
 			}
 		}
 	}
 
-	return { total: bestTotal, captain: bestCaptain };
+	const benchRows =
+		bestFormation === null
+			? []
+			: [
+					...byPosition.GK.slice(1),
+					...byPosition.DEF.slice(bestFormation.def),
+					...byPosition.MID.slice(bestFormation.mid),
+					...byPosition.FWD.slice(bestFormation.fwd),
+				].map((player) => player.row);
+
+	return { total: bestTotal, captain: bestCaptain, benchRows };
+}
+
+// Compute the optimal projected total and optimal captain across every legal
+// formation (or all 15 players when Bench Boost is active). Adding 1x captain
+// normally (or 2x under Triple Captain) within each legal formation guarantees
+// the exact optimum.
+export function bestLineupProjection(
+	rows: readonly SquadInsightRow[],
+	nextGw: number | null,
+	metric: SquadMetric,
+	options: {
+		captainBonusMultiplier?: number;
+		includeBench?: boolean;
+		horizon?: PlannerHorizon;
+	} = {},
+): LineupProjection {
+	const { total, captain } = solveBestLineup(rows, nextGw, metric, options);
+	return { total, captain };
 }
 
 function nextFreeTransfers(
@@ -624,9 +748,9 @@ function chipAvailabilityWarnings(
 }
 
 // Compare rolling the transfer with making the planned ones (and optional chip)
-// for nextGw. Both scenarios use one unit, and project the best XI (or all 15
-// players under Bench Boost) plus optimal captaincy. Assume one free transfer
-// when the real number is unknown and hits apply.
+// across the selected horizon starting at nextGw. Single-GW chips are scored
+// honestly on multi-GW horizons: Free Hit reverts to 1 GW, while Bench Boost
+// and Triple Captain add only their single-GW bonus on top of the horizon XI.
 export function compareTransferScenarios({
 	squadRows,
 	transfers,
@@ -635,6 +759,7 @@ export function compareTransferScenarios({
 	nextGw,
 	chip = "none",
 	chipsRemaining = null,
+	horizon = DEFAULT_PLANNER_HORIZON,
 }: {
 	squadRows: readonly SquadInsightRow[];
 	transfers: readonly PlannedTransfer[];
@@ -643,14 +768,44 @@ export function compareTransferScenarios({
 	nextGw: number | null;
 	chip?: PlannerChip;
 	chipsRemaining?: readonly FplChipAvailability[] | null;
+	horizon?: PlannerHorizon;
 }): ScenarioComparison {
-	const metric = squadMetric(
-		[...squadRows, ...transfers.map((transfer) => transfer.incoming)],
-		nextGw,
-	);
-	const rollLineup = bestLineupProjection(squadRows, nextGw, metric, {
+	const allCandidateRows = [
+		...squadRows,
+		...transfers.map((transfer) => transfer.incoming),
+	];
+	const sharedNotes: string[] = [];
+	let metric: SquadMetric;
+	let effectiveHorizon: PlannerHorizon;
+
+	if (horizon !== 1 && chip === "freehit") {
+		effectiveHorizon = 1;
+		metric = squadMetric(allCandidateRows, nextGw);
+		sharedNotes.push(
+			"Free Hit lasts one gameweek, so projections are evaluated over 1 GW.",
+		);
+	} else if (horizon !== 1) {
+		if (hasMultiGwPoints(allCandidateRows, nextGw, horizon)) {
+			effectiveHorizon = horizon;
+			metric = "points";
+		} else {
+			effectiveHorizon = 1;
+			metric = squadMetric(allCandidateRows, nextGw);
+			sharedNotes.push(
+				metric === "points"
+					? `${horizon}-GW expected points are unavailable for this squad, so showing 1-GW xPts.`
+					: `${horizon}-GW expected points are unavailable for this squad, so showing 1-GW projected xGI.`,
+			);
+		}
+	} else {
+		effectiveHorizon = 1;
+		metric = squadMetric(allCandidateRows, nextGw);
+	}
+
+	const rollLineup = solveBestLineup(squadRows, nextGw, metric, {
 		captainBonusMultiplier: 1,
 		includeBench: false,
+		horizon: effectiveHorizon,
 	});
 	const roll: TransferScenario = {
 		transferCount: 0,
@@ -664,10 +819,10 @@ export function compareTransferScenarios({
 		estimatedBudget: false,
 		nextFreeTransfers: nextFreeTransfers(freeTransfers, 0, nextGw, "none"),
 		warnings: [],
-		notes: [],
+		notes: [...sharedNotes],
 	};
 	if (transfers.length === 0 && chip === "none") {
-		return { metric, roll, planned: null };
+		return { metric, horizon, effectiveHorizon, roll, planned: null };
 	}
 
 	const incomingByOutgoing = new Map(
@@ -679,11 +834,54 @@ export function compareTransferScenarios({
 	const plannedRows = squadRows.map(
 		(row) => incomingByOutgoing.get(row.pick.element) ?? row,
 	);
-	const plannedLineup = bestLineupProjection(plannedRows, nextGw, metric, {
-		captainBonusMultiplier: chip === "3xc" ? 2 : 1,
-		includeBench: chip === "bboost",
-	});
-	const projectedTotal = plannedLineup.total;
+	const warnings: string[] = [];
+	const notes: string[] = [...sharedNotes];
+
+	let projectedTotal: number | null;
+	let plannedCaptain: PlannerCaptain | null;
+	if (chip === "bboost" && effectiveHorizon > 1) {
+		const horizonLineup = solveBestLineup(plannedRows, nextGw, metric, {
+			captainBonusMultiplier: 1,
+			includeBench: false,
+			horizon: effectiveHorizon,
+		});
+		const benchBonus = horizonLineup.benchRows.reduce(
+			(sum, row) => sum + (effectiveProjection(row, nextGw, metric) ?? 0),
+			0,
+		);
+		projectedTotal =
+			horizonLineup.total === null ? null : horizonLineup.total + benchBonus;
+		plannedCaptain = horizonLineup.captain;
+		notes.push("Bench Boost adds next-GW bench points only (single-GW chip).");
+	} else if (chip === "3xc" && effectiveHorizon > 1) {
+		const horizonLineup = solveBestLineup(plannedRows, nextGw, metric, {
+			captainBonusMultiplier: 1,
+			includeBench: false,
+			horizon: effectiveHorizon,
+		});
+		const nextGwLineup = solveBestLineup(plannedRows, nextGw, metric, {
+			captainBonusMultiplier: 1,
+			includeBench: false,
+			horizon: 1,
+		});
+		const extraCaptainBonus = nextGwLineup.captain?.projection ?? 0;
+		projectedTotal =
+			horizonLineup.total === null
+				? null
+				: horizonLineup.total + extraCaptainBonus;
+		plannedCaptain = horizonLineup.captain;
+		notes.push(
+			"Triple Captain adds an extra next-GW captain bonus only (single-GW chip).",
+		);
+	} else {
+		const plannedLineup = solveBestLineup(plannedRows, nextGw, metric, {
+			captainBonusMultiplier: chip === "3xc" ? 2 : 1,
+			includeBench: chip === "bboost",
+			horizon: effectiveHorizon,
+		});
+		projectedTotal = plannedLineup.total;
+		plannedCaptain = plannedLineup.captain;
+	}
 	const grossDelta =
 		projectedTotal !== null && rollLineup.total !== null
 			? projectedTotal - rollLineup.total
@@ -693,8 +891,6 @@ export function compareTransferScenarios({
 		? 0
 		: Math.max(0, transfers.length - (freeTransfers ?? 1)) * POINTS_PER_HIT;
 
-	const warnings: string[] = [];
-	const notes: string[] = [];
 	let bankTenths: number | null = toTenths(bank);
 	let hasEstimatedSellPrice = false;
 	for (const { outgoing, incoming, sellingPriceOverride } of transfers) {
@@ -721,7 +917,9 @@ export function compareTransferScenarios({
 				`${playerName(outgoing)}'s selling price is estimated from the market price, so it may be lower.`,
 			);
 		}
-		if (effectiveProjection(incoming, nextGw, metric) === null) {
+		if (
+			horizonProjection(incoming, nextGw, metric, effectiveHorizon) === null
+		) {
 			notes.push(
 				`${playerName(incoming)} has no projection, so counts as zero.`,
 			);
@@ -750,12 +948,14 @@ export function compareTransferScenarios({
 
 	return {
 		metric,
+		horizon,
+		effectiveHorizon,
 		roll,
 		planned: {
 			transferCount: transfers.length,
 			chip,
 			projectedTotal,
-			captain: plannedLineup.captain,
+			captain: plannedCaptain,
 			grossDelta,
 			hitCost,
 			netDelta:

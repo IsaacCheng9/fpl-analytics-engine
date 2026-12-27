@@ -11,12 +11,16 @@ import {
 	bestStartingXiTotal,
 	clearTransferPlan,
 	compareTransferScenarios,
+	DEFAULT_PLANNER_HORIZON,
+	horizonProjection,
 	isDefaultTransferPlan,
+	isPlannerHorizon,
 	loadTransferPlan,
 	MAX_CHIP_TRANSFERS,
 	MAX_PLANNED_TRANSFERS,
 	maxTransfersForChip,
 	normaliseSellingPriceOverride,
+	PLANNER_HORIZONS,
 	type PlannedTransfer,
 	resolveTransfers,
 	saveTransferPlan,
@@ -32,6 +36,8 @@ type RowOptions = {
 	price?: number | null;
 	sell?: number | null;
 	points?: number | null;
+	points3gw?: number | null;
+	points5gw?: number | null;
 	xgi?: number | null;
 	status?: string;
 	scheduledGws?: number[];
@@ -44,6 +50,8 @@ function makeRow(element: number, options: RowOptions = {}): SquadInsightRow {
 		price = 5,
 		sell = null,
 		points = 2,
+		points3gw,
+		points5gw,
 		xgi = 0.2,
 		status = "a",
 		scheduledGws = [NEXT_GW],
@@ -72,6 +80,8 @@ function makeRow(element: number, options: RowOptions = {}): SquadInsightRow {
 			projected_xgi: xgi,
 			expected_points: points,
 			expected_points_gw: points === null ? null : NEXT_GW,
+			...(points3gw !== undefined ? { expected_points_3gw: points3gw } : {}),
+			...(points5gw !== undefined ? { expected_points_5gw: points5gw } : {}),
 		} as FormPlayer,
 	};
 }
@@ -882,6 +892,7 @@ describe("transfer plan persistence", () => {
 
 		expect(loadTransferPlan(KEY)).toEqual({
 			chip: "wildcard",
+			horizon: 1,
 			drafts: [
 				{ outElement: 8, inElement: 100, sellingPriceOverride: 7.3 },
 				{ outElement: 9, inElement: null },
@@ -919,6 +930,7 @@ describe("transfer plan persistence", () => {
 		);
 		expect(loadTransferPlan(KEY)).toEqual({
 			chip: "none",
+			horizon: 1,
 			drafts: [
 				{ outElement: null, inElement: null },
 				{ outElement: 8, inElement: 20, sellingPriceOverride: 100 },
@@ -992,6 +1004,12 @@ describe("transfer plan persistence", () => {
 		).toBe(true);
 		expect(isDefaultTransferPlan([], "none")).toBe(true);
 		expect(
+			isDefaultTransferPlan([{ outElement: null, inElement: null }], "none", 1),
+		).toBe(true);
+		expect(
+			isDefaultTransferPlan([{ outElement: null, inElement: null }], "none", 3),
+		).toBe(false);
+		expect(
 			isDefaultTransferPlan([{ outElement: null, inElement: null }], "bboost"),
 		).toBe(false);
 		expect(
@@ -1006,6 +1024,268 @@ describe("transfer plan persistence", () => {
 				"none",
 			),
 		).toBe(false);
+	});
+
+	test("persists horizon and defaults missing or invalid stored horizon to 1", () => {
+		saveTransferPlan(KEY, {
+			chip: "none",
+			horizon: 5,
+			drafts: [{ outElement: 8, inElement: 100 }],
+		});
+		expect(loadTransferPlan(KEY)).toEqual({
+			chip: "none",
+			horizon: 5,
+			drafts: [{ outElement: 8, inElement: 100 }],
+		});
+
+		window.localStorage.setItem(
+			KEY,
+			JSON.stringify({ chip: "wildcard", drafts: [], horizon: 99 }),
+		);
+		expect(loadTransferPlan(KEY)).toEqual({
+			chip: "wildcard",
+			horizon: 1,
+			drafts: [],
+		});
+	});
+});
+
+describe("multi-GW horizon projections and chip semantics", () => {
+	const base = { bank: 2, freeTransfers: 1, nextGw: NEXT_GW };
+
+	function makeMultiGwSquad(overrides: Record<number, RowOptions> = {}) {
+		return POSITIONS.map((position, index) =>
+			makeRow(index + 1, {
+				position,
+				points: 2,
+				points3gw: 6,
+				points5gw: 10,
+				...overrides[index + 1],
+			}),
+		);
+	}
+
+	test("validates horizon values and computes horizonProjection cleanly", () => {
+		expect(PLANNER_HORIZONS).toEqual([1, 3, 5]);
+		expect(DEFAULT_PLANNER_HORIZON).toBe(1);
+		expect(isPlannerHorizon(1)).toBe(true);
+		expect(isPlannerHorizon(3)).toBe(true);
+		expect(isPlannerHorizon(5)).toBe(true);
+		expect(isPlannerHorizon(2)).toBe(false);
+		expect(isPlannerHorizon("3")).toBe(false);
+
+		const player = makeRow(8, {
+			points: 4,
+			points3gw: 13.5,
+			points5gw: 22.0,
+			xgi: 0.5,
+		});
+		expect(horizonProjection(player, NEXT_GW, "points", 1)).toBe(4);
+		expect(horizonProjection(player, NEXT_GW, "points", 3)).toBe(13.5);
+		expect(horizonProjection(player, NEXT_GW, "points", 5)).toBe(22.0);
+		expect(horizonProjection(player, NEXT_GW, "xgi", 3)).toBe(0.5);
+
+		// Post-season returns null for multi-GW horizons.
+		expect(horizonProjection(player, 39, "points", 3)).toBeNull();
+		expect(horizonProjection(player, null, "points", 5)).toBeNull();
+
+		// Unavailable players project 0 even on multi-GW horizons.
+		const injured = makeRow(9, {
+			status: "i",
+			points: 5,
+			points3gw: 15,
+			points5gw: 25,
+		});
+		expect(horizonProjection(injured, NEXT_GW, "points", 3)).toBe(0);
+		expect(horizonProjection(injured, NEXT_GW, "points", 5)).toBe(0);
+
+		// A player who blanks only in nextGw keeps their multi-GW total for GW+1..GW+h-1.
+		const blankNext = makeRow(10, {
+			points: 0,
+			points3gw: 11.2,
+			points5gw: 19.4,
+			scheduledGws: [NEXT_GW + 1, NEXT_GW + 2],
+		});
+		expect(horizonProjection(blankNext, NEXT_GW, "points", 1)).toBe(0);
+		expect(horizonProjection(blankNext, NEXT_GW, "points", 3)).toBe(11.2);
+		expect(horizonProjection(blankNext, NEXT_GW, "points", 5)).toBe(19.4);
+	});
+
+	test("scores transfers and Wildcard across 3-GW and 5-GW horizons", () => {
+		const squad = makeMultiGwSquad();
+		const incoming = makeRow(100, {
+			position: "MID",
+			points: 5,
+			points3gw: 18,
+			points5gw: 30,
+		});
+
+		// 3-GW roll: 11 x 6 + 6 captain = 72.
+		// Planned (1 FT): 10 x 6 + 18 + 18 captain = 96 (+24).
+		const threeGw = compareTransferScenarios({
+			...base,
+			squadRows: squad,
+			transfers: [plan(squad, 8, incoming)],
+			horizon: 3,
+		});
+		expect(threeGw.metric).toBe("points");
+		expect(threeGw.horizon).toBe(3);
+		expect(threeGw.effectiveHorizon).toBe(3);
+		expect(threeGw.roll.projectedTotal).toBe(72);
+		expect(threeGw.planned?.projectedTotal).toBe(96);
+		expect(threeGw.planned?.grossDelta).toBe(24);
+		expect(threeGw.planned?.netDelta).toBe(24);
+
+		// 5-GW Wildcard with 2 transfers: 0 hit, preserves FT, evaluates over full 5 GWs.
+		const incomingTwo = makeRow(101, {
+			position: "FWD",
+			points: 4,
+			points3gw: 12,
+			points5gw: 20,
+		});
+		const wildcard5 = compareTransferScenarios({
+			...base,
+			freeTransfers: 2,
+			squadRows: squad,
+			transfers: [plan(squad, 8, incoming), plan(squad, 13, incomingTwo)],
+			chip: "wildcard",
+			horizon: 5,
+		});
+		// Roll 5-GW: 11 x 10 + 10 = 120.
+		// Planned 5-GW: 9 x 10 + 30 + 20 + 30 captain = 170 (+50, 0 hit).
+		expect(wildcard5.effectiveHorizon).toBe(5);
+		expect(wildcard5.roll.projectedTotal).toBe(120);
+		expect(wildcard5.planned?.projectedTotal).toBe(170);
+		expect(wildcard5.planned?.hitCost).toBe(0);
+		expect(wildcard5.planned?.netDelta).toBe(50);
+		expect(wildcard5.planned?.nextFreeTransfers).toBe(2);
+	});
+
+	test("evaluates Free Hit over 1 GW even when a multi-GW horizon is selected", () => {
+		const squad = makeMultiGwSquad();
+		const incoming = makeRow(100, {
+			position: "MID",
+			points: 8,
+			points3gw: 10,
+			points5gw: 12,
+		});
+
+		const result = compareTransferScenarios({
+			...base,
+			squadRows: squad,
+			transfers: [plan(squad, 8, incoming)],
+			chip: "freehit",
+			horizon: 5,
+		});
+
+		expect(result.horizon).toBe(5);
+		expect(result.effectiveHorizon).toBe(1);
+		// 1-GW roll: 11 x 2 + 2 = 24. Planned: 10 x 2 + 8 + 8 = 36 (+12).
+		expect(result.roll.projectedTotal).toBe(24);
+		expect(result.planned?.projectedTotal).toBe(36);
+		expect(result.planned?.grossDelta).toBe(12);
+		expect(result.planned?.notes).toContain(
+			"Free Hit lasts one gameweek, so projections are evaluated over 1 GW.",
+		);
+	});
+
+	test("adds only 1-GW bench points for Bench Boost on multi-GW horizons", () => {
+		const squad = makeMultiGwSquad({
+			2: { points: 4.5, points3gw: 5 },
+			7: { points: 3.5, points3gw: 5 },
+			12: { points: 3.0, points3gw: 5 },
+			15: { points: 5.0, points3gw: 5 },
+		});
+
+		// All 11 starters have 3-GW = 6 (roll = 11 x 6 + 6 = 72).
+		// The 4 benched players (2, 7, 12, 15) each have 3-GW = 5 (sum 20)
+		// and 1-GW = 4.5 + 3.5 + 3.0 + 5.0 = 16.0.
+		const result = compareTransferScenarios({
+			...base,
+			squadRows: squad,
+			transfers: [],
+			chip: "bboost",
+			horizon: 3,
+		});
+
+		expect(result.effectiveHorizon).toBe(3);
+		expect(result.roll.projectedTotal).toBe(72);
+		expect(result.planned?.projectedTotal).toBe(88);
+		expect(result.planned?.grossDelta).toBe(16);
+		expect(result.planned?.notes).toContain(
+			"Bench Boost adds next-GW bench points only (single-GW chip).",
+		);
+	});
+
+	test("adds only 1x next-GW optimal captain bonus for Triple Captain on multi-GW horizons", () => {
+		const squad = makeMultiGwSquad({
+			// Best 1-GW captain (9.0) but weaker over 3 GWs (15.0).
+			8: { points: 9.0, points3gw: 15.0 },
+			// Best 3-GW captain (18.0) but weaker in 1 GW (5.0).
+			13: { points: 5.0, points3gw: 18.0 },
+		});
+
+		// 3-GW Roll: 9 x 6 + 15 + 18 + 18 (3-GW captain) = 105.
+		// 3-GW Triple Captain: 105 + 9.0 (1x optimal 1-GW captain Player 8) = 114.
+		const result = compareTransferScenarios({
+			...base,
+			squadRows: squad,
+			transfers: [],
+			chip: "3xc",
+			horizon: 3,
+		});
+
+		expect(result.effectiveHorizon).toBe(3);
+		expect(result.roll.projectedTotal).toBe(105);
+		expect(result.planned?.projectedTotal).toBe(114);
+		expect(result.planned?.grossDelta).toBe(9);
+		expect(result.planned?.captain).toEqual({
+			element: 13,
+			webName: "Player 13",
+			projection: 18,
+		});
+		expect(result.planned?.notes).toContain(
+			"Triple Captain adds an extra next-GW captain bonus only (single-GW chip).",
+		);
+	});
+
+	test("falls back to 1-GW xPts or xGI with an explanatory note when multi-GW data is missing", () => {
+		const squadMissing3gw = makeSquad({ 8: { points: 6 } });
+		const pointsFallback = compareTransferScenarios({
+			...base,
+			squadRows: squadMissing3gw,
+			transfers: [],
+			horizon: 3,
+		});
+		expect(pointsFallback.metric).toBe("points");
+		expect(pointsFallback.horizon).toBe(3);
+		expect(pointsFallback.effectiveHorizon).toBe(1);
+		expect(pointsFallback.roll.notes).toContain(
+			"3-GW expected points are unavailable for this squad, so showing 1-GW xPts.",
+		);
+
+		const squadMissingAllPoints = makeSquad(
+			Object.fromEntries(
+				Array.from({ length: 15 }, (_, index) => [index + 1, { points: null }]),
+			),
+		);
+		const xgiFallback = compareTransferScenarios({
+			...base,
+			squadRows: squadMissingAllPoints,
+			transfers: [
+				plan(
+					squadMissingAllPoints,
+					8,
+					makeRow(100, { points: null, xgi: 0.9 }),
+				),
+			],
+			horizon: 5,
+		});
+		expect(xgiFallback.metric).toBe("xgi");
+		expect(xgiFallback.effectiveHorizon).toBe(1);
+		expect(xgiFallback.planned?.notes).toContain(
+			"5-GW expected points are unavailable for this squad, so showing 1-GW projected xGI.",
+		);
 	});
 });
 

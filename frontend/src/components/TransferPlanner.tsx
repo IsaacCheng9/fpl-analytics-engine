@@ -7,21 +7,23 @@ import type {
 import { fmtDelta, fmtNum, fmtPrice } from "../lib/format";
 import { formatChipLabel, normaliseActiveChip } from "../lib/fplChip";
 import {
-	effectiveProjection,
 	playerName,
 	playerPosition,
 	playerTeam,
 	type SquadInsightRow,
-	squadMetric,
 } from "../lib/squadInsights";
 import {
 	clearTransferPlan,
 	compareTransferScenarios,
+	DEFAULT_PLANNER_HORIZON,
+	horizonProjection,
 	isDefaultTransferPlan,
 	loadTransferPlan,
 	maxTransfersForChip,
 	normaliseSellingPriceOverride,
+	PLANNER_HORIZONS,
 	type PlannerChip,
+	type PlannerHorizon,
 	resolveTransfers,
 	saveTransferPlan,
 	sellingPrice,
@@ -83,17 +85,27 @@ function toKeyedDrafts(drafts: readonly TransferDraft[]): KeyedDraft[] {
 function loadInitialPlan(storageKey: string | null | undefined): {
 	drafts: KeyedDraft[];
 	chip: PlannerChip;
+	horizon: PlannerHorizon;
 } {
 	if (!storageKey) {
-		return { drafts: [emptyDraft(0)], chip: "none" };
+		return {
+			drafts: [emptyDraft(0)],
+			chip: "none",
+			horizon: DEFAULT_PLANNER_HORIZON,
+		};
 	}
 	const loaded = loadTransferPlan(storageKey);
 	if (loaded === null) {
-		return { drafts: [emptyDraft(0)], chip: "none" };
+		return {
+			drafts: [emptyDraft(0)],
+			chip: "none",
+			horizon: DEFAULT_PLANNER_HORIZON,
+		};
 	}
 	return {
 		drafts: toKeyedDrafts(loaded.drafts),
 		chip: loaded.chip,
+		horizon: loaded.horizon,
 	};
 }
 
@@ -119,12 +131,17 @@ function scenarioLabel({
 		: `${chipName} (${transferCount} FT)`;
 }
 
-function formatCaptainCell(scenario: TransferScenario, digits: number): string {
+function formatCaptainCell(
+	scenario: TransferScenario,
+	digits: number,
+	effectiveHorizon: PlannerHorizon,
+): string {
 	if (scenario.captain === null) {
 		return "-";
 	}
 	const projection = fmtNum(scenario.captain.projection, digits);
-	const multiplierSuffix = scenario.chip === "3xc" ? " x3" : "";
+	const multiplierSuffix =
+		scenario.chip === "3xc" && effectiveHorizon === 1 ? " x3" : "";
 	return `${scenario.captain.webName} (${projection}${multiplierSuffix})`;
 }
 
@@ -208,6 +225,7 @@ export function TransferPlanner({
 	const [initialPlan] = useState(() => loadInitialPlan(storageKey));
 	const [drafts, setDrafts] = useState<KeyedDraft[]>(initialPlan.drafts);
 	const [chip, setChip] = useState<PlannerChip>(initialPlan.chip);
+	const [horizon, setHorizon] = useState<PlannerHorizon>(initialPlan.horizon);
 	const [prevStorageKey, setPrevStorageKey] = useState(storageKey);
 
 	// Reload persisted drafts when switching storageKey (e.g. changing team ID)
@@ -217,6 +235,7 @@ export function TransferPlanner({
 		const reloaded = loadInitialPlan(storageKey);
 		setDrafts(reloaded.drafts);
 		setChip(reloaded.chip);
+		setHorizon(reloaded.horizon);
 	}
 
 	const hasMountedRef = useRef(false);
@@ -234,12 +253,12 @@ export function TransferPlanner({
 		if (!storageKey) {
 			return;
 		}
-		if (isDefaultTransferPlan(drafts, chip)) {
+		if (isDefaultTransferPlan(drafts, chip, horizon)) {
 			clearTransferPlan(storageKey);
 		} else {
-			saveTransferPlan(storageKey, { drafts, chip });
+			saveTransferPlan(storageKey, { drafts, chip, horizon });
 		}
-	}, [storageKey, drafts, chip]);
+	}, [storageKey, drafts, chip, horizon]);
 
 	const activeMaxTransfers = maxTransfersForChip(chip);
 	const lastHandledNonceRef = useRef<number | null>(null);
@@ -355,36 +374,7 @@ export function TransferPlanner({
 		position: playerPosition(row),
 		team_name: playerTeam(row),
 	}));
-	// List every player by projection, so the best replacements come first.
-	const incomingOptions = useMemo(() => {
-		const metric = squadMetric(
-			formPlayers.map((form) => ({ form })),
-			nextGw,
-		);
-		return currentPlayers
-			.map((current) => ({
-				option: {
-					element: current.element,
-					web_name: current.web_name ?? `#${current.element}`,
-					position: current.position,
-					team_name: current.team_name,
-				},
-				projection:
-					effectiveProjection(
-						{ current, form: formByElement.get(current.element) },
-						nextGw,
-						metric,
-					) ?? -1,
-			}))
-			.sort(
-				(left, right) =>
-					right.projection - left.projection ||
-					left.option.web_name.localeCompare(right.option.web_name),
-			)
-			.map(({ option }) => option);
-	}, [currentPlayers, formByElement, formPlayers, nextGw]);
-
-	const { metric, roll, planned } = compareTransferScenarios({
+	const { metric, effectiveHorizon, roll, planned } = compareTransferScenarios({
 		squadRows,
 		transfers: resolveTransfers(
 			drafts,
@@ -397,14 +387,47 @@ export function TransferPlanner({
 		nextGw,
 		chip,
 		chipsRemaining,
+		horizon,
 	});
+	// List every player by active horizon projection, so the best replacements come first.
+	const incomingOptions = useMemo(() => {
+		return currentPlayers
+			.map((current) => ({
+				option: {
+					element: current.element,
+					web_name: current.web_name ?? `#${current.element}`,
+					position: current.position,
+					team_name: current.team_name,
+				},
+				projection:
+					horizonProjection(
+						{ current, form: formByElement.get(current.element) },
+						nextGw,
+						metric,
+						effectiveHorizon,
+					) ?? -1,
+			}))
+			.sort(
+				(left, right) =>
+					right.projection - left.projection ||
+					left.option.web_name.localeCompare(right.option.web_name),
+			)
+			.map(({ option }) => option);
+	}, [currentPlayers, effectiveHorizon, formByElement, metric, nextGw]);
+
 	const digits = metric === "points" ? 1 : 2;
 	const unit = metric === "points" ? "xPts" : "xGI";
+	const horizonSuffix = effectiveHorizon > 1 ? ` (${effectiveHorizon} GW)` : "";
 	const totalRowLabel =
-		chip === "bboost" ? `Projected ${unit}` : `Best XI ${unit}`;
+		chip === "bboost"
+			? `Projected ${unit}${horizonSuffix}`
+			: `Best XI ${unit}${horizonSuffix}`;
 	const comparison: Array<[string, (scenario: TransferScenario) => string]> = [
 		[totalRowLabel, (scenario) => fmtNum(scenario.projectedTotal, digits)],
-		["Optimal Captain", (scenario) => formatCaptainCell(scenario, digits)],
+		[
+			"Optimal Captain",
+			(scenario) => formatCaptainCell(scenario, digits, effectiveHorizon),
+		],
 		[
 			`Gross ${unit} Change`,
 			(scenario) => fmtDelta(scenario.grossDelta, digits),
@@ -427,12 +450,8 @@ export function TransferPlanner({
 		],
 	];
 
-	const hasActivePlan =
-		chip !== "none" ||
-		drafts.length > 1 ||
-		drafts.some(
-			(draft) => draft.outElement !== null || draft.inElement !== null,
-		);
+	const hasActivePlan = !isDefaultTransferPlan(drafts, chip, horizon);
+	const displayedNotes = planned === null ? roll.notes : planned.notes;
 
 	function updateDraft(id: number, changes: Partial<TransferDraft>) {
 		setDrafts((current) =>
@@ -535,7 +554,15 @@ export function TransferPlanner({
 	function clearPlan() {
 		setDrafts((current) => [emptyDraft(nextDraftId(current))]);
 		setChip("none");
+		setHorizon(DEFAULT_PLANNER_HORIZON);
 	}
+
+	const headerSubtitle =
+		effectiveHorizon > 1
+			? `Next ${effectiveHorizon} GWs Best XI + Captain`
+			: chip === "bboost"
+				? "Next-GW All 15 + Captain (Bench Boost)"
+				: "Next-GW Best XI + Captain";
 
 	return (
 		<section
@@ -550,39 +577,63 @@ export function TransferPlanner({
 					Transfer Planner
 				</h3>
 				<span className="text-[11px] text-zinc-500 dark:text-zinc-400">
-					{chip === "bboost"
-						? "Next-GW All 15 + Captain (Bench Boost)"
-						: "Next-GW Best XI + Captain"}
+					{headerSubtitle}
 				</span>
 			</div>
 
-			<fieldset className="mt-2 flex flex-wrap items-center gap-1.5">
-				<legend className="sr-only">Chip Simulation</legend>
-				{CHIP_OPTIONS.map(({ code, label }) => {
-					const isActive = chip === code;
-					const state = chipButtonState(code, label, chipsRemaining, nextGw);
-					return (
-						<button
-							key={code}
-							type="button"
-							aria-pressed={isActive}
-							title={state.title}
-							className={chipButtonClass(isActive, state.status)}
-							onClick={() => setChip(code)}
-						>
-							{label}
-							{state.badge ? (
-								<>
-									{" "}
-									<span className="text-[10px] opacity-80">
-										({state.badge})
-									</span>
-								</>
-							) : null}
-						</button>
-					);
-				})}
-			</fieldset>
+			<div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+				<fieldset className="flex flex-wrap items-center gap-1.5">
+					<legend className="sr-only">Chip Simulation</legend>
+					{CHIP_OPTIONS.map(({ code, label }) => {
+						const isActive = chip === code;
+						const state = chipButtonState(code, label, chipsRemaining, nextGw);
+						return (
+							<button
+								key={code}
+								type="button"
+								aria-pressed={isActive}
+								title={state.title}
+								className={chipButtonClass(isActive, state.status)}
+								onClick={() => setChip(code)}
+							>
+								{label}
+								{state.badge ? (
+									<>
+										{" "}
+										<span className="text-[10px] opacity-80">
+											({state.badge})
+										</span>
+									</>
+								) : null}
+							</button>
+						);
+					})}
+				</fieldset>
+
+				<fieldset className="flex items-center gap-1">
+					<legend className="sr-only">Horizon</legend>
+					<span
+						aria-hidden="true"
+						className="mr-0.5 font-medium text-[11px] text-zinc-500 dark:text-zinc-400"
+					>
+						Horizon
+					</span>
+					{PLANNER_HORIZONS.map((value) => {
+						const isActive = horizon === value;
+						return (
+							<button
+								key={value}
+								type="button"
+								aria-pressed={isActive}
+								className={chipButtonClass(isActive, "available")}
+								onClick={() => setHorizon(value)}
+							>
+								{value} GW
+							</button>
+						);
+					})}
+				</fieldset>
+			</div>
 
 			<div className="mt-2.5 grid gap-4 lg:grid-cols-2">
 				<div className="space-y-3">
@@ -795,7 +846,7 @@ export function TransferPlanner({
 							{warning}
 						</p>
 					))}
-					{planned?.notes.map((note) => (
+					{displayedNotes.map((note) => (
 						<p
 							key={note}
 							className="mt-2 text-xs text-zinc-500 dark:text-zinc-400"
