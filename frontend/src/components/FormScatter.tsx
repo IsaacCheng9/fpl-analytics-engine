@@ -8,6 +8,7 @@ import type {
 	ScatterPoint,
 	ScatterReferenceLines,
 	ScatterSeries,
+	ScatterXptsHorizon,
 } from "./FormScatterPlot";
 
 const FormScatterPlot = lazy(() =>
@@ -18,6 +19,8 @@ const FormScatterPlot = lazy(() =>
 
 const COLLAPSED_STORAGE_KEY = "fpl-form-scatter-collapsed";
 const MODE_STORAGE_KEY = "fpl-form-scatter-mode";
+const XPTS_HORIZON_STORAGE_KEY = "fpl-form-scatter-xpts-horizon";
+const XPTS_HORIZONS: readonly ScatterXptsHorizon[] = [1, 3, 5];
 const CHART_BODY_ID = "form-scatter-chart";
 const EMPTY_PLAYERS: FormPlayer[] = [];
 const EMPTY_OWNED_ELEMENTS: ReadonlySet<number> = new Set();
@@ -37,6 +40,14 @@ const MODE_OPTIONS: Array<{
 			"Top-left highlights cheaper players with higher projected threat.",
 		xAxisLabel: "Price (\u00a3m)",
 		yAxisLabel: "Projected xGI",
+	},
+	{
+		value: "xpts",
+		label: "xPts vs Price",
+		subtitle:
+			"Top-left highlights value picks across all positions, including clean sheets and DefCon.",
+		xAxisLabel: "Price (\u00a3m)",
+		yAxisLabel: "Expected Points (1 GW)",
 	},
 	{
 		value: "role",
@@ -86,7 +97,22 @@ const SQUAD_STYLES = {
 } as const;
 
 function isScatterMode(value: string | null): value is ScatterMode {
-	return value === "value" || value === "role" || value === "swing";
+	return (
+		value === "xpts" ||
+		value === "value" ||
+		value === "role" ||
+		value === "swing"
+	);
+}
+
+function parseXptsHorizon(value: string | null): ScatterXptsHorizon {
+	if (value === "3") {
+		return 3;
+	}
+	if (value === "5") {
+		return 5;
+	}
+	return 1;
 }
 
 // Start collapsed so the table is visible on the first screen; only an explicit
@@ -130,6 +156,27 @@ function writeStoredModePreference(mode: ScatterMode) {
 	}
 }
 
+function readStoredXptsHorizon(): ScatterXptsHorizon {
+	if (typeof window === "undefined") {
+		return 1;
+	}
+	try {
+		return parseXptsHorizon(
+			window.localStorage.getItem(XPTS_HORIZON_STORAGE_KEY),
+		);
+	} catch {
+		return 1;
+	}
+}
+
+function writeStoredXptsHorizon(horizon: ScatterXptsHorizon) {
+	try {
+		window.localStorage.setItem(XPTS_HORIZON_STORAGE_KEY, String(horizon));
+	} catch {
+		// Ignore blocked storage; horizon switching should still work for this session.
+	}
+}
+
 function computeMedian(values: number[]): number {
 	const sorted = [...values].sort((a, b) => a - b);
 	const mid = Math.floor(sorted.length / 2);
@@ -147,9 +194,31 @@ function computeUpperDomain(values: number[]): number {
 	return Math.max(0.2, Math.ceil(max * 1.05 * 10) / 10);
 }
 
+function computeExpectedPointsUpperDomain(values: number[]): number {
+	const max = Math.max(...values);
+	if (max <= 0) {
+		return 1;
+	}
+	return Math.max(1, Math.ceil(max * 1.05));
+}
+
+function getExpectedPointsForHorizon(
+	player: FormPlayer,
+	horizon: ScatterXptsHorizon,
+): number | null {
+	const raw =
+		horizon === 1
+			? player.expected_points
+			: horizon === 3
+				? player.expected_points_3gw
+				: player.expected_points_5gw;
+	return raw ?? null;
+}
+
 function buildScatterPoints(
 	players: FormPlayer[],
 	mode: ScatterMode,
+	xptsHorizon: ScatterXptsHorizon,
 	ownedElements: ReadonlySet<number>,
 	shortlistSet: ReadonlySet<number>,
 ): ScatterPoint[] {
@@ -157,7 +226,10 @@ function buildScatterPoints(
 	for (const player of players) {
 		let x: number | null = null;
 		let y: number | null = null;
-		if (mode === "value") {
+		if (mode === "xpts") {
+			x = player.price;
+			y = getExpectedPointsForHorizon(player, xptsHorizon);
+		} else if (mode === "value") {
 			x = player.price;
 			y = player.projected_xgi;
 		} else if (mode === "role") {
@@ -175,6 +247,20 @@ function buildScatterPoints(
 		) {
 			continue;
 		}
+		const expectedPoints = player.expected_points ?? null;
+		const expectedPoints3gw = player.expected_points_3gw ?? null;
+		const expectedPoints5gw = player.expected_points_5gw ?? null;
+		const activeExpectedPoints = getExpectedPointsForHorizon(
+			player,
+			xptsHorizon,
+		);
+		const xptsPerMillion =
+			activeExpectedPoints !== null &&
+			Number.isFinite(activeExpectedPoints) &&
+			Number.isFinite(player.price) &&
+			player.price > 0
+				? activeExpectedPoints / player.price
+				: null;
 		points.push({
 			element: player.element,
 			name: player.web_name,
@@ -186,6 +272,10 @@ function buildScatterPoints(
 			projectedMinutes: player.projected_minutes,
 			windowXgi90: player.window_xgi90,
 			seasonXgi90: player.season_xgi90,
+			expectedPoints,
+			expectedPoints3gw,
+			expectedPoints5gw,
+			xptsPerMillion,
 			isOwned: ownedElements.has(player.element),
 			isShortlisted: shortlistSet.has(player.element),
 			x,
@@ -318,6 +408,31 @@ function computePlotGeometry(
 	const ys = points.map((p) => p.y);
 	const hasMedian = points.length >= 2;
 
+	if (mode === "xpts") {
+		const { xDomain, xTicks } = computePriceAxis(xs);
+		const minY = Math.min(...ys);
+		const yMin = minY < 0 ? Math.floor(minY) : 0;
+		const yMax = computeExpectedPointsUpperDomain(ys);
+		if (!hasMedian) {
+			return {
+				xDomain,
+				yDomain: [yMin, yMax],
+				xTicks,
+				referenceLines: {},
+				referenceLabel: null,
+			};
+		}
+		const medianX = computeMedian(xs);
+		const medianY = computeMedian(ys);
+		return {
+			xDomain,
+			yDomain: [yMin, yMax],
+			xTicks,
+			referenceLines: { x: medianX, y: medianY },
+			referenceLabel: `Median (${fmtPrice(medianX)}, ${fmtNum(medianY, 1)} xPts)`,
+		};
+	}
+
 	if (mode === "value") {
 		const { xDomain, xTicks } = computePriceAxis(xs);
 		const yMax = computeUpperDomain(ys);
@@ -389,6 +504,9 @@ export function FormScatter({
 }) {
 	const [isCollapsed, setIsCollapsed] = useState(readStoredCollapsedPreference);
 	const [mode, setMode] = useState<ScatterMode>(readStoredModePreference);
+	const [xptsHorizon, setXptsHorizon] = useState<ScatterXptsHorizon>(
+		readStoredXptsHorizon,
+	);
 	const [colourBy, setColourBy] = useState<ScatterColourBy>("position");
 
 	const shortlistSet = useMemo(() => new Set(shortlist), [shortlist]);
@@ -399,13 +517,24 @@ export function FormScatter({
 
 	const modeConfig =
 		MODE_OPTIONS.find((option) => option.value === mode) ?? MODE_OPTIONS[0];
+	const yAxisLabel =
+		mode === "xpts"
+			? `Expected Points (${xptsHorizon} GW)`
+			: modeConfig.yAxisLabel;
 
 	// Plot nothing while collapsed, so filtering the table never recomputes the
 	// points, series and geometry of a hidden chart.
 	const plottedPlayers = isCollapsed ? EMPTY_PLAYERS : players;
 	const points = useMemo(
-		() => buildScatterPoints(plottedPlayers, mode, ownedElements, shortlistSet),
-		[plottedPlayers, mode, ownedElements, shortlistSet],
+		() =>
+			buildScatterPoints(
+				plottedPlayers,
+				mode,
+				xptsHorizon,
+				ownedElements,
+				shortlistSet,
+			),
+		[plottedPlayers, mode, xptsHorizon, ownedElements, shortlistSet],
 	);
 
 	const { series, legendItems } = useMemo(
@@ -431,6 +560,10 @@ export function FormScatter({
 		writeStoredModePreference(mode);
 	}, [mode]);
 
+	useEffect(() => {
+		writeStoredXptsHorizon(xptsHorizon);
+	}, [xptsHorizon]);
+
 	const header = (
 		<div className="flex flex-wrap items-start justify-between gap-3">
 			<div>
@@ -450,7 +583,7 @@ export function FormScatter({
 			</div>
 			<div className="flex flex-wrap items-center gap-2">
 				{!isCollapsed ? (
-					<fieldset className="inline-flex min-w-0 rounded-md border border-zinc-200 bg-zinc-50 p-0.5 dark:border-zinc-800 dark:bg-zinc-950">
+					<fieldset className="inline-flex min-w-0 flex-wrap rounded-md border border-zinc-200 bg-zinc-50 p-0.5 dark:border-zinc-800 dark:bg-zinc-950">
 						<legend className="sr-only">Chart Mode</legend>
 						{MODE_OPTIONS.map((option) => (
 							<button
@@ -465,6 +598,32 @@ export function FormScatter({
 								onClick={() => setMode(option.value)}
 							>
 								{option.label}
+							</button>
+						))}
+					</fieldset>
+				) : null}
+				{!isCollapsed && mode === "xpts" ? (
+					<fieldset className="inline-flex min-w-0 items-center rounded-md border border-zinc-200 bg-zinc-50 p-0.5 dark:border-zinc-800 dark:bg-zinc-950">
+						<legend className="sr-only">Horizon</legend>
+						<span
+							aria-hidden="true"
+							className="px-1.5 font-medium text-xs text-zinc-500 dark:text-zinc-400"
+						>
+							Horizon
+						</span>
+						{XPTS_HORIZONS.map((option) => (
+							<button
+								key={option}
+								type="button"
+								aria-pressed={xptsHorizon === option}
+								className={`rounded px-2 py-1 font-medium text-xs ${
+									xptsHorizon === option
+										? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+										: "text-zinc-600 hover:bg-white hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+								}`}
+								onClick={() => setXptsHorizon(option)}
+							>
+								{option} GW
 							</button>
 						))}
 					</fieldset>
@@ -496,6 +655,10 @@ export function FormScatter({
 	// Keep a stable footprint when empty rather than unmounting; collapsing is
 	// the only intentional way to reclaim this vertical space.
 	if (points.length === 0 || geometry === null) {
+		const emptyMessage =
+			mode === "xpts" && players.length > 0
+				? `Expected points for ${xptsHorizon} GW are unavailable for the current filter.`
+				: "No qualifying players for this mode and filter.";
 		return (
 			<section
 				aria-labelledby="form-scatter-title"
@@ -507,7 +670,7 @@ export function FormScatter({
 					aria-label="Attacking Form Scatter Chart"
 					className="mt-3 flex h-[340px] items-center justify-center text-sm text-zinc-400 dark:text-zinc-500"
 				>
-					No qualifying players for this mode and filter.
+					{emptyMessage}
 				</section>
 			</section>
 		);
@@ -585,7 +748,7 @@ export function FormScatter({
 					) : null}
 				</div>
 				<ErrorBoundary
-					resetKey={mode}
+					resetKey={`${mode}-${xptsHorizon}`}
 					title="Unable to load Attacking Form Chart"
 				>
 					<Suspense
@@ -597,12 +760,13 @@ export function FormScatter({
 					>
 						<FormScatterPlot
 							mode={mode}
+							xptsHorizon={xptsHorizon}
 							series={series}
 							xDomain={geometry.xDomain}
 							yDomain={geometry.yDomain}
 							xTicks={geometry.xTicks}
 							xAxisLabel={modeConfig.xAxisLabel}
-							yAxisLabel={modeConfig.yAxisLabel}
+							yAxisLabel={yAxisLabel}
 							referenceLines={geometry.referenceLines}
 							highlightRing={
 								effectiveColourBy === "position" && hasSquadContext
