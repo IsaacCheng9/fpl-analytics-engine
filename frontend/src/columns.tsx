@@ -66,6 +66,8 @@ export const FORM_HEAT_KEYS = [
 	"projected_xgi",
 	"expected_points",
 	"expected_points_per_million",
+	"expected_points_3gw",
+	"expected_points_5gw",
 	"est_xg90",
 	"est_xa90",
 	"est_xgi90",
@@ -502,6 +504,42 @@ export function buildFormColumns(
 						"Next-gameweek expected FPL points divided by price. Higher indicates stronger short-term value per million",
 				},
 				ranges.expected_points_per_million ?? { min: 0, max: 0 },
+			),
+		},
+		{
+			id: "expected_points_3gw",
+			accessorFn: (row) =>
+				typeof row.expected_points_3gw === "number" &&
+				Number.isFinite(row.expected_points_3gw)
+					? row.expected_points_3gw
+					: undefined,
+			sortUndefined: "last",
+			header: "xPts (3 GW)",
+			cell: heatCell<FormPlayer>({ format: (v) => fmtNum(v, 1) }),
+			meta: heatMeta<FormPlayer>(
+				{
+					tooltip:
+						"Sum of expected FPL points across the next 3 gameweeks' scheduled fixtures; 0 when blanking across the window or ruled out on live view, and missing when no fixtures are scheduled",
+				},
+				ranges.expected_points_3gw ?? { min: 0, max: 0 },
+			),
+		},
+		{
+			id: "expected_points_5gw",
+			accessorFn: (row) =>
+				typeof row.expected_points_5gw === "number" &&
+				Number.isFinite(row.expected_points_5gw)
+					? row.expected_points_5gw
+					: undefined,
+			sortUndefined: "last",
+			header: "xPts (5 GW)",
+			cell: heatCell<FormPlayer>({ format: (v) => fmtNum(v, 1) }),
+			meta: heatMeta<FormPlayer>(
+				{
+					tooltip:
+						"Sum of expected FPL points across the next 5 gameweeks' scheduled fixtures; 0 when blanking across the window or ruled out on live view, and missing when no fixtures are scheduled",
+				},
+				ranges.expected_points_5gw ?? { min: 0, max: 0 },
 			),
 		},
 		...ATTACKING_METRIC_COLUMN_ORDER.filter(
