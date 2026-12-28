@@ -7,22 +7,27 @@ import type {
 } from "../api";
 import type { SquadInsightRow } from "./squadInsights";
 import {
+	applyMinutesOverride,
 	bestLineupProjection,
 	bestStartingXiTotal,
 	clearTransferPlan,
 	compareTransferScenarios,
 	DEFAULT_PLANNER_HORIZON,
+	getBaselineMinutesInfo,
 	horizonProjection,
 	isDefaultTransferPlan,
 	isPlannerHorizon,
 	loadTransferPlan,
 	MAX_CHIP_TRANSFERS,
+	MAX_MINUTES_OVERRIDES,
 	MAX_PLANNED_TRANSFERS,
 	maxTransfersForChip,
+	normaliseMinutesOverride,
 	normaliseSellingPriceOverride,
 	PLANNER_HORIZONS,
 	type PlannedTransfer,
 	resolveTransfers,
+	sanitiseMinutesOverrides,
 	saveTransferPlan,
 	sellingPrice,
 	setTransferSellingPriceOverride,
@@ -39,7 +44,10 @@ type RowOptions = {
 	points3gw?: number | null;
 	points5gw?: number | null;
 	xgi?: number | null;
+	estXgi90?: number | null;
+	projectedMinutes?: number;
 	status?: string;
+	chance?: number | null;
 	scheduledGws?: number[];
 };
 
@@ -53,7 +61,10 @@ function makeRow(element: number, options: RowOptions = {}): SquadInsightRow {
 		points3gw,
 		points5gw,
 		xgi = 0.2,
+		estXgi90,
+		projectedMinutes,
 		status = "a",
+		chance,
 		scheduledGws = [NEXT_GW],
 	} = options;
 	const identity = {
@@ -72,12 +83,18 @@ function makeRow(element: number, options: RowOptions = {}): SquadInsightRow {
 			...identity,
 			price,
 			status,
+			...(chance !== undefined ? { chance_of_playing_next_round: chance } : {}),
 			scheduled_fixture_gws: scheduledGws,
 		} as CurrentPlayerContext,
 		form: {
 			...identity,
 			status,
+			...(chance !== undefined ? { chance_of_playing_next_round: chance } : {}),
 			projected_xgi: xgi,
+			...(estXgi90 !== undefined ? { est_xgi90: estXgi90 } : {}),
+			...(projectedMinutes !== undefined
+				? { projected_minutes: projectedMinutes }
+				: {}),
 			expected_points: points,
 			expected_points_gw: points === null ? null : NEXT_GW,
 			...(points3gw !== undefined ? { expected_points_3gw: points3gw } : {}),
@@ -1610,5 +1627,594 @@ describe("selling-price override helpers", () => {
 		expect(cleared).not.toBe(updated);
 		expect("sellingPriceOverride" in cleared).toBe(false);
 		expect(updated.sellingPriceOverride).toBe(7.4);
+	});
+});
+
+describe("minutes overrides engine", () => {
+	test("zeroes a fit starter projection and prevents captaincy when overridden to 0m", () => {
+		const squad = makeSquad({
+			8: {
+				points: 9,
+				points3gw: 24,
+				points5gw: 40,
+				projectedMinutes: 85,
+			},
+			13: {
+				points: 6,
+				points3gw: 18,
+				points5gw: 30,
+				projectedMinutes: 90,
+			},
+		});
+		const overrides = new Map<number, number>([[8, 0]]);
+
+		expect(horizonProjection(squad[7], NEXT_GW, "points", 1, overrides)).toBe(
+			0,
+		);
+		expect(horizonProjection(squad[7], NEXT_GW, "points", 3, overrides)).toBe(
+			0,
+		);
+		expect(horizonProjection(squad[7], NEXT_GW, "points", 5, overrides)).toBe(
+			0,
+		);
+
+		const lineup = bestLineupProjection(squad, NEXT_GW, "points", {
+			minutesOverrides: overrides,
+		});
+		// Player 8 is benched at 0, Player 13 becomes captain (6).
+		// Best XI: 10 x 2 + 6 + 6 captain = 32.
+		expect(lineup).toEqual({
+			total: 32,
+			captain: { element: 13, webName: "Player 13", projection: 6 },
+		});
+	});
+
+	test("scales fit players proportionally across 1 GW, 3 GW, 5 GW, and xGI", () => {
+		const fitMid = makeRow(8, {
+			points: 6,
+			points3gw: 18,
+			points5gw: 30,
+			projectedMinutes: 90,
+			xgi: 0.9,
+			estXgi90: 0.9,
+		});
+
+		const half = new Map([[8, 45]]);
+		expect(horizonProjection(fitMid, NEXT_GW, "points", 1, half)).toBeCloseTo(
+			3,
+			9,
+		);
+		expect(horizonProjection(fitMid, NEXT_GW, "points", 3, half)).toBeCloseTo(
+			9,
+			9,
+		);
+		expect(horizonProjection(fitMid, NEXT_GW, "points", 5, half)).toBeCloseTo(
+			15,
+			9,
+		);
+		expect(horizonProjection(fitMid, NEXT_GW, "xgi", 1, half)).toBeCloseTo(
+			0.45,
+			9,
+		);
+
+		// Scaling up from 60m baseline to 90m multiplies by 1.5x.
+		const rotatedMid = makeRow(9, {
+			points: 4,
+			points3gw: 12,
+			points5gw: 20,
+			projectedMinutes: 60,
+			xgi: 0.6,
+		});
+		const fullNinety = new Map([[9, 90]]);
+		expect(
+			horizonProjection(rotatedMid, NEXT_GW, "points", 1, fullNinety),
+		).toBeCloseTo(6, 9);
+		expect(
+			horizonProjection(rotatedMid, NEXT_GW, "points", 3, fullNinety),
+		).toBeCloseTo(18, 9);
+		expect(
+			horizonProjection(rotatedMid, NEXT_GW, "points", 5, fullNinety),
+		).toBeCloseTo(30, 9);
+		// Without est_xgi90, xGI falls back to scaling projected_xgi by minutes ratio.
+		expect(
+			horizonProjection(rotatedMid, NEXT_GW, "xgi", 1, fullNinety),
+		).toBeCloseTo(0.9, 9);
+
+		// Caps extreme scale-up on tiny cameo baselines to avoid absurd explosions,
+		// including sub-1-minute cameos without a discontinuity at 1m.
+		const cameo = makeRow(10, { points: 0.5, projectedMinutes: 2 });
+		expect(
+			horizonProjection(cameo, NEXT_GW, "points", 1, new Map([[10, 90]])),
+		).toBeCloseTo(3.0, 9);
+
+		const subMinuteCameo = makeRow(15, { points: 0.5, projectedMinutes: 0.5 });
+		expect(
+			horizonProjection(
+				subMinuteCameo,
+				NEXT_GW,
+				"points",
+				1,
+				new Map([[15, 1]]),
+			),
+		).toBeCloseTo(1.0, 9);
+		expect(
+			horizonProjection(
+				subMinuteCameo,
+				NEXT_GW,
+				"points",
+				1,
+				new Map([[15, 90]]),
+			),
+		).toBeCloseTo(3.0, 9);
+
+		// Caps est_xgi90 cameo scale-up at 6x (30m effective from 5m baseline)
+		// just like the projected_xgi fallback path, while leaving null/0
+		// baseline minutes uncapped.
+		const cameoXgiRate = makeRow(11, {
+			projectedMinutes: 5,
+			xgi: 0.05,
+			estXgi90: 0.9,
+		});
+		const cameoXgiFallback = makeRow(12, {
+			projectedMinutes: 5,
+			xgi: 0.05,
+		});
+		expect(
+			horizonProjection(cameoXgiRate, NEXT_GW, "xgi", 1, new Map([[11, 90]])),
+		).toBeCloseTo(0.3, 9);
+		expect(
+			horizonProjection(
+				cameoXgiFallback,
+				NEXT_GW,
+				"xgi",
+				1,
+				new Map([[12, 90]]),
+			),
+		).toBeCloseTo(0.3, 9);
+
+		const zeroBaseXgiRate = makeRow(13, {
+			projectedMinutes: 0,
+			xgi: 0,
+			estXgi90: 0.9,
+		});
+		const nullBaseXgiRate = makeRow(14, {
+			xgi: 0,
+			estXgi90: 0.9,
+		});
+		expect(
+			horizonProjection(
+				zeroBaseXgiRate,
+				NEXT_GW,
+				"xgi",
+				1,
+				new Map([[13, 90]]),
+			),
+		).toBeCloseTo(0.9, 9);
+		expect(
+			horizonProjection(
+				nullBaseXgiRate,
+				NEXT_GW,
+				"xgi",
+				1,
+				new Map([[14, 90]]),
+			),
+		).toBeCloseTo(0.9, 9);
+
+		// Passing undefined override returns base projection unchanged.
+		expect(
+			applyMinutesOverride(fitMid, 6, undefined, {
+				nextGw: NEXT_GW,
+				metric: "points",
+				horizon: 1,
+			}),
+		).toBe(6);
+	});
+
+	test("recovers full fit xPts for doubtful players on GW1 and scales remaining GWs cleanly", () => {
+		// Fit GW1 = 6.0, 50% doubtful -> live expected_points = 3.0.
+		// GW2-3 = 12.0 (6.0 each), so 3-GW = 15.0; GW2-5 = 24.0, so 5-GW = 27.0.
+		const saka = makeRow(8, {
+			status: "d",
+			chance: 50,
+			projectedMinutes: 80,
+			points: 3.0,
+			points3gw: 15.0,
+			points5gw: 27.0,
+		});
+
+		expect(getBaselineMinutesInfo(saka)).toEqual({
+			projectedMinutes: 80,
+			effectiveMinutes: 40,
+			isDoubtfulAdjusted: true,
+		});
+
+		// Continuity at effective baseline (40m): GW1 stays 3.0; remaining GWs halve.
+		const atEff = new Map([[8, 40]]);
+		expect(horizonProjection(saka, NEXT_GW, "points", 1, atEff)).toBeCloseTo(
+			3.0,
+			9,
+		);
+		expect(horizonProjection(saka, NEXT_GW, "points", 3, atEff)).toBeCloseTo(
+			9.0,
+			9,
+		);
+		expect(horizonProjection(saka, NEXT_GW, "points", 5, atEff)).toBeCloseTo(
+			15.0,
+			9,
+		);
+
+		// Confirmed fit to start (80m): GW1 doubles to 6.0; remaining GWs stay at fit rate.
+		const confirmedFit = new Map([[8, 80]]);
+		expect(
+			horizonProjection(saka, NEXT_GW, "points", 1, confirmedFit),
+		).toBeCloseTo(6.0, 9);
+		expect(
+			horizonProjection(saka, NEXT_GW, "points", 3, confirmedFit),
+		).toBeCloseTo(18.0, 9);
+		expect(
+			horizonProjection(saka, NEXT_GW, "points", 5, confirmedFit),
+		).toBeCloseTo(30.0, 9);
+
+		// Ruled out (0m): zeroes across all horizons.
+		const ruledOut = new Map([[8, 0]]);
+		expect(horizonProjection(saka, NEXT_GW, "points", 1, ruledOut)).toBe(0);
+		expect(horizonProjection(saka, NEXT_GW, "points", 3, ruledOut)).toBe(0);
+
+		// Null chance on doubtful status defaults to 50% just like the backend.
+		const nullChanceDoubt = makeRow(9, {
+			status: "d",
+			chance: null,
+			projectedMinutes: 80,
+			points: 3.0,
+		});
+		expect(
+			horizonProjection(
+				nullChanceDoubt,
+				NEXT_GW,
+				"points",
+				1,
+				new Map([[9, 80]]),
+			),
+		).toBeCloseTo(6.0, 9);
+
+		// 0%-chance doubtful players report 0m effective baseline when live-discounted,
+		// and full baseline minutes on explicit snapshots.
+		const zeroChanceDoubt = makeRow(10, {
+			status: "d",
+			chance: 0,
+			projectedMinutes: 80,
+			points: 0,
+		});
+		expect(getBaselineMinutesInfo(zeroChanceDoubt)).toEqual({
+			projectedMinutes: 80,
+			effectiveMinutes: 0,
+			isDoubtfulAdjusted: true,
+		});
+		expect(getBaselineMinutesInfo(zeroChanceDoubt, false)).toEqual({
+			projectedMinutes: 80,
+			effectiveMinutes: 80,
+			isDoubtfulAdjusted: false,
+		});
+	});
+
+	test("does not divide out doubtful availability factor when isLiveAvailabilityDiscounted is false", () => {
+		// On explicit as_of_gw snapshots, backend projections are undiscounted even
+		// when currentPlayers still carries live status "d" at 50% chance.
+		const sakaSnapshot = makeRow(8, {
+			status: "d",
+			chance: 50,
+			projectedMinutes: 90,
+			points: 6.0,
+			points3gw: 18.0,
+			points5gw: 30.0,
+		});
+
+		expect(getBaselineMinutesInfo(sakaSnapshot, false)).toEqual({
+			projectedMinutes: 90,
+			effectiveMinutes: 90,
+			isDoubtfulAdjusted: false,
+		});
+
+		const atNinety = new Map([[8, 90]]);
+		expect(
+			applyMinutesOverride(sakaSnapshot, 6.0, 90, {
+				nextGw: NEXT_GW,
+				metric: "points",
+				horizon: 1,
+				isLiveAvailabilityDiscounted: false,
+			}),
+		).toBeCloseTo(6.0, 9);
+		expect(
+			horizonProjection(sakaSnapshot, NEXT_GW, "points", 1, atNinety, false),
+		).toBeCloseTo(6.0, 9);
+		expect(
+			horizonProjection(sakaSnapshot, NEXT_GW, "points", 3, atNinety, false),
+		).toBeCloseTo(18.0, 9);
+		expect(
+			horizonProjection(sakaSnapshot, NEXT_GW, "points", 5, atNinety, false),
+		).toBeCloseTo(30.0, 9);
+
+		// Scaling down to 45m halves undiscounted 1-GW and multi-GW projections.
+		const atFortyFive = new Map([[8, 45]]);
+		expect(
+			horizonProjection(sakaSnapshot, NEXT_GW, "points", 1, atFortyFive, false),
+		).toBeCloseTo(3.0, 9);
+		expect(
+			horizonProjection(sakaSnapshot, NEXT_GW, "points", 3, atFortyFive, false),
+		).toBeCloseTo(9.0, 9);
+
+		const squad = makeSquad(
+			Object.fromEntries(
+				Array.from({ length: 15 }, (_, index) => [
+					index + 1,
+					{ points: 2, points3gw: 6, projectedMinutes: 90, sell: 5 },
+				]),
+			),
+		);
+		squad[7] = makeRow(8, {
+			position: "MID",
+			status: "d",
+			chance: 50,
+			projectedMinutes: 90,
+			points: 6.0,
+			points3gw: 18.0,
+			sell: 5,
+		});
+
+		const lineup = bestLineupProjection(squad, NEXT_GW, "points", {
+			minutesOverrides: atNinety,
+			isLiveAvailabilityDiscounted: false,
+		});
+		// 10 x 2 + 6 + 6 captain = 32 (no 2x inflation to 12).
+		expect(lineup.total).toBeCloseTo(32, 9);
+		expect(lineup.captain?.projection).toBeCloseTo(6, 9);
+
+		const comparison = compareTransferScenarios({
+			squadRows: squad,
+			transfers: [],
+			bank: 0.5,
+			freeTransfers: 1,
+			nextGw: NEXT_GW,
+			chip: "3xc",
+			horizon: 3,
+			minutesOverrides: atNinety,
+			isLiveAvailabilityDiscounted: false,
+		});
+		// Roll 3 GW: GW1 (10 x 2 + 6 + 6 = 32) + Rem (10 x 4 + 12 + 12 = 64) = 96.
+		// Planned 3xc: 96 + 6 (GW1 TC bonus) = 102.
+		expect(comparison.roll.projectedTotal).toBeCloseTo(96, 9);
+		expect(comparison.planned?.projectedTotal).toBeCloseTo(102, 9);
+		expect(comparison.planned?.grossDelta).toBeCloseTo(6, 9);
+	});
+
+	test("keeps blanking GW1 players at 0 on 1 GW while scaling remaining GWs on 3-GW and 5-GW", () => {
+		const blanker = makeRow(8, {
+			points: 0,
+			points3gw: 12.0,
+			points5gw: 24.0,
+			projectedMinutes: 80,
+			estXgi90: 0.9,
+			scheduledGws: [NEXT_GW + 1, NEXT_GW + 2],
+		});
+		const overrides = new Map([[8, 90]]);
+
+		expect(horizonProjection(blanker, NEXT_GW, "points", 1, overrides)).toBe(0);
+		expect(horizonProjection(blanker, NEXT_GW, "xgi", 1, overrides)).toBe(0);
+		// Remaining GWs scale by 90/80 = 1.125x.
+		expect(
+			horizonProjection(blanker, NEXT_GW, "points", 3, overrides),
+		).toBeCloseTo(13.5, 9);
+		expect(
+			horizonProjection(blanker, NEXT_GW, "points", 5, overrides),
+		).toBeCloseTo(27.0, 9);
+	});
+
+	test("handles returning players still flagged unavailable without hallucinating zeroed xPts", () => {
+		// Live API already zeroed expected_points -> stays 0 for xPts, but xGI uses est_xgi90.
+		const zeroedInjured = makeRow(8, {
+			status: "i",
+			points: 0,
+			projectedMinutes: 80,
+			estXgi90: 0.9,
+		});
+		expect(
+			horizonProjection(
+				zeroedInjured,
+				NEXT_GW,
+				"points",
+				1,
+				new Map([[8, 80]]),
+			),
+		).toBe(0);
+		expect(
+			horizonProjection(zeroedInjured, NEXT_GW, "xgi", 1, new Map([[8, 80]])),
+		).toBeCloseTo(0.8, 9);
+
+		// Unzeroed expected_points on a stale unavailable flag scales and becomes captain-eligible.
+		const squad = makeSquad({
+			8: { status: "i", points: 7.0, projectedMinutes: 80 },
+		});
+		const lineup = bestLineupProjection(squad, NEXT_GW, "points", {
+			minutesOverrides: new Map([[8, 80]]),
+		});
+		expect(lineup.captain).toEqual({
+			element: 8,
+			webName: "Player 8",
+			projection: 7,
+		});
+	});
+
+	test("applies minutesOverrides consistently to both roll and planned under split multi-GW chips", () => {
+		const squad = makeSquad(
+			Object.fromEntries(
+				Array.from({ length: 15 }, (_, index) => [
+					index + 1,
+					{
+						points: 2,
+						points3gw: 6,
+						projectedMinutes: 80,
+						sell: 5,
+					},
+				]),
+			),
+		);
+		// Boost squad player 8 (MID) who is doubtful 50% (3.0 GW1, 15.0 3GW).
+		squad[7] = makeRow(8, {
+			position: "MID",
+			status: "d",
+			chance: 50,
+			points: 3.0,
+			points3gw: 15.0,
+			projectedMinutes: 80,
+			sell: 5,
+		});
+		// Bench player 15 (FWD) has 4.0 GW1, 12.0 3GW at 80m.
+		squad[14] = makeRow(15, {
+			position: "FWD",
+			points: 4.0,
+			points3gw: 12.0,
+			projectedMinutes: 80,
+			sell: 5,
+		});
+		const incoming = makeRow(100, {
+			position: "MID",
+			points: 5.0,
+			points3gw: 15.0,
+			projectedMinutes: 80,
+			price: 5,
+		});
+
+		// Override Player 8 to 80m (fit: GW1 = 6.0, Rem = 12.0) and Player 15 to 0m (benched).
+		const overrides = new Map<number, number>([
+			[8, 80],
+			[15, 0],
+		]);
+
+		const bb = compareTransferScenarios({
+			squadRows: squad,
+			transfers: [plan(squad, 9, incoming)],
+			bank: 0.5,
+			freeTransfers: 1,
+			nextGw: NEXT_GW,
+			chip: "bboost",
+			horizon: 3,
+			minutesOverrides: overrides,
+		});
+		// Roll split:
+		// GW1 XI: Player 8 (6) + 10 x 2 + cap 6 = 32.
+		// Rem XI: Player 8 (12) + 10 x 4 + cap 12 = 64. Total roll = 96.
+		// Planned (9 -> 100, BB):
+		// GW1 all 15: Player 8 (6) + Player 100 (5) + 12 x 2 + Player 15 (0) + cap 6 = 41.
+		// Rem XI: Player 8 (12) + Player 100 (10) + 9 x 4 + cap 12 = 70. Total planned = 111.
+		expect(bb.roll.projectedTotal).toBeCloseTo(96, 9);
+		expect(bb.planned?.projectedTotal).toBeCloseTo(111, 9);
+		expect(bb.planned?.grossDelta).toBeCloseTo(15, 9);
+
+		const tc = compareTransferScenarios({
+			squadRows: squad,
+			transfers: [plan(squad, 9, incoming)],
+			bank: 0.5,
+			freeTransfers: 1,
+			nextGw: NEXT_GW,
+			chip: "3xc",
+			horizon: 3,
+			minutesOverrides: overrides,
+		});
+		// Roll: 96.
+		// Planned (9 -> 100, TC):
+		// GW1 XI: Player 8 (6) + Player 100 (5) + 9 x 2 + 2x cap (12) = 41.
+		// Rem XI: Player 8 (12) + Player 100 (10) + 9 x 4 + 1x cap (12) = 70. Total = 111.
+		expect(tc.roll.projectedTotal).toBeCloseTo(96, 9);
+		expect(tc.planned?.projectedTotal).toBeCloseTo(111, 9);
+		expect(tc.planned?.grossDelta).toBeCloseTo(15, 9);
+		expect(tc.planned?.captain).toEqual({
+			element: 8,
+			webName: "Player 8",
+			projection: 18,
+		});
+	});
+});
+
+describe("minutesOverrides persistence and sanitisation", () => {
+	const KEY = "test-xmins-plan";
+
+	beforeEach(() => {
+		mockLocalStorage();
+	});
+
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		vi.restoreAllMocks();
+	});
+
+	test("round-trips valid minutesOverrides and rejects invalid keys and out-of-range values", () => {
+		saveTransferPlan(KEY, {
+			drafts: [{ outElement: 8, inElement: 100 }],
+			chip: "none",
+			horizon: 3,
+			minutesOverrides: {
+				"8": 0,
+				"13": 90,
+				"14": 60,
+				"-1": 45,
+				"0": 45,
+				"01": 45,
+				abc: 45,
+				"15": -5,
+				"16": 95,
+				"17": Number.NaN,
+				"18": 45.5,
+			},
+		});
+
+		expect(loadTransferPlan(KEY)).toEqual({
+			drafts: [{ outElement: 8, inElement: 100 }],
+			chip: "none",
+			horizon: 3,
+			minutesOverrides: { "8": 0, "13": 90, "14": 60 },
+		});
+
+		// Caps entries at MAX_MINUTES_OVERRIDES.
+		const oversized: Record<string, number> = {};
+		for (let i = 1; i <= MAX_MINUTES_OVERRIDES + 10; i += 1) {
+			oversized[String(i)] = 60;
+		}
+		expect(Object.keys(sanitiseMinutesOverrides(oversized))).toHaveLength(
+			MAX_MINUTES_OVERRIDES,
+		);
+
+		// Clamping helper for UI input normalisation.
+		expect(normaliseMinutesOverride(-5)).toBe(0);
+		expect(normaliseMinutesOverride(-0)).toBe(0);
+		expect(normaliseMinutesOverride(45.4)).toBe(45);
+		expect(normaliseMinutesOverride(45.6)).toBe(46);
+		expect(normaliseMinutesOverride(120)).toBe(90);
+		expect(normaliseMinutesOverride(Number.NaN)).toBeNull();
+	});
+
+	test("loads legacy stored plans without minutesOverrides cleanly and updates isDefaultTransferPlan", () => {
+		window.localStorage.setItem(
+			KEY,
+			JSON.stringify({
+				drafts: [{ outElement: 8, inElement: null }],
+				chip: "none",
+				horizon: 1,
+			}),
+		);
+		expect(loadTransferPlan(KEY)).toEqual({
+			drafts: [{ outElement: 8, inElement: null }],
+			chip: "none",
+			horizon: 1,
+		});
+
+		const emptyDraft = [{ outElement: null, inElement: null }];
+		expect(isDefaultTransferPlan(emptyDraft, "none", 1, {})).toBe(true);
+		expect(isDefaultTransferPlan(emptyDraft, "none", 1, new Map())).toBe(true);
+		expect(isDefaultTransferPlan(emptyDraft, "none", 1, { "8": 0 })).toBe(
+			false,
+		);
+		expect(
+			isDefaultTransferPlan(emptyDraft, "none", 1, new Map([[8, 60]])),
+		).toBe(false);
 	});
 });

@@ -33,6 +33,9 @@ type PlayerSpec = {
 	points?: number | null;
 	points3gw?: number | null;
 	points5gw?: number | null;
+	projectedMinutes?: number;
+	status?: string;
+	chance?: number | null;
 	nextGw?: number;
 };
 
@@ -47,6 +50,9 @@ function makeRow(spec: PlayerSpec): SquadInsightRow {
 		points = 3,
 		points3gw,
 		points5gw,
+		projectedMinutes,
+		status = "a",
+		chance,
 		nextGw = NEXT_GW,
 	} = spec;
 	const identity = {
@@ -68,14 +74,19 @@ function makeRow(spec: PlayerSpec): SquadInsightRow {
 		current: {
 			...identity,
 			price,
-			status: "a",
+			status,
+			...(chance !== undefined ? { chance_of_playing_next_round: chance } : {}),
 			next_fixture_gw: nextGw,
 			scheduled_fixture_gws: [nextGw],
 		} as CurrentPlayerContext,
 		form: {
 			...identity,
 			price: price ?? 0,
-			status: "a",
+			status,
+			...(chance !== undefined ? { chance_of_playing_next_round: chance } : {}),
+			...(projectedMinutes !== undefined
+				? { projected_minutes: projectedMinutes }
+				: {}),
 			expected_points: points,
 			expected_points_gw: points === null ? null : nextGw,
 			...(points3gw !== undefined ? { expected_points_3gw: points3gw } : {}),
@@ -150,6 +161,7 @@ function renderPlanner({
 	chipsRemaining,
 	storageKey,
 	pendingTransfer,
+	isLiveAvailabilityDiscounted,
 	onPendingTransferHandled,
 }: {
 	squadOverrides?: Record<number, Partial<PlayerSpec>>;
@@ -159,6 +171,7 @@ function renderPlanner({
 	chipsRemaining?: readonly FplChipAvailability[] | null;
 	storageKey?: string | null;
 	pendingTransfer?: PendingTransferRequest | null;
+	isLiveAvailabilityDiscounted?: boolean;
 	onPendingTransferHandled?: () => void;
 } = {}) {
 	const fixtures = buildFixtures(squadOverrides);
@@ -171,6 +184,7 @@ function renderPlanner({
 			chipsRemaining={chipsRemaining}
 			storageKey={storageKey}
 			pendingTransfer={pendingTransfer}
+			isLiveAvailabilityDiscounted={isLiveAvailabilityDiscounted}
 			onPendingTransferHandled={onPendingTransferHandled}
 		/>,
 	);
@@ -1597,5 +1611,443 @@ describe("TransferPlanner suggested transfers", () => {
 				"No improving transfer found among the options checked for net xPts over this horizon.",
 			),
 		).toBeInTheDocument();
+	});
+});
+
+describe("TransferPlanner xMins overrides", () => {
+	test("starts collapsed, adds/edits/removes overrides, updates totals and badge, persists across remount, and resets on Clear Plan", () => {
+		const key = "fpl:planner:xmins-team";
+		const squadOverrides: Record<number, Partial<PlayerSpec>> = {
+			8: {
+				webName: "Saka",
+				status: "d",
+				chance: 50,
+				points: 4,
+				projectedMinutes: 80,
+				sell: 7.5,
+			},
+			9: {
+				webName: "Palmer",
+				points: 6,
+				projectedMinutes: 80,
+				sell: 7.5,
+			},
+		};
+		const { planner, unmount } = renderPlanner({
+			squadOverrides,
+			storageKey: key,
+		});
+
+		// Collapsed by default.
+		const toggleBtn = planner.getByRole("button", { name: "xMins Overrides" });
+		expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+		expect(
+			planner.queryByLabelText("Player for xMins override"),
+		).not.toBeInTheDocument();
+
+		// Baseline roll: 9 x 3 + 4 (Saka) + 6 (Palmer) + 6 (Palmer cap) = 43.0.
+		expect(comparisonRow(planner, "Best XI xPts")).toEqual(["43.0", "-"]);
+
+		// Expand and override doubtful Saka (40m eff.) to 80m -> doubles to 8.0 xPts (and captain).
+		fireEvent.click(toggleBtn);
+		expect(
+			planner.getByRole("button", { name: "Hide xMins Overrides" }),
+		).toHaveAttribute("aria-expanded", "true");
+
+		const playerSelect = planner.getByLabelText("Player for xMins override");
+		fireEvent.change(playerSelect, { target: { value: "8" } });
+		const minutesInput = planner.getByLabelText("xMins");
+		expect(minutesInput).toHaveValue(40);
+		fireEvent.change(minutesInput, { target: { value: "80" } });
+		fireEvent.click(planner.getByRole("button", { name: "Apply" }));
+
+		// Heading and collapsed badge count reflect 1 active override.
+		expect(
+			planner.getByRole("heading", { name: "xMins Overrides (1)" }),
+		).toBeInTheDocument();
+		const activeList = planner.getByRole("list", {
+			name: "Active xMins overrides",
+		});
+		expect(activeList).toHaveTextContent("Saka");
+		expect(activeList).toHaveTextContent("40m eff. \u2192 80m");
+
+		// Roll: 9 x 3 + 8 (Saka) + 6 (Palmer) + 8 (Saka cap) = 49.0.
+		expect(comparisonRow(planner, "Best XI xPts")).toEqual(["49.0", "-"]);
+		expect(comparisonRow(planner, "Optimal Captain")).toEqual([
+			"Saka (8.0)",
+			"-",
+		]);
+		expect(loadTransferPlan(key)).toEqual({
+			drafts: [{ outElement: null, inElement: null }],
+			chip: "none",
+			horizon: 1,
+			minutesOverrides: { "8": 80 },
+		});
+
+		// Add a second override using quick preset 0m on Palmer (element 9).
+		fireEvent.change(playerSelect, { target: { value: "9" } });
+		fireEvent.click(planner.getByRole("button", { name: "0m" }));
+		expect(
+			planner.getByRole("heading", { name: "xMins Overrides (2)" }),
+		).toBeInTheDocument();
+		// Roll: 10 x 3 + 8 (Saka) + 8 (Saka cap) = 46.0 (Palmer benched at 0).
+		expect(comparisonRow(planner, "Best XI xPts")).toEqual(["46.0", "-"]);
+
+		// Inline-edit Saka down to 40m (back to 4.0 xPts).
+		fireEvent.change(planner.getByLabelText("xMins for Saka"), {
+			target: { value: "40" },
+		});
+		// Roll: 10 x 3 + 4 (Saka) + 4 (Saka cap) = 38.0.
+		expect(comparisonRow(planner, "Best XI xPts")).toEqual(["38.0", "-"]);
+
+		// Remove Palmer's override.
+		fireEvent.click(
+			planner.getByRole("button", { name: "Remove xMins override for Palmer" }),
+		);
+		expect(
+			planner.getByRole("heading", { name: "xMins Overrides (1)" }),
+		).toBeInTheDocument();
+		expect(comparisonRow(planner, "Best XI xPts")).toEqual(["43.0", "-"]);
+
+		// Remount from storageKey and verify badge count and override persist.
+		unmount();
+		const remounted = renderPlanner({ squadOverrides, storageKey: key });
+		expect(
+			remounted.planner.getByRole("button", { name: "xMins Overrides (1)" }),
+		).toHaveAttribute("aria-expanded", "false");
+		expect(
+			remounted.planner.getByRole("button", { name: "Clear Plan" }),
+		).toBeInTheDocument();
+
+		// Clear Plan resets minutesOverrides and clears localStorage.
+		fireEvent.click(
+			remounted.planner.getByRole("button", { name: "Clear Plan" }),
+		);
+		expect(
+			remounted.planner.getByRole("button", { name: "xMins Overrides" }),
+		).toBeInTheDocument();
+		expect(loadTransferPlan(key)).toBeNull();
+	});
+
+	test("switches cleanly across storageKey without clobbering another team's minutesOverrides", () => {
+		const keyA = "fpl:planner:xmins-team-a";
+		const keyB = "fpl:planner:xmins-team-b";
+		saveTransferPlan(keyA, {
+			drafts: [],
+			chip: "none",
+			horizon: 1,
+			minutesOverrides: { "8": 0 },
+		});
+		saveTransferPlan(keyB, {
+			drafts: [],
+			chip: "none",
+			horizon: 1,
+			minutesOverrides: { "9": 45, "13": 90 },
+		});
+
+		const { planner, fixtures, rerender } = renderPlanner({
+			storageKey: keyA,
+		});
+		expect(
+			planner.getByRole("button", { name: "xMins Overrides (1)" }),
+		).toBeInTheDocument();
+
+		rerender(
+			<TransferPlanner
+				{...fixtures}
+				bank={0.5}
+				freeTransfers={2}
+				nextGw={NEXT_GW}
+				storageKey={keyB}
+			/>,
+		);
+		expect(
+			planner.getByRole("button", { name: "xMins Overrides (2)" }),
+		).toBeInTheDocument();
+		expect(loadTransferPlan(keyA)?.minutesOverrides).toEqual({ "8": 0 });
+		expect(loadTransferPlan(keyB)?.minutesOverrides).toEqual({
+			"9": 45,
+			"13": 90,
+		});
+	});
+
+	test("updates Suggested Transfers when a minutesOverride changes without recomputing on unrelated draft edits", () => {
+		const spy = vi.spyOn(transferSuggestionsModule, "suggestTransfers");
+		const { planner } = renderPlanner({
+			squadOverrides: {
+				8: {
+					webName: "BenchRisk",
+					price: 7.5,
+					sell: 7.5,
+					points: 7.0,
+					projectedMinutes: 80,
+				},
+			},
+			bank: 0.5,
+			freeTransfers: 1,
+		});
+
+		fireEvent.click(planner.getByRole("button", { name: "Suggest Transfers" }));
+		expect(spy).toHaveBeenCalledTimes(1);
+
+		// Unrelated draft edit leaves minutesOverrides stable -> no redundant call.
+		choose(planner, "Out 1", /^Player 9 /);
+		choose(planner, "In 1", /^Star /);
+		expect(spy).toHaveBeenCalledTimes(1);
+
+		// Draft incoming player (Star) also appears in the xMins override selector.
+		fireEvent.click(planner.getByRole("button", { name: "xMins Overrides" }));
+		const playerSelect = planner.getByLabelText("Player for xMins override");
+		expect(
+			within(playerSelect).getByRole("option", { name: /^Star / }),
+		).toBeInTheDocument();
+
+		// Overriding BenchRisk (element 8) to 0m triggers a fresh suggestion run
+		// and makes selling BenchRisk for Star the #1 suggestion.
+		fireEvent.change(playerSelect, { target: { value: "8" } });
+		fireEvent.click(planner.getByRole("button", { name: "0m" }));
+		expect(spy).toHaveBeenCalledTimes(2);
+		expect(planner.getByText("Using 1 xMins override.")).toBeInTheDocument();
+
+		const list = planner.getByRole("list", { name: "Suggested transfers" });
+		const firstCard = within(list).getAllByRole("listitem")[0];
+		expect(firstCard).toHaveTextContent("BenchRisk");
+		expect(firstCard).toHaveTextContent("Star");
+	});
+
+	test("preserves undiscounted doubtful projections and shows 90m when isLiveAvailabilityDiscounted is false", () => {
+		const squadOverrides: Record<
+			number,
+			Partial<PlayerSpec>
+		> = Object.fromEntries(
+			Array.from({ length: 15 }, (_, index) => [
+				index + 1,
+				{ points: 3, points3gw: 9, projectedMinutes: 90, sell: 7.5 },
+			]),
+		);
+		squadOverrides[8] = {
+			webName: "Saka",
+			status: "d",
+			chance: 50,
+			points: 6,
+			points3gw: 18,
+			projectedMinutes: 90,
+			sell: 7.5,
+		};
+		const { planner } = renderPlanner({
+			squadOverrides,
+			isLiveAvailabilityDiscounted: false,
+		});
+
+		// Baseline 1-GW roll: 10 x 3 + 6 (Saka) + 6 (Saka cap) = 42.0.
+		expect(comparisonRow(planner, "Best XI xPts")).toEqual(["42.0", "-"]);
+
+		fireEvent.click(planner.getByRole("button", { name: "xMins Overrides" }));
+		const playerSelect = planner.getByLabelText("Player for xMins override");
+		expect(
+			within(playerSelect).getByRole("option", { name: "Saka (MID, 90m)" }),
+		).toBeInTheDocument();
+
+		fireEvent.change(playerSelect, { target: { value: "8" } });
+		const minutesInput = planner.getByLabelText("xMins");
+		expect(minutesInput).toHaveValue(90);
+
+		fireEvent.click(planner.getByRole("button", { name: "Apply" }));
+		const activeList = planner.getByRole("list", {
+			name: "Active xMins overrides",
+		});
+		expect(activeList).toHaveTextContent("90m \u2192 90m");
+		expect(activeList).not.toHaveTextContent("eff.");
+		// No 2x inflation on 1 GW (stays 42.0, not 54.0).
+		expect(comparisonRow(planner, "Best XI xPts")).toEqual(["42.0", "-"]);
+
+		// Switch to 3 GW: stays exact undiscounted total (10 x 9 + 18 + 18 = 126.0, not 138.0).
+		fireEvent.click(
+			within(planner.getByRole("group", { name: "Horizon" })).getByRole(
+				"button",
+				{ name: "3 GW" },
+			),
+		);
+		expect(comparisonRow(planner, "Best XI xPts (3 GW)")).toEqual([
+			"126.0",
+			"-",
+		]);
+	});
+
+	test("disables Apply and presets when a selected Draft Incoming player is removed or changed", () => {
+		const { planner } = renderPlanner();
+
+		choose(planner, "Out 1", /^Player 8 /);
+		choose(planner, "In 1", /^Star /);
+
+		fireEvent.click(planner.getByRole("button", { name: "xMins Overrides" }));
+		const playerSelect = planner.getByLabelText("Player for xMins override");
+		fireEvent.change(playerSelect, { target: { value: "20" } });
+		expect(playerSelect).toHaveValue("20");
+
+		const applyButton = planner.getByRole("button", { name: "Apply" });
+		const preset0 = planner.getByRole("button", { name: "0m" });
+		const preset60 = planner.getByRole("button", { name: "60m" });
+		const preset90 = planner.getByRole("button", { name: "90m" });
+		expect(applyButton).toBeEnabled();
+		expect(preset0).toBeEnabled();
+		expect(preset60).toBeEnabled();
+		expect(preset90).toBeEnabled();
+
+		// Removing the draft row removes Star from the dropdown and clears selection.
+		fireEvent.click(planner.getByRole("button", { name: "Remove transfer 1" }));
+		expect(playerSelect).toHaveValue("");
+		expect(applyButton).toBeDisabled();
+		expect(preset0).toBeDisabled();
+		expect(preset60).toBeDisabled();
+		expect(preset90).toBeDisabled();
+		expect(
+			planner.queryByRole("list", { name: "Active xMins overrides" }),
+		).not.toBeInTheDocument();
+
+		// Changing the draft incoming player away from Star also clears selection.
+		choose(planner, "Out 1", /^Player 8 -/);
+		choose(planner, "In 1", /^Star -/);
+		fireEvent.change(playerSelect, { target: { value: "20" } });
+		expect(applyButton).toBeEnabled();
+
+		choose(planner, "In 1", /^Budget -/);
+		expect(playerSelect).toHaveValue("");
+		expect(applyButton).toBeDisabled();
+		expect(preset0).toBeDisabled();
+		expect(preset60).toBeDisabled();
+		expect(preset90).toBeDisabled();
+	});
+
+	test("Reset Overrides restores projections and removes minutesOverrides while keeping drafts, chip, and horizon", () => {
+		const key = "fpl:planner:xmins-reset";
+		const { planner } = renderPlanner({
+			squadOverrides: {
+				8: {
+					webName: "Palmer",
+					points: 7,
+					projectedMinutes: 80,
+					sell: 7.5,
+				},
+			},
+			storageKey: key,
+		});
+
+		choose(planner, "Out 1", /^Player 9 /);
+		choose(planner, "In 1", /^Star /);
+		fireEvent.click(planner.getByRole("button", { name: "Wildcard" }));
+		fireEvent.click(
+			within(planner.getByRole("group", { name: "Horizon" })).getByRole(
+				"button",
+				{ name: "3 GW" },
+			),
+		);
+
+		// Baseline with Wildcard + 9 -> Star:
+		// Roll = 10 x 3 + 7 + 7 = 44.0; Planned = 9 x 3 + 7 + 8 + 8 = 50.0.
+		expect(comparisonRow(planner, "Best XI xPts")).toEqual(["44.0", "50.0"]);
+
+		fireEvent.click(planner.getByRole("button", { name: "xMins Overrides" }));
+		const playerSelect = planner.getByLabelText("Player for xMins override");
+		fireEvent.change(playerSelect, { target: { value: "8" } });
+		fireEvent.click(planner.getByRole("button", { name: "0m" }));
+
+		expect(
+			planner.getByRole("heading", { name: "xMins Overrides (1)" }),
+		).toBeInTheDocument();
+		// Palmer at 0m drops Roll to 36.0 (11 x 3 + 3) and Planned to 46.0 (10 x 3 + 8 + 8).
+		expect(comparisonRow(planner, "Best XI xPts")).toEqual(["36.0", "46.0"]);
+		expect(loadTransferPlan(key)).toEqual({
+			drafts: [{ outElement: 9, inElement: 20 }],
+			chip: "wildcard",
+			horizon: 3,
+			minutesOverrides: { "8": 0 },
+		});
+
+		fireEvent.click(planner.getByRole("button", { name: "Reset Overrides" }));
+		expect(
+			planner.getByRole("heading", { name: "xMins Overrides" }),
+		).toBeInTheDocument();
+		expect(
+			planner.queryByRole("list", { name: "Active xMins overrides" }),
+		).not.toBeInTheDocument();
+		expect(comparisonRow(planner, "Best XI xPts")).toEqual(["44.0", "50.0"]);
+		expect(loadTransferPlan(key)).toEqual({
+			drafts: [{ outElement: 9, inElement: 20 }],
+			chip: "wildcard",
+			horizon: 3,
+		});
+	});
+
+	test("normalises draft and inline xMins inputs on Apply, Enter, and blur", () => {
+		const { planner } = renderPlanner({
+			squadOverrides: {
+				8: { webName: "Saka", points: 6, projectedMinutes: 80 },
+			},
+		});
+
+		fireEvent.click(planner.getByRole("button", { name: "xMins Overrides" }));
+		const playerSelect = planner.getByLabelText("Player for xMins override");
+		const draftInput = planner.getByLabelText("xMins");
+		const applyButton = planner.getByRole("button", { name: "Apply" });
+
+		// No player selected: Apply and presets are disabled.
+		expect(applyButton).toBeDisabled();
+		expect(planner.getByRole("button", { name: "0m" })).toBeDisabled();
+
+		fireEvent.change(playerSelect, { target: { value: "8" } });
+
+		// Empty draft input disables Apply.
+		fireEvent.change(draftInput, { target: { value: "" } });
+		expect(applyButton).toBeDisabled();
+
+		// Negative draft input clamps to 0 on Apply.
+		fireEvent.change(draftInput, { target: { value: "-5" } });
+		fireEvent.click(applyButton);
+		expect(draftInput).toHaveValue(0);
+		expect(planner.getByLabelText("xMins for Saka")).toHaveValue(0);
+
+		// Draft input above 90 clamps to 90 on Apply.
+		fireEvent.change(draftInput, { target: { value: "120" } });
+		fireEvent.click(applyButton);
+		expect(draftInput).toHaveValue(90);
+		expect(planner.getByLabelText("xMins for Saka")).toHaveValue(90);
+
+		// Decimal draft input rounds to integer and applies on Enter.
+		fireEvent.change(draftInput, { target: { value: "67.6" } });
+		fireEvent.keyDown(draftInput, { key: "Enter" });
+		expect(draftInput).toHaveValue(68);
+		expect(planner.getByLabelText("xMins for Saka")).toHaveValue(68);
+
+		// Inline active-override row blur normalisation.
+		const inlineInput = planner.getByLabelText("xMins for Saka");
+		fireEvent.change(inlineInput, { target: { value: "42.6" } });
+		fireEvent.blur(inlineInput);
+		expect(inlineInput).toHaveValue(43);
+
+		fireEvent.change(inlineInput, { target: { value: "-10" } });
+		fireEvent.blur(inlineInput);
+		expect(inlineInput).toHaveValue(0);
+
+		fireEvent.change(inlineInput, { target: { value: "125" } });
+		fireEvent.blur(inlineInput);
+		expect(inlineInput).toHaveValue(90);
+
+		// Clearing inline input to empty string and blurring restores the saved value.
+		fireEvent.change(inlineInput, { target: { value: "" } });
+		fireEvent.blur(inlineInput);
+		expect(inlineInput).toHaveValue(90);
+
+		// Arbitrary integer overrides such as 47 pass HTML5 constraint validation
+		// on both draft and inline inputs (step=1) and apply cleanly.
+		fireEvent.change(draftInput, { target: { value: "47" } });
+		expect((draftInput as HTMLInputElement).checkValidity()).toBe(true);
+		fireEvent.click(applyButton);
+		expect(draftInput).toHaveValue(47);
+		expect(inlineInput).toHaveValue(47);
+		expect((inlineInput as HTMLInputElement).checkValidity()).toBe(true);
+		expect(
+			planner.getByRole("list", { name: "Active xMins overrides" }),
+		).toHaveTextContent("80m \u2192 47m");
 	});
 });

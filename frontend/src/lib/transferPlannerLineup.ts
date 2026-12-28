@@ -1,5 +1,6 @@
 import { isUnavailableStatus } from "./playerStatus";
 import {
+	countNextGwFixtures,
 	effectiveProjection,
 	hasBlankNextGw,
 	isSeasonOver,
@@ -13,8 +14,27 @@ import {
 
 const OUTFIELD_STARTERS = 10;
 const FLOAT_EPSILON = 1e-9;
+const DEFAULT_DOUBTFUL_CHANCE = 50;
+const MAX_MINUTES_SCALE_FACTOR = 6;
+
+export const MINUTES_OVERRIDE_MIN = 0;
+export const MINUTES_OVERRIDE_MAX = 90;
 
 export type PlannerHorizon = 1 | 3 | 5;
+export type MinutesOverrides = ReadonlyMap<number, number>;
+
+export type ApplyMinutesOverrideOptions = {
+	nextGw: number | null;
+	metric: SquadMetric;
+	horizon: PlannerHorizon;
+	isLiveAvailabilityDiscounted?: boolean;
+};
+
+export type BaselineMinutesInfo = {
+	projectedMinutes: number | null;
+	effectiveMinutes: number | null;
+	isDoubtfulAdjusted: boolean;
+};
 
 export const PLANNER_HORIZONS = [1, 3, 5] as const;
 export const DEFAULT_PLANNER_HORIZON: PlannerHorizon = 1;
@@ -60,8 +80,229 @@ export function isPlannerHorizon(value: unknown): value is PlannerHorizon {
 	return value === 1 || value === 3 || value === 5;
 }
 
+function isFiniteNumber(value: number | null | undefined): value is number {
+	return typeof value === "number" && Number.isFinite(value);
+}
+
+function liveSource(row: ProjectionRow) {
+	return row.current ?? row.form;
+}
+
 function liveStatus(row: ProjectionRow): string | null {
-	return (row.current ?? row.form)?.status ?? null;
+	return liveSource(row)?.status ?? null;
+}
+
+function rowElementId(row: ProjectionRow): number | null {
+	if (row.current?.element !== undefined) {
+		return row.current.element;
+	}
+	if (row.form?.element !== undefined) {
+		return row.form.element;
+	}
+	return (row as Partial<SquadInsightRow>).pick?.element ?? null;
+}
+
+function doubtfulAvailabilityFactor(
+	row: ProjectionRow,
+	isLiveAvailabilityDiscounted = true,
+): number {
+	if (!isLiveAvailabilityDiscounted) {
+		return 1;
+	}
+	const source = liveSource(row);
+	if (source?.status !== "d") {
+		return 1;
+	}
+	const rawChance = source.chance_of_playing_next_round;
+	if (isFiniteNumber(rawChance)) {
+		return Math.min(Math.max(rawChance, 0), 100) / 100;
+	}
+	return DEFAULT_DOUBTFUL_CHANCE / 100;
+}
+
+function rawExpectedPoints1Gw(
+	row: ProjectionRow,
+	nextGw: number | null,
+): number | null {
+	if (nextGw === null || isSeasonOver(nextGw)) {
+		return null;
+	}
+	if (row.form?.expected_points_gw !== nextGw) {
+		return null;
+	}
+	const raw = row.form.expected_points;
+	return isFiniteNumber(raw) ? raw : null;
+}
+
+function scaleByMinutes(
+	rawValue: number,
+	baseMinutes: number,
+	overrideMinutes: number,
+): number {
+	if (rawValue <= 0 || baseMinutes <= 0) {
+		return Math.max(0, rawValue);
+	}
+	const scale = Math.min(
+		overrideMinutes / baseMinutes,
+		MAX_MINUTES_SCALE_FACTOR,
+	);
+	return rawValue * scale;
+}
+
+// Describe the player's baseline projected minutes and whether GW1 xPts are
+// discounted by a doubtful availability chance.
+export function getBaselineMinutesInfo(
+	row: ProjectionRow,
+	isLiveAvailabilityDiscounted = true,
+): BaselineMinutesInfo {
+	const raw = row.form?.projected_minutes;
+	if (!isFiniteNumber(raw) || raw < 0) {
+		return {
+			projectedMinutes: null,
+			effectiveMinutes: null,
+			isDoubtfulAdjusted: false,
+		};
+	}
+	const availFactor = doubtfulAvailabilityFactor(
+		row,
+		isLiveAvailabilityDiscounted,
+	);
+	if (availFactor < 1) {
+		return {
+			projectedMinutes: raw,
+			effectiveMinutes: raw * availFactor,
+			isDoubtfulAdjusted: true,
+		};
+	}
+	return {
+		projectedMinutes: raw,
+		effectiveMinutes: raw,
+		isDoubtfulAdjusted: false,
+	};
+}
+
+// Apply an optional manager expected-minutes override to a player's baseline
+// projection. Setting 0m zeroes any fit or doubtful player; setting >0m
+// still respects GW1 blanks while allowing managers to override doubtful or
+// stale unavailable flags. Note that if the backend already zeroed live
+// expected_points for a ruled-out player, scaling 0 stays 0 because opponent
+// and clean-sheet factors were not sent.
+export function applyMinutesOverride(
+	row: ProjectionRow,
+	baseProjection: number | null,
+	overrideMinutes: number | undefined,
+	{
+		nextGw,
+		metric,
+		horizon,
+		isLiveAvailabilityDiscounted = true,
+	}: ApplyMinutesOverrideOptions,
+): number | null {
+	if (overrideMinutes === undefined || !Number.isFinite(overrideMinutes)) {
+		return baseProjection;
+	}
+	const minutes = Math.min(
+		Math.max(overrideMinutes, MINUTES_OVERRIDE_MIN),
+		MINUTES_OVERRIDE_MAX,
+	);
+
+	if (metric === "xgi") {
+		const hasEstXgi90 = isFiniteNumber(row.form?.est_xgi90);
+		if (baseProjection === null && !hasEstXgi90) {
+			return null;
+		}
+		if (minutes === 0) {
+			return 0;
+		}
+		const fixtures = countNextGwFixtures(row, nextGw);
+		if (fixtures === 0 || hasBlankNextGw(row, nextGw)) {
+			return 0;
+		}
+		if (hasEstXgi90) {
+			const estXgi90 = row.form?.est_xgi90 ?? 0;
+			const baseMinutes = row.form?.projected_minutes;
+			const effectiveMinutes =
+				isFiniteNumber(baseMinutes) && baseMinutes > 0
+					? Math.min(minutes, baseMinutes * MAX_MINUTES_SCALE_FACTOR)
+					: minutes;
+			return Math.max(0, estXgi90 * (effectiveMinutes / 90) * fixtures);
+		}
+		const rawXgi = isFiniteNumber(row.form?.projected_xgi)
+			? row.form.projected_xgi * fixtures
+			: baseProjection;
+		if (rawXgi === null || rawXgi <= 0) {
+			return rawXgi;
+		}
+		const baseMinutes = row.form?.projected_minutes;
+		if (!isFiniteNumber(baseMinutes) || baseMinutes <= 0) {
+			return rawXgi;
+		}
+		return scaleByMinutes(rawXgi, baseMinutes, minutes);
+	}
+
+	if (baseProjection === null) {
+		return null;
+	}
+	if (minutes === 0) {
+		return 0;
+	}
+
+	const baseMinutes = row.form?.projected_minutes;
+	const blankGw1 = hasBlankNextGw(row, nextGw);
+
+	if (horizon === 1) {
+		if (blankGw1) {
+			return 0;
+		}
+		const rawGw1 = rawExpectedPoints1Gw(row, nextGw) ?? baseProjection;
+		if (rawGw1 <= 0) {
+			return 0;
+		}
+		if (!isFiniteNumber(baseMinutes) || baseMinutes <= 0) {
+			return rawGw1;
+		}
+		const availFactor = doubtfulAvailabilityFactor(
+			row,
+			isLiveAvailabilityDiscounted,
+		);
+		const effectiveGw1Base =
+			availFactor > 0 ? baseMinutes * availFactor : baseMinutes;
+		return scaleByMinutes(rawGw1, effectiveGw1Base, minutes);
+	}
+
+	const rawMulti = multiGwExpectedPoints(row, nextGw, horizon);
+	if (rawMulti === null) {
+		return null;
+	}
+	if (rawMulti <= 0) {
+		return 0;
+	}
+	if (!isFiniteNumber(baseMinutes) || baseMinutes <= 0) {
+		return rawMulti;
+	}
+	if (blankGw1) {
+		// GW1 is a blank (0 xPts), so rawMulti represents only the remaining GWs.
+		return scaleByMinutes(rawMulti, baseMinutes, minutes);
+	}
+	const availFactor = doubtfulAvailabilityFactor(
+		row,
+		isLiveAvailabilityDiscounted,
+	);
+	const rawGw1 = rawExpectedPoints1Gw(row, nextGw);
+	if (availFactor < 1 && availFactor > 0 && rawGw1 !== null && rawGw1 > 0) {
+		// Backend multi-GW totals discount GW1 by doubtful chance while keeping
+		// later gameweeks at full fit minutes, so scale each portion separately.
+		const gw1Portion = Math.min(rawMulti, rawGw1);
+		const remPortion = Math.max(0, rawMulti - gw1Portion);
+		const gw1Scaled = scaleByMinutes(
+			gw1Portion,
+			baseMinutes * availFactor,
+			minutes,
+		);
+		const remScaled = scaleByMinutes(remPortion, baseMinutes, minutes);
+		return gw1Scaled + remScaled;
+	}
+	return scaleByMinutes(rawMulti, baseMinutes, minutes);
 }
 
 function multiGwExpectedPoints(
@@ -83,23 +324,37 @@ function multiGwExpectedPoints(
 // Project a player over the requested horizon in the chosen metric. Multi-GW
 // horizons read pre-summed backend expected_points_{3,5}gw and still return 0
 // for unavailable players (while preserving non-zero later fixtures when only
-// nextGw is a blank).
+// nextGw is a blank). Optional minutesOverrides scale the result client-side.
 export function horizonProjection(
 	row: ProjectionRow,
 	nextGw: number | null,
 	metric: SquadMetric,
 	horizon: PlannerHorizon,
+	minutesOverrides?: MinutesOverrides,
+	isLiveAvailabilityDiscounted = true,
 ): number | null {
+	let baseProjection: number | null;
 	if (horizon === 1 || metric === "xgi") {
-		return effectiveProjection(row, nextGw, metric);
+		baseProjection = effectiveProjection(row, nextGw, metric);
+	} else if (nextGw === null || isSeasonOver(nextGw)) {
+		baseProjection = null;
+	} else if (isUnavailableStatus(liveStatus(row))) {
+		baseProjection = 0;
+	} else {
+		baseProjection = multiGwExpectedPoints(row, nextGw, horizon);
 	}
-	if (nextGw === null || isSeasonOver(nextGw)) {
-		return null;
+	if (minutesOverrides === undefined || minutesOverrides.size === 0) {
+		return baseProjection;
 	}
-	if (isUnavailableStatus(liveStatus(row))) {
-		return 0;
-	}
-	return multiGwExpectedPoints(row, nextGw, horizon);
+	const element = rowElementId(row);
+	const overrideMinutes =
+		element !== null ? minutesOverrides.get(element) : undefined;
+	return applyMinutesOverride(row, baseProjection, overrideMinutes, {
+		nextGw,
+		metric,
+		horizon,
+		isLiveAvailabilityDiscounted,
+	});
 }
 
 export function hasMultiGwPoints(
@@ -145,6 +400,7 @@ function scoreSquadRowsWithProjections(
 	metric: SquadMetric,
 	getProjection: (row: SquadInsightRow) => number | null,
 	allowNextGwBlank: boolean,
+	minutesOverrides?: MinutesOverrides,
 ): ScoredPlayer[] {
 	const scored: ScoredPlayer[] = [];
 	for (const row of rows) {
@@ -154,8 +410,13 @@ function scoreSquadRowsWithProjections(
 		}
 		const projection = getProjection(row);
 		const status = liveStatus(row);
+		const overrideMinutes = minutesOverrides?.get(row.pick.element);
+		const overriddenAvailable =
+			overrideMinutes !== undefined &&
+			Number.isFinite(overrideMinutes) &&
+			overrideMinutes > 0;
 		const isAvailable =
-			!isUnavailableStatus(status) &&
+			(overriddenAvailable || !isUnavailableStatus(status)) &&
 			(allowNextGwBlank || !hasBlankNextGw(row, nextGw));
 		const positionEligible = metric === "points" || position !== "GK";
 		const captainEligible =
@@ -205,10 +466,12 @@ export function solveBestLineupWithProjections(
 		captainBonusMultiplier = 1,
 		includeBench = false,
 		allowNextGwBlank = false,
+		minutesOverrides,
 	}: {
 		captainBonusMultiplier?: number;
 		includeBench?: boolean;
 		allowNextGwBlank?: boolean;
+		minutesOverrides?: MinutesOverrides;
 	} = {},
 ): LineupProjection {
 	if (rows.length === 0) {
@@ -220,6 +483,7 @@ export function solveBestLineupWithProjections(
 		metric,
 		getProjection,
 		allowNextGwBlank,
+		minutesOverrides,
 	);
 	if (scored.every(({ projection }) => projection === null)) {
 		return { total: null, captain: null };
@@ -374,14 +638,31 @@ export function solveSplitLineup(
 	rows: readonly SquadInsightRow[],
 	nextGw: number | null,
 	effectiveHorizon: PlannerHorizon,
-	gw1Options: { captainBonusMultiplier?: number; includeBench?: boolean },
+	gw1Options: {
+		captainBonusMultiplier?: number;
+		includeBench?: boolean;
+		minutesOverrides?: MinutesOverrides;
+		isLiveAvailabilityDiscounted?: boolean;
+	},
 ): {
 	gw1: LineupProjection;
 	remaining: LineupProjection;
 	combined: SplitLineupProjection;
 } {
+	const {
+		minutesOverrides,
+		isLiveAvailabilityDiscounted = true,
+		...gw1LineupOptions
+	} = gw1Options;
 	const getGw1Projection = (row: SquadInsightRow): number | null =>
-		effectiveProjection(row, nextGw, "points");
+		horizonProjection(
+			row,
+			nextGw,
+			"points",
+			1,
+			minutesOverrides,
+			isLiveAvailabilityDiscounted,
+		);
 	const getRemainingProjection = (row: SquadInsightRow): number | null => {
 		const gw1Proj = getGw1Projection(row);
 		const horizonProj = horizonProjection(
@@ -389,6 +670,8 @@ export function solveSplitLineup(
 			nextGw,
 			"points",
 			effectiveHorizon,
+			minutesOverrides,
+			isLiveAvailabilityDiscounted,
 		);
 		if (horizonProj === null || gw1Proj === null) {
 			return null;
@@ -400,7 +683,7 @@ export function solveSplitLineup(
 		nextGw,
 		"points",
 		getGw1Projection,
-		{ ...gw1Options, allowNextGwBlank: false },
+		{ ...gw1LineupOptions, allowNextGwBlank: false, minutesOverrides },
 	);
 	const remaining = solveBestLineupWithProjections(
 		rows,
@@ -411,6 +694,7 @@ export function solveSplitLineup(
 			captainBonusMultiplier: 1,
 			includeBench: false,
 			allowNextGwBlank: true,
+			minutesOverrides,
 		},
 	);
 	return { gw1, remaining, combined: combineSplitLineups(gw1, remaining) };
@@ -428,21 +712,34 @@ export function bestLineupProjection(
 		captainBonusMultiplier = 1,
 		includeBench = false,
 		horizon = DEFAULT_PLANNER_HORIZON,
+		minutesOverrides,
+		isLiveAvailabilityDiscounted = true,
 	}: {
 		captainBonusMultiplier?: number;
 		includeBench?: boolean;
 		horizon?: PlannerHorizon;
+		minutesOverrides?: MinutesOverrides;
+		isLiveAvailabilityDiscounted?: boolean;
 	} = {},
 ): LineupProjection {
 	return solveBestLineupWithProjections(
 		rows,
 		nextGw,
 		metric,
-		(row) => horizonProjection(row, nextGw, metric, horizon),
+		(row) =>
+			horizonProjection(
+				row,
+				nextGw,
+				metric,
+				horizon,
+				minutesOverrides,
+				isLiveAvailabilityDiscounted,
+			),
 		{
 			captainBonusMultiplier,
 			includeBench,
 			allowNextGwBlank: horizon > 1,
+			minutesOverrides,
 		},
 	);
 }

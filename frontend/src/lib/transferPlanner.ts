@@ -18,6 +18,7 @@ import {
 	DEFAULT_PLANNER_HORIZON,
 	hasMultiGwPoints,
 	horizonProjection,
+	type MinutesOverrides,
 	type PlannerCaptain,
 	type PlannerHorizon,
 	type SplitLineupProjection,
@@ -31,12 +32,19 @@ import {
 } from "./transferPlannerStorage";
 
 export {
+	type ApplyMinutesOverrideOptions,
+	applyMinutesOverride,
+	type BaselineMinutesInfo,
 	bestLineupProjection,
 	bestStartingXiTotal,
 	DEFAULT_PLANNER_HORIZON,
+	getBaselineMinutesInfo,
 	horizonProjection,
 	isPlannerHorizon,
 	type LineupProjection,
+	MINUTES_OVERRIDE_MAX,
+	MINUTES_OVERRIDE_MIN,
+	type MinutesOverrides,
 	PLANNER_HORIZONS,
 	type PlannerCaptain,
 	type PlannerHorizon,
@@ -48,9 +56,12 @@ export {
 	type LoadedTransferPlan,
 	loadTransferPlan,
 	MAX_CHIP_TRANSFERS,
+	MAX_MINUTES_OVERRIDES,
+	normaliseMinutesOverride,
 	normaliseSellingPriceOverride,
 	type PersistedTransferPlan,
 	type PlannerChip,
+	sanitiseMinutesOverrides,
 	saveTransferPlan,
 	setTransferSellingPriceOverride,
 	type TransferDraft,
@@ -248,6 +259,8 @@ export function compareTransferScenarios({
 	chip = "none",
 	chipsRemaining = null,
 	horizon = DEFAULT_PLANNER_HORIZON,
+	minutesOverrides,
+	isLiveAvailabilityDiscounted = true,
 }: {
 	squadRows: readonly SquadInsightRow[];
 	transfers: readonly PlannedTransfer[];
@@ -257,6 +270,8 @@ export function compareTransferScenarios({
 	chip?: PlannerChip;
 	chipsRemaining?: readonly FplChipAvailability[] | null;
 	horizon?: PlannerHorizon;
+	minutesOverrides?: MinutesOverrides;
+	isLiveAvailabilityDiscounted?: boolean;
 }): ScenarioComparison {
 	const allCandidateRows = [
 		...squadRows,
@@ -304,11 +319,15 @@ export function compareTransferScenarios({
 		? solveSplitLineup(squadRows, nextGw, effectiveHorizon, {
 				captainBonusMultiplier: 1,
 				includeBench: false,
+				minutesOverrides,
+				isLiveAvailabilityDiscounted,
 			}).combined
 		: bestLineupProjection(squadRows, nextGw, metric, {
 				captainBonusMultiplier: 1,
 				includeBench: false,
 				horizon: effectiveHorizon,
+				minutesOverrides,
+				isLiveAvailabilityDiscounted,
 			});
 	const roll: TransferScenario = {
 		transferCount: 0,
@@ -354,6 +373,8 @@ export function compareTransferScenarios({
 			{
 				captainBonusMultiplier: 1,
 				includeBench: true,
+				minutesOverrides,
+				isLiveAvailabilityDiscounted,
 			},
 		);
 		projectedTotal = plannedSplit.combined.total;
@@ -372,6 +393,8 @@ export function compareTransferScenarios({
 			{
 				captainBonusMultiplier: 2,
 				includeBench: false,
+				minutesOverrides,
+				isLiveAvailabilityDiscounted,
 			},
 		);
 		projectedTotal = plannedSplit.combined.total;
@@ -399,6 +422,8 @@ export function compareTransferScenarios({
 			captainBonusMultiplier: 1,
 			includeBench: false,
 			horizon: effectiveHorizon,
+			minutesOverrides,
+			isLiveAvailabilityDiscounted,
 		});
 		projectedTotal = plannedLineup.total;
 		plannedCaptain = plannedLineup.captain;
@@ -410,6 +435,8 @@ export function compareTransferScenarios({
 			captainBonusMultiplier: chip === "3xc" ? 2 : 1,
 			includeBench: chip === "bboost",
 			horizon: effectiveHorizon,
+			minutesOverrides,
+			isLiveAvailabilityDiscounted,
 		});
 		projectedTotal = plannedLineup.total;
 		plannedCaptain = plannedLineup.captain;
@@ -450,7 +477,14 @@ export function compareTransferScenarios({
 			);
 		}
 		if (
-			horizonProjection(incoming, nextGw, metric, effectiveHorizon) === null
+			horizonProjection(
+				incoming,
+				nextGw,
+				metric,
+				effectiveHorizon,
+				minutesOverrides,
+				isLiveAvailabilityDiscounted,
+			) === null
 		) {
 			notes.push(
 				`${playerName(incoming)} has no projection, so counts as zero.`,
