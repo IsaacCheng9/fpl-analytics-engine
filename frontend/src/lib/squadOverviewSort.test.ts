@@ -22,6 +22,7 @@ import {
 	squadAriaSort,
 	squadRowExpectedPoints,
 	squadRowExpectedPointsPerMillion,
+	squadRowHorizonExpectedPoints,
 } from "./squadOverviewSort";
 
 function makePick(
@@ -250,6 +251,8 @@ describe("squadOverviewSort", () => {
 			"price",
 			"expected_points",
 			"expected_points_per_million",
+			"expected_points_3gw",
+			"expected_points_5gw",
 			"projected_xgi",
 			"est_xgi90",
 			"window_xgi90",
@@ -537,6 +540,68 @@ describe("squadOverviewSort", () => {
 						squadPosition: 6,
 						current: { price: 5.0 },
 						form: { expected_points: 5.0, expected_points_gw: 11 },
+					}),
+				],
+			},
+			{
+				column: "expected_points_3gw",
+				makeRows: () => [
+					makeRow({
+						element: 1,
+						squadPosition: 1,
+						form: { expected_points_3gw: null, expected_points_gw: 11 },
+					}),
+					makeRow({
+						element: 2,
+						squadPosition: 2,
+						form: { expected_points_3gw: Number.NaN, expected_points_gw: 11 },
+					}),
+					makeRow({ element: 3, squadPosition: 3, form: null }),
+					makeRow({
+						element: 4,
+						squadPosition: 4,
+						form: { expected_points_3gw: 14.2, expected_points_gw: 11 },
+					}),
+					makeRow({
+						element: 5,
+						squadPosition: 5,
+						form: { expected_points_3gw: 0.0, expected_points_gw: 11 },
+					}),
+					makeRow({
+						element: 6,
+						squadPosition: 6,
+						form: { expected_points_3gw: 22.8, expected_points_gw: 11 },
+					}),
+				],
+			},
+			{
+				column: "expected_points_5gw",
+				makeRows: () => [
+					makeRow({
+						element: 1,
+						squadPosition: 1,
+						form: { expected_points_5gw: null, expected_points_gw: 11 },
+					}),
+					makeRow({
+						element: 2,
+						squadPosition: 2,
+						form: { expected_points_5gw: Number.NaN, expected_points_gw: 11 },
+					}),
+					makeRow({ element: 3, squadPosition: 3, form: null }),
+					makeRow({
+						element: 4,
+						squadPosition: 4,
+						form: { expected_points_5gw: 24.0, expected_points_gw: 11 },
+					}),
+					makeRow({
+						element: 5,
+						squadPosition: 5,
+						form: { expected_points_5gw: 0.0, expected_points_gw: 11 },
+					}),
+					makeRow({
+						element: 6,
+						squadPosition: 6,
+						form: { expected_points_5gw: 36.5, expected_points_gw: 11 },
 					}),
 				],
 			},
@@ -1263,5 +1328,223 @@ describe("squadOverviewSort", () => {
 			{ nextGw: null, projectionGw: 11 },
 		);
 		expect(sorted.map((row) => row.pick.element)).toEqual([1, 3]);
+	});
+
+	test("computes squadRowHorizonExpectedPoints consistently with availability, GW1 blanks, stale GW gating, and season end", () => {
+		const healthy = makeRow({
+			element: 1,
+			current: { status: "a" },
+			form: {
+				expected_points_gw: 11,
+				expected_points_3gw: 19.5,
+				expected_points_5gw: 31.2,
+			},
+		});
+		expect(squadRowHorizonExpectedPoints(healthy, 11, 3)).toBe(19.5);
+		expect(squadRowHorizonExpectedPoints(healthy, 11, 5)).toBe(31.2);
+
+		// Unavailable players with a present horizon field project 0 (via current or form fallback).
+		const injured = makeRow({
+			element: 2,
+			current: { status: "i" },
+			form: {
+				expected_points_gw: 11,
+				expected_points_3gw: 18.0,
+				expected_points_5gw: 28.0,
+			},
+		});
+		expect(squadRowHorizonExpectedPoints(injured, 11, 3)).toBe(0);
+		expect(squadRowHorizonExpectedPoints(injured, 11, 5)).toBe(0);
+
+		const suspendedFormOnly = makeRow({
+			element: 3,
+			current: null,
+			form: {
+				status: "s",
+				expected_points_gw: 11,
+				expected_points_3gw: 12.0,
+				expected_points_5gw: 20.0,
+			},
+		});
+		expect(squadRowHorizonExpectedPoints(suspendedFormOnly, 11, 3)).toBe(0);
+		expect(squadRowHorizonExpectedPoints(suspendedFormOnly, 11, 5)).toBe(0);
+
+		// Doubtful players with a 0% chance of playing project 0 (via current or form fallback),
+		// while non-zero doubtful chances preserve the underlying horizon projection.
+		const doubtfulZeroCurrent = makeRow({
+			element: 31,
+			current: { status: "d", chance_of_playing_next_round: 0 },
+			form: {
+				expected_points_gw: 11,
+				expected_points_3gw: 16.5,
+				expected_points_5gw: 26.5,
+			},
+		});
+		expect(squadRowHorizonExpectedPoints(doubtfulZeroCurrent, 11, 3)).toBe(0);
+		expect(squadRowHorizonExpectedPoints(doubtfulZeroCurrent, 11, 5)).toBe(0);
+
+		const doubtfulZeroFormOnly = makeRow({
+			element: 32,
+			current: null,
+			form: {
+				status: "d",
+				chance_of_playing_next_round: 0,
+				expected_points_gw: 11,
+				expected_points_3gw: 14.0,
+				expected_points_5gw: 22.0,
+			},
+		});
+		expect(squadRowHorizonExpectedPoints(doubtfulZeroFormOnly, 11, 3)).toBe(0);
+		expect(squadRowHorizonExpectedPoints(doubtfulZeroFormOnly, 11, 5)).toBe(0);
+
+		const doubtfulFifty = makeRow({
+			element: 33,
+			current: { status: "d", chance_of_playing_next_round: 50 },
+			form: {
+				expected_points_gw: 11,
+				expected_points_3gw: 14.0,
+				expected_points_5gw: 22.0,
+			},
+		});
+		expect(squadRowHorizonExpectedPoints(doubtfulFifty, 11, 3)).toBe(14.0);
+		expect(squadRowHorizonExpectedPoints(doubtfulFifty, 11, 5)).toBe(22.0);
+
+		// Missing underlying horizon value returns null even when unavailable.
+		const injuredMissing = makeRow({
+			element: 4,
+			current: { status: "i" },
+			form: {
+				expected_points_gw: 11,
+				expected_points_3gw: null,
+				expected_points_5gw: undefined,
+			},
+		});
+		expect(squadRowHorizonExpectedPoints(injuredMissing, 11, 3)).toBeNull();
+		expect(squadRowHorizonExpectedPoints(injuredMissing, 11, 5)).toBeNull();
+
+		// Single-player GW1 blank carries expected_points_gw = projectionGw and
+		// expected_points = 0 while preserving later-window horizon totals.
+		const singlePlayerBlank = makeRow({
+			element: 51,
+			current: {
+				status: "a",
+				next_fixture_gw: 12,
+				next_fixtures: [makeFixture(12, 2), makeFixture(13, 2)],
+			},
+			form: {
+				as_of_gw: 10,
+				expected_points: 0,
+				expected_points_gw: 11,
+				expected_points_3gw: 12.4,
+				expected_points_5gw: 21.0,
+			},
+		});
+		expect(squadRowExpectedPoints(singlePlayerBlank, 11)).toBe(0);
+		expect(squadRowHorizonExpectedPoints(singlePlayerBlank, 11, 3)).toBe(12.4);
+		expect(squadRowHorizonExpectedPoints(singlePlayerBlank, 11, 5)).toBe(21.0);
+
+		// Whole-round blank (expected_points_gw: null) preserves later-window points
+		// when as_of_gw + 1 === projectionGw, and suppresses stale historical rows.
+		const wholeRoundBlank = makeRow({
+			element: 52,
+			current: {
+				status: "a",
+				next_fixture_gw: 7,
+				next_fixtures: [makeFixture(7, 2), makeFixture(8, 2)],
+			},
+			form: {
+				as_of_gw: 5,
+				expected_points: null,
+				expected_points_gw: null,
+				expected_points_3gw: 11.7,
+				expected_points_5gw: 17.6,
+			},
+		});
+		expect(squadRowHorizonExpectedPoints(wholeRoundBlank, 6, 3)).toBe(11.7);
+		expect(squadRowHorizonExpectedPoints(wholeRoundBlank, 6, 5)).toBe(17.6);
+
+		const staleWholeRoundBlank = makeRow({
+			element: 53,
+			current: { status: "a" },
+			form: {
+				as_of_gw: 4,
+				expected_points: null,
+				expected_points_gw: null,
+				expected_points_3gw: 5.9,
+				expected_points_5gw: 11.7,
+			},
+		});
+		expect(
+			squadRowHorizonExpectedPoints(staleWholeRoundBlank, 6, 3),
+		).toBeNull();
+		expect(
+			squadRowHorizonExpectedPoints(staleWholeRoundBlank, 6, 5),
+		).toBeNull();
+
+		// Whole-round blank in GW11 (as_of_gw: 10) preserves later-window points.
+		const gw1BlankLaterPopulated = makeRow({
+			element: 5,
+			current: {
+				status: "a",
+				next_fixture_gw: 12,
+				next_fixtures: [makeFixture(12, 2), makeFixture(13, 2)],
+			},
+			form: {
+				as_of_gw: 10,
+				expected_points: null,
+				expected_points_gw: null,
+				expected_points_3gw: 11.4,
+				expected_points_5gw: 22.6,
+			},
+		});
+		expect(squadRowHorizonExpectedPoints(gw1BlankLaterPopulated, 11, 3)).toBe(
+			11.4,
+		);
+		expect(squadRowHorizonExpectedPoints(gw1BlankLaterPopulated, 11, 5)).toBe(
+			22.6,
+		);
+
+		// Null expected_points_gw still zeroes out unavailable players in the same
+		// window and stays null once the season ends.
+		const gw1BlankInjured = makeRow({
+			element: 6,
+			current: { status: "i" },
+			form: {
+				as_of_gw: 10,
+				expected_points_gw: null,
+				expected_points_3gw: 11.4,
+				expected_points_5gw: 22.6,
+			},
+		});
+		expect(squadRowHorizonExpectedPoints(gw1BlankInjured, 11, 3)).toBe(0);
+		expect(squadRowHorizonExpectedPoints(gw1BlankInjured, 39, 3)).toBeNull();
+		expect(
+			squadRowHorizonExpectedPoints(gw1BlankLaterPopulated, 39, 3),
+		).toBeNull();
+
+		// Stale expected_points_gw returns null even for healthy or injured rows.
+		expect(squadRowHorizonExpectedPoints(healthy, 12, 3)).toBeNull();
+		expect(squadRowHorizonExpectedPoints(healthy, 12, 5)).toBeNull();
+		expect(squadRowHorizonExpectedPoints(injured, 12, 3)).toBeNull();
+
+		// Season over (GW39) or unknown projectionGw (null) returns null.
+		expect(squadRowHorizonExpectedPoints(healthy, 39, 3)).toBeNull();
+		expect(squadRowHorizonExpectedPoints(healthy, 39, 5)).toBeNull();
+		expect(squadRowHorizonExpectedPoints(healthy, null, 3)).toBeNull();
+		expect(squadRowHorizonExpectedPoints(healthy, null, 5)).toBeNull();
+
+		// Context projectionGw overrides null nextGw when sorting 3-GW and 5-GW xPts.
+		const sorted3 = sortSquadOverviewRows(
+			[injuredMissing, injured, gw1BlankLaterPopulated, healthy],
+			{ column: "expected_points_3gw", direction: "desc" },
+			{ nextGw: null, projectionGw: 11 },
+		);
+		expect(sorted3.map((row) => row.pick.element)).toEqual([1, 5, 2, 4]);
+		const sorted5 = sortSquadOverviewRows(
+			[injuredMissing, injured, gw1BlankLaterPopulated, healthy],
+			{ column: "expected_points_5gw", direction: "asc" },
+			{ nextGw: null, projectionGw: 11 },
+		);
+		expect(sorted5.map((row) => row.pick.element)).toEqual([2, 5, 1, 4]);
 	});
 });

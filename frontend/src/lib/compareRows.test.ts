@@ -508,6 +508,8 @@ describe("buildCompareRows", () => {
 				price: 12.5,
 				expected_points: 7.5,
 				expected_points_gw: 11,
+				expected_points_3gw: 21.4,
+				expected_points_5gw: 32.0,
 			}),
 		});
 		const right = makeSide({
@@ -516,6 +518,8 @@ describe("buildCompareRows", () => {
 				price: 5.0,
 				expected_points: 5.0,
 				expected_points_gw: 11,
+				expected_points_3gw: 16.0,
+				expected_points_5gw: 34.5,
 			}),
 		});
 
@@ -524,6 +528,8 @@ describe("buildCompareRows", () => {
 		expect(projectionRows.map((row) => row.label)).toEqual([
 			"Expected Points (GW11)",
 			"Expected Points Per \u00a3m",
+			"Expected Points (3 GW)",
+			"Expected Points (5 GW)",
 			"Projected xGI",
 			"Projected Mins",
 			"Est. xGI Per 90",
@@ -531,10 +537,18 @@ describe("buildCompareRows", () => {
 
 		const xptsRow = projectionRows[0];
 		const xptsPerMRow = projectionRows[1];
+		const xpts3gwRow = projectionRows[2];
+		const xpts5gwRow = projectionRows[3];
 		expect(xptsRow).toMatchObject({ left: "7.5", right: "5.0" });
 		expect(winningSide(xptsRow)).toBe("left");
 		expect(xptsPerMRow).toMatchObject({ left: "0.60", right: "1.00" });
 		expect(winningSide(xptsPerMRow)).toBe("right");
+		expect(xpts3gwRow).toMatchObject({ left: "21.4", right: "16.0" });
+		expect(xpts3gwRow.tooltip).toMatch(/next 3 gameweeks/i);
+		expect(winningSide(xpts3gwRow)).toBe("left");
+		expect(xpts5gwRow).toMatchObject({ left: "32.0", right: "34.5" });
+		expect(xpts5gwRow.tooltip).toMatch(/next 5 gameweeks/i);
+		expect(winningSide(xpts5gwRow)).toBe("right");
 
 		// Single-sided GW still labels GW11 and avoids picking a winner against "-".
 		const oneSided = buildCompareRows(left, makeSide(), 5, 10, 10).filter(
@@ -552,14 +566,29 @@ describe("buildCompareRows", () => {
 			right: "-",
 		});
 		expect(winningSide(oneSided[1])).toBeNull();
+		expect(oneSided[2]).toMatchObject({
+			label: "Expected Points (3 GW)",
+			left: "21.4",
+			right: "-",
+		});
+		expect(winningSide(oneSided[2])).toBeNull();
+		expect(oneSided[3]).toMatchObject({
+			label: "Expected Points (5 GW)",
+			left: "32.0",
+			right: "-",
+		});
+		expect(winningSide(oneSided[3])).toBeNull();
 
-		// Mismatched expected_points_gw falls back to plain "Expected Points".
+		// Mismatched expected_points_gw falls back to plain "Expected Points"
+		// while still preserving 3-GW and 5-GW expected points, winners, and tooltips.
 		const mismatchedRight = makeSide({
 			form: makeForm({
 				as_of_gw: 10,
 				price: 5.0,
 				expected_points: 5.0,
 				expected_points_gw: 12,
+				expected_points_3gw: 18.2,
+				expected_points_5gw: 35.1,
 			}),
 		});
 		const mismatchedRows = buildCompareRows(
@@ -570,6 +599,20 @@ describe("buildCompareRows", () => {
 			10,
 		).filter((row) => row.section === "Projection");
 		expect(mismatchedRows[0].label).toBe("Expected Points");
+		expect(mismatchedRows[2]).toMatchObject({
+			label: "Expected Points (3 GW)",
+			left: "21.4",
+			right: "18.2",
+		});
+		expect(mismatchedRows[2].tooltip).toMatch(/next 3 gameweeks/i);
+		expect(winningSide(mismatchedRows[2])).toBe("left");
+		expect(mismatchedRows[3]).toMatchObject({
+			label: "Expected Points (5 GW)",
+			left: "32.0",
+			right: "35.1",
+		});
+		expect(mismatchedRows[3].tooltip).toMatch(/next 5 gameweeks/i);
+		expect(winningSide(mismatchedRows[3])).toBe("right");
 
 		// Stale form (as_of_gw !== comparisonGw) never leaks expected_points or GW.
 		const staleRows = buildCompareRows(left, right, 5, 5, 10).filter(
@@ -585,6 +628,18 @@ describe("buildCompareRows", () => {
 			left: "-",
 			right: "-",
 		});
+		expect(staleRows[2]).toMatchObject({
+			label: "Expected Points (3 GW)",
+			left: "-",
+			right: "-",
+		});
+		expect(winningSide(staleRows[2])).toBeNull();
+		expect(staleRows[3]).toMatchObject({
+			label: "Expected Points (5 GW)",
+			left: "-",
+			right: "-",
+		});
+		expect(winningSide(staleRows[3])).toBeNull();
 
 		// Zero price yields "-" for Expected Points per million while keeping Expected Points.
 		const zeroPriceLeft = makeSide({

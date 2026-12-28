@@ -3837,6 +3837,8 @@ describe("SquadInspection", () => {
 			"FDR",
 			"xPts",
 			"xPts/\u00a3m",
+			"3-GW xPts",
+			"5-GW xPts",
 			"Projected xGI",
 			"Est. xGI/90",
 			"Window xGI/90",
@@ -4599,15 +4601,25 @@ describe("SquadInspection", () => {
 			const xptsPerMIdx = headers.findIndex(
 				(h) => h.textContent === "xPts/\u00a3m",
 			);
+			const xpts3gwIdx = headers.findIndex(
+				(h) => h.textContent === "3-GW xPts",
+			);
+			const xpts5gwIdx = headers.findIndex(
+				(h) => h.textContent === "5-GW xPts",
+			);
 			const fdrIdx = headers.findIndex((h) => h.textContent === "FDR");
 			const projXgiIdx = headers.findIndex(
 				(h) => h.textContent === "Projected xGI",
 			);
 			expect(xptsIdx).toBe(fdrIdx + 1);
 			expect(xptsPerMIdx).toBe(xptsIdx + 1);
-			expect(projXgiIdx).toBe(xptsPerMIdx + 1);
+			expect(xpts3gwIdx).toBe(xptsPerMIdx + 1);
+			expect(xpts5gwIdx).toBe(xpts3gwIdx + 1);
+			expect(projXgiIdx).toBe(xpts5gwIdx + 1);
 			expect(headers[xptsIdx]).toHaveAttribute("title");
 			expect(headers[xptsPerMIdx]).toHaveAttribute("title");
+			expect(headers[xpts3gwIdx]).toHaveAttribute("title");
+			expect(headers[xpts5gwIdx]).toHaveAttribute("title");
 
 			const cellText = (name: string, colIdx: number) => {
 				const row = within(squadTable)
@@ -4841,6 +4853,452 @@ describe("SquadInspection", () => {
 				/>,
 			);
 			expect(xptsCell("Salah")).not.toHaveAttribute("title");
+		});
+
+		test("renders and sorts 3-GW xPts and 5-GW xPts consistently with availability, GW1 blanks, stale GW gating, and season end", () => {
+			const horizonPicks: FplTeamPick[] = [
+				makePick({
+					element: 1,
+					web_name: "Salah",
+					position: "MID",
+					squad_position: 1,
+					is_starting: true,
+				}),
+				makePick({
+					element: 2,
+					web_name: "Gw1Blank",
+					position: "MID",
+					squad_position: 2,
+					is_starting: true,
+				}),
+				makePick({
+					element: 3,
+					web_name: "InjuredStar",
+					position: "FWD",
+					squad_position: 3,
+					is_starting: true,
+				}),
+				makePick({
+					element: 4,
+					web_name: "StaleGw",
+					position: "DEF",
+					squad_position: 4,
+					is_starting: true,
+				}),
+				makePick({
+					element: 12,
+					web_name: "BenchGood",
+					position: "DEF",
+					squad_position: 12,
+					multiplier: 0,
+					is_starting: false,
+				}),
+				makePick({
+					element: 13,
+					web_name: "BenchMissing",
+					position: "MID",
+					squad_position: 13,
+					multiplier: 0,
+					is_starting: false,
+				}),
+			];
+			const horizonCurrent: CurrentPlayerContext[] = [
+				makeCurrent({
+					element: 1,
+					web_name: "Salah",
+					position: "MID",
+					price: 12.5,
+				}),
+				makeCurrent({
+					element: 2,
+					web_name: "Gw1Blank",
+					position: "MID",
+					price: 7.5,
+					next_fixture_gw: 12,
+					next_fixtures: [
+						{
+							gw: 12,
+							opponent_name: "Chelsea",
+							opponent_short_name: "CHE",
+							was_home: true,
+							fdr: 3,
+						},
+					],
+				}),
+				makeCurrent({
+					element: 3,
+					web_name: "InjuredStar",
+					position: "FWD",
+					price: 9.0,
+					status: "i",
+				}),
+				makeCurrent({
+					element: 4,
+					web_name: "StaleGw",
+					position: "DEF",
+					price: 5.0,
+				}),
+				makeCurrent({
+					element: 12,
+					web_name: "BenchGood",
+					position: "DEF",
+					price: 4.5,
+				}),
+				makeCurrent({
+					element: 13,
+					web_name: "BenchMissing",
+					position: "MID",
+					price: 5.5,
+				}),
+			];
+			const horizonForm: FormPlayer[] = [
+				makeForm({
+					element: 1,
+					web_name: "Salah",
+					expected_points: 7.5,
+					expected_points_gw: 11,
+					expected_points_3gw: 18.4,
+					expected_points_5gw: 28.0,
+				}),
+				makeForm({
+					element: 2,
+					web_name: "Gw1Blank",
+					expected_points: null,
+					expected_points_gw: null,
+					expected_points_3gw: 12.2,
+					expected_points_5gw: 30.5,
+				}),
+				makeForm({
+					element: 3,
+					web_name: "InjuredStar",
+					position: "FWD",
+					expected_points: 8.5,
+					expected_points_gw: 11,
+					expected_points_3gw: 22.0,
+					expected_points_5gw: 35.0,
+					status: "i",
+				}),
+				makeForm({
+					element: 4,
+					web_name: "StaleGw",
+					position: "DEF",
+					expected_points: 5.0,
+					expected_points_gw: 10,
+					expected_points_3gw: 15.0,
+					expected_points_5gw: 25.0,
+				}),
+				makeForm({
+					element: 12,
+					web_name: "BenchGood",
+					position: "DEF",
+					expected_points: 4.5,
+					expected_points_gw: 11,
+					expected_points_3gw: 13.1,
+					expected_points_5gw: 21.4,
+				}),
+				makeForm({
+					element: 13,
+					web_name: "BenchMissing",
+					position: "MID",
+					expected_points: 4.0,
+					expected_points_gw: 11,
+					expected_points_3gw: null,
+					expected_points_5gw: null,
+				}),
+			];
+
+			// Omit nextGw prop so anchorGw is null while planningGw resolves to 11.
+			const { rerender } = render(
+				<SquadInspection
+					picks={horizonPicks}
+					formPlayers={horizonForm}
+					currentPlayers={horizonCurrent}
+					defconPlayers={[]}
+					window={5}
+					asOfGw={10}
+					latestGw={10}
+					loading={false}
+					error={false}
+					onPlayerClick={() => {}}
+					onFindReplacement={() => {}}
+				/>,
+			);
+
+			const squadTable = screen
+				.getByRole("rowgroup", { name: "Starting XI" })
+				.closest("table") as HTMLElement;
+			const headers = within(squadTable).getAllByRole("columnheader");
+			const col3Idx = headers.findIndex((h) => h.textContent === "3-GW xPts");
+			const col5Idx = headers.findIndex((h) => h.textContent === "5-GW xPts");
+			expect(headers[col3Idx]).toHaveClass("text-right");
+			expect(headers[col5Idx]).toHaveClass("text-right");
+
+			const cellFor = (name: string, colIdx: number) => {
+				const row = within(squadTable)
+					.getByRole("button", { name })
+					.closest("tr") as HTMLElement;
+				return within(row).getAllByRole("cell")[colIdx];
+			};
+
+			expect(cellFor("Salah", col3Idx)).toHaveTextContent("18.4");
+			expect(cellFor("Salah", col3Idx)).toHaveClass(
+				"text-right",
+				"tabular-nums",
+			);
+			expect(cellFor("Salah", col5Idx)).toHaveTextContent("28.0");
+			expect(cellFor("Salah", col5Idx)).toHaveClass(
+				"text-right",
+				"tabular-nums",
+			);
+			expect(cellFor("Gw1Blank", col3Idx)).toHaveTextContent("12.2");
+			expect(cellFor("Gw1Blank", col5Idx)).toHaveTextContent("30.5");
+			expect(cellFor("InjuredStar", col3Idx)).toHaveTextContent("0.0");
+			expect(cellFor("InjuredStar", col5Idx)).toHaveTextContent("0.0");
+			expect(cellFor("StaleGw", col3Idx)).toHaveTextContent("-");
+			expect(cellFor("StaleGw", col5Idx)).toHaveTextContent("-");
+			expect(cellFor("BenchGood", col3Idx)).toHaveTextContent("13.1");
+			expect(cellFor("BenchGood", col5Idx)).toHaveTextContent("21.4");
+			expect(cellFor("BenchMissing", col3Idx)).toHaveTextContent("-");
+			expect(cellFor("BenchMissing", col5Idx)).toHaveTextContent("-");
+
+			// Sort by 3-GW xPts desc then asc: StaleGw (null) stays last in both directions.
+			const col3Button = within(headers[col3Idx]).getByRole("button", {
+				name: "3-GW xPts",
+			});
+			fireEvent.click(col3Button);
+			expect(sectionNames("Starting XI")).toEqual([
+				"Salah",
+				"Gw1Blank",
+				"InjuredStar",
+				"StaleGw",
+			]);
+			expect(sectionNames("Bench")).toEqual(["BenchGood", "BenchMissing"]);
+
+			fireEvent.click(col3Button);
+			expect(sectionNames("Starting XI")).toEqual([
+				"InjuredStar",
+				"Gw1Blank",
+				"Salah",
+				"StaleGw",
+			]);
+
+			// Sort by 5-GW xPts desc: Gw1Blank (30.5) beats Salah (28.0), InjuredStar (0.0), StaleGw (-).
+			const col5Button = within(headers[col5Idx]).getByRole("button", {
+				name: "5-GW xPts",
+			});
+			fireEvent.click(col5Button);
+			expect(sectionNames("Starting XI")).toEqual([
+				"Gw1Blank",
+				"Salah",
+				"InjuredStar",
+				"StaleGw",
+			]);
+			expect(sectionNames("Bench")).toEqual(["BenchGood", "BenchMissing"]);
+
+			// Post-season hides 3-GW and 5-GW xPts as "-".
+			rerender(
+				<SquadInspection
+					picks={horizonPicks}
+					formPlayers={horizonForm}
+					currentPlayers={horizonCurrent}
+					defconPlayers={[]}
+					window={5}
+					asOfGw={38}
+					latestGw={38}
+					nextGw={null}
+					loading={false}
+					error={false}
+					onPlayerClick={() => {}}
+					onFindReplacement={() => {}}
+				/>,
+			);
+			expect(cellFor("Salah", col3Idx)).toHaveTextContent("-");
+			expect(cellFor("Salah", col5Idx)).toHaveTextContent("-");
+			expect(cellFor("Gw1Blank", col3Idx)).toHaveTextContent("-");
+			expect(cellFor("InjuredStar", col3Idx)).toHaveTextContent("-");
+		});
+
+		test("gates null-GW horizon rows on as_of_gw and zeroes doubtful players with 0% chance", () => {
+			const edgePicks: FplTeamPick[] = [
+				makePick({
+					element: 1,
+					web_name: "WholeRoundBlank",
+					position: "MID",
+					squad_position: 1,
+					is_starting: true,
+				}),
+				makePick({
+					element: 2,
+					web_name: "StaleNullGw",
+					position: "MID",
+					squad_position: 2,
+					is_starting: true,
+				}),
+				makePick({
+					element: 3,
+					web_name: "SinglePlayerBlank",
+					position: "FWD",
+					squad_position: 3,
+					is_starting: true,
+				}),
+				makePick({
+					element: 4,
+					web_name: "DoubtfulZeroCurrent",
+					position: "MID",
+					squad_position: 4,
+					is_starting: true,
+				}),
+				makePick({
+					element: 5,
+					web_name: "DoubtfulZeroForm",
+					position: "DEF",
+					squad_position: 5,
+					is_starting: true,
+				}),
+			];
+			const edgeCurrent: CurrentPlayerContext[] = [
+				makeCurrent({
+					element: 1,
+					web_name: "WholeRoundBlank",
+					position: "MID",
+					next_fixture_gw: 7,
+					next_fixtures: [
+						{
+							gw: 7,
+							opponent_name: "Everton",
+							opponent_short_name: "EVE",
+							was_home: true,
+							fdr: 2,
+						},
+					],
+				}),
+				makeCurrent({
+					element: 2,
+					web_name: "StaleNullGw",
+					position: "MID",
+					next_fixture_gw: 6,
+					scheduled_fixture_gws: [6],
+				}),
+				makeCurrent({
+					element: 3,
+					web_name: "SinglePlayerBlank",
+					position: "FWD",
+					next_fixture_gw: 7,
+					next_fixtures: [
+						{
+							gw: 7,
+							opponent_name: "Chelsea",
+							opponent_short_name: "CHE",
+							was_home: false,
+							fdr: 3,
+						},
+					],
+				}),
+				makeCurrent({
+					element: 4,
+					web_name: "DoubtfulZeroCurrent",
+					position: "MID",
+					status: "d",
+					chance_of_playing_next_round: 0,
+					next_fixture_gw: 6,
+					scheduled_fixture_gws: [6],
+				}),
+			];
+			const edgeForm: FormPlayer[] = [
+				makeForm({
+					element: 1,
+					web_name: "WholeRoundBlank",
+					as_of_gw: 5,
+					expected_points: null,
+					expected_points_gw: null,
+					expected_points_3gw: 11.7,
+					expected_points_5gw: 17.6,
+				}),
+				makeForm({
+					element: 2,
+					web_name: "StaleNullGw",
+					as_of_gw: 4,
+					expected_points: null,
+					expected_points_gw: null,
+					expected_points_3gw: 5.9,
+					expected_points_5gw: 11.7,
+				}),
+				makeForm({
+					element: 3,
+					web_name: "SinglePlayerBlank",
+					position: "FWD",
+					as_of_gw: 5,
+					expected_points: 0,
+					expected_points_gw: 6,
+					expected_points_3gw: 12.4,
+					expected_points_5gw: 21.0,
+				}),
+				makeForm({
+					element: 4,
+					web_name: "DoubtfulZeroCurrent",
+					position: "MID",
+					as_of_gw: 5,
+					expected_points: 6.2,
+					expected_points_gw: 6,
+					expected_points_3gw: 18.0,
+					expected_points_5gw: 29.0,
+				}),
+				makeForm({
+					element: 5,
+					web_name: "DoubtfulZeroForm",
+					position: "DEF",
+					as_of_gw: 5,
+					status: "d",
+					chance_of_playing_next_round: 0,
+					expected_points: 4.8,
+					expected_points_gw: 6,
+					expected_points_3gw: 13.5,
+					expected_points_5gw: 22.5,
+				}),
+			];
+
+			render(
+				<SquadInspection
+					picks={edgePicks}
+					formPlayers={edgeForm}
+					currentPlayers={edgeCurrent}
+					defconPlayers={[]}
+					window={5}
+					asOfGw={5}
+					latestGw={5}
+					nextGw={6}
+					loading={false}
+					error={false}
+					onPlayerClick={() => {}}
+					onFindReplacement={() => {}}
+				/>,
+			);
+
+			const squadTable = screen
+				.getByRole("rowgroup", { name: "Starting XI" })
+				.closest("table") as HTMLElement;
+			const headers = within(squadTable).getAllByRole("columnheader");
+			const xptsIdx = headers.findIndex((h) => h.textContent === "xPts");
+			const col3Idx = headers.findIndex((h) => h.textContent === "3-GW xPts");
+			const col5Idx = headers.findIndex((h) => h.textContent === "5-GW xPts");
+			const cellFor = (name: string, colIdx: number) => {
+				const row = within(squadTable)
+					.getByRole("button", { name })
+					.closest("tr") as HTMLElement;
+				return within(row).getAllByRole("cell")[colIdx];
+			};
+
+			expect(cellFor("WholeRoundBlank", col3Idx)).toHaveTextContent("11.7");
+			expect(cellFor("WholeRoundBlank", col5Idx)).toHaveTextContent("17.6");
+			expect(cellFor("StaleNullGw", col3Idx)).toHaveTextContent("-");
+			expect(cellFor("StaleNullGw", col5Idx)).toHaveTextContent("-");
+			expect(cellFor("SinglePlayerBlank", xptsIdx)).toHaveTextContent("0.0");
+			expect(cellFor("SinglePlayerBlank", col3Idx)).toHaveTextContent("12.4");
+			expect(cellFor("SinglePlayerBlank", col5Idx)).toHaveTextContent("21.0");
+			expect(cellFor("DoubtfulZeroCurrent", col3Idx)).toHaveTextContent("0.0");
+			expect(cellFor("DoubtfulZeroCurrent", col5Idx)).toHaveTextContent("0.0");
+			expect(cellFor("DoubtfulZeroForm", col3Idx)).toHaveTextContent("0.0");
+			expect(cellFor("DoubtfulZeroForm", col5Idx)).toHaveTextContent("0.0");
 		});
 	});
 });

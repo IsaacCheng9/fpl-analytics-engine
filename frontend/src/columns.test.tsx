@@ -901,7 +901,9 @@ describe("Attacking Form xPts and xPts per million columns", () => {
 		expect(idx("Projected xGI")).toBe(idx("Projected Mins") - 1);
 		expect(idx("xPts")).toBe(idx("Projected Mins") + 1);
 		expect(idx("xPts Per \u00a3m")).toBe(idx("xPts") + 1);
-		expect(idx("xPts Per \u00a3m")).toBeLessThan(idx("Est. xGI Per 90"));
+		expect(idx("xPts (3 GW)")).toBe(idx("xPts Per \u00a3m") + 1);
+		expect(idx("xPts (5 GW)")).toBe(idx("xPts (3 GW)") + 1);
+		expect(idx("xPts (5 GW)")).toBeLessThan(idx("Est. xGI Per 90"));
 
 		const xptsColumn = columns.find((col) => col.id === "expected_points");
 		expect(xptsColumn?.meta?.tooltip).toMatch(/clean sheets/i);
@@ -1116,5 +1118,128 @@ describe("Attacking Form xPts and xPts per million columns", () => {
 		expect(
 			within(xptsCellFor("MissingXpts")).getByText("-"),
 		).not.toHaveAttribute("title");
+	});
+
+	test("places xPts (3 GW) and xPts (5 GW) after xPts per million with heat shading, tooltips, and null-last sorting", () => {
+		const players = [
+			makeFormPlayer({
+				element: 1,
+				web_name: "Missing",
+				expected_points_3gw: null,
+				expected_points_5gw: null,
+			}),
+			makeFormPlayer({
+				element: 2,
+				web_name: "Salah",
+				expected_points_3gw: 21.4,
+				expected_points_5gw: 34.8,
+			}),
+			makeFormPlayer({
+				element: 3,
+				web_name: "Saka",
+				expected_points_3gw: 14.2,
+				expected_points_5gw: 26.5,
+			}),
+			makeFormPlayer({
+				element: 4,
+				web_name: "Blanking",
+				expected_points_3gw: 0,
+				expected_points_5gw: 0,
+			}),
+			makeFormPlayer({
+				element: 5,
+				web_name: "NaNVal",
+				expected_points_3gw: Number.NaN,
+				expected_points_5gw: Number.NaN,
+			}),
+		];
+		const ranges = computeRanges(players, FORM_HEAT_KEYS);
+		expect(ranges.expected_points_3gw).toEqual({ min: 0, max: 21.4 });
+		expect(ranges.expected_points_5gw).toEqual({ min: 0, max: 34.8 });
+
+		const columns = buildFormColumns(ranges, DEFAULT_ATTACKING_METRICS);
+		render(<DataTable data={players} columns={columns} />);
+
+		const headers = screen
+			.getAllByRole("columnheader")
+			.map((header) => header.textContent ?? "");
+		const idx = (prefix: string) =>
+			headers.findIndex((text) => text.startsWith(prefix));
+		const col3 = idx("xPts (3 GW)");
+		const col5 = idx("xPts (5 GW)");
+		expect(col3).toBe(idx("xPts Per \u00a3m") + 1);
+		expect(col5).toBe(col3 + 1);
+		expect(col5).toBeLessThan(idx("Est. xGI Per 90"));
+
+		const col3Def = columns.find((col) => col.id === "expected_points_3gw");
+		const col5Def = columns.find((col) => col.id === "expected_points_5gw");
+		expect(col3Def?.meta?.tooltip).toMatch(/next 3 gameweeks/i);
+		expect(col5Def?.meta?.tooltip).toMatch(/next 5 gameweeks/i);
+
+		const col3Header = screen.getAllByRole("columnheader")[col3];
+		fireEvent.click(
+			within(col3Header).getByRole("button", { name: "Show explanation" }),
+		);
+		expect(screen.getByRole("tooltip")).toHaveTextContent(/next 3 gameweeks/i);
+
+		const cellFor = (name: string, colIndex: number) => {
+			const row = screen.getByText(name).closest("tr") as HTMLElement;
+			return within(row).getAllByRole("cell")[colIndex];
+		};
+
+		expect(cellFor("Salah", col3)).toHaveTextContent("21.4");
+		expect(cellFor("Salah", col5)).toHaveTextContent("34.8");
+		expect(cellFor("Saka", col3)).toHaveTextContent("14.2");
+		expect(cellFor("Saka", col5)).toHaveTextContent("26.5");
+		expect(cellFor("Blanking", col3)).toHaveTextContent("0.0");
+		expect(cellFor("Blanking", col5)).toHaveTextContent("0.0");
+		expect(cellFor("Missing", col3)).toHaveTextContent("-");
+		expect(cellFor("Missing", col5)).toHaveTextContent("-");
+		expect(cellFor("NaNVal", col3)).toHaveTextContent("-");
+		expect(cellFor("NaNVal", col5)).toHaveTextContent("-");
+
+		// Heat shading applies to populated values and omits missing/NaN cells.
+		expect(cellFor("Salah", col3).style.backgroundColor).toBeTruthy();
+		expect(cellFor("Salah", col5).style.backgroundColor).toBeTruthy();
+		expect(cellFor("Missing", col3).style.backgroundColor).toBe("");
+		expect(cellFor("Missing", col5).style.backgroundColor).toBe("");
+		expect(cellFor("NaNVal", col3).style.backgroundColor).toBe("");
+		expect(cellFor("NaNVal", col5).style.backgroundColor).toBe("");
+
+		const btn3 = screen.getByRole("button", { name: /^xPts \(3 GW\)$/ });
+		fireEvent.click(btn3);
+		expect(firstColumnTexts()).toEqual([
+			"Salah",
+			"Saka",
+			"Blanking",
+			"Missing",
+			"NaNVal",
+		]);
+		fireEvent.click(btn3);
+		expect(firstColumnTexts()).toEqual([
+			"Blanking",
+			"Saka",
+			"Salah",
+			"Missing",
+			"NaNVal",
+		]);
+
+		const btn5 = screen.getByRole("button", { name: /^xPts \(5 GW\)$/ });
+		fireEvent.click(btn5);
+		expect(firstColumnTexts()).toEqual([
+			"Salah",
+			"Saka",
+			"Blanking",
+			"Missing",
+			"NaNVal",
+		]);
+		fireEvent.click(btn5);
+		expect(firstColumnTexts()).toEqual([
+			"Blanking",
+			"Saka",
+			"Salah",
+			"Missing",
+			"NaNVal",
+		]);
 	});
 });

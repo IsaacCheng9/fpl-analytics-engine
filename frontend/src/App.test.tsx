@@ -1616,10 +1616,15 @@ test("preserves unknown snapshot labels instead of guessing", async () => {
 	render(withProviders(<App />));
 
 	const player = await screen.findByText("#1");
-	const row = within(player.closest("tr") as HTMLElement);
-	const cells = row.getAllByRole("cell");
-	for (const index of [1, 2, 3, 4, 17]) {
-		expect(cells[index]).toHaveTextContent(/^-$/);
+	const rowElement = player.closest("tr") as HTMLElement;
+	const squadHeaders = within(rowElement.closest("table") as HTMLElement)
+		.getAllByRole("columnheader")
+		.map((header) => header.textContent ?? "");
+	const cells = within(rowElement).getAllByRole("cell");
+	for (const label of ["Pos", "Team", "Price", "Fixtures", "Owned %"]) {
+		const index = squadHeaders.indexOf(label);
+		expect(index, label).toBeGreaterThanOrEqual(0);
+		expect(cells[index], label).toHaveTextContent(/^-$/);
 	}
 });
 
@@ -1691,13 +1696,24 @@ test("flags low threat on the estimated rate, not recent form", async () => {
 		expect(screen.getByText("Next-GW Squad Inspection")).toBeInTheDocument();
 	});
 	const squadRow = async (name: string) =>
-		within((await screen.findByText(name)).closest("tr") as HTMLElement);
-	const mbeumo = await squadRow("Mbeumo");
+		(await screen.findByText(name)).closest("tr") as HTMLElement;
+	const mbeumoRow = await squadRow("Mbeumo");
+	const mbeumo = within(mbeumoRow);
 	expect(mbeumo.queryByText("Low Threat")).not.toBeInTheDocument();
-	// Projected xGI sits after xPts and xPts per million, then the estimated rate.
-	expect(mbeumo.getAllByRole("cell")[8]).toHaveTextContent(/^0\.57$/);
-	expect(mbeumo.getAllByRole("cell")[9]).toHaveTextContent(/^0\.35$/);
-	expect((await squadRow("Saka")).getByText("Low Threat")).toBeInTheDocument();
+	const squadHeaders = within(mbeumoRow.closest("table") as HTMLElement)
+		.getAllByRole("columnheader")
+		.map((header) => header.textContent ?? "");
+	const projectedXgiIndex = squadHeaders.indexOf("Projected xGI");
+	const estXgiIndex = squadHeaders.indexOf("Est. xGI/90");
+	expect(projectedXgiIndex).toBeGreaterThanOrEqual(0);
+	expect(estXgiIndex).toBe(projectedXgiIndex + 1);
+	expect(mbeumo.getAllByRole("cell")[projectedXgiIndex]).toHaveTextContent(
+		/^0\.57$/,
+	);
+	expect(mbeumo.getAllByRole("cell")[estXgiIndex]).toHaveTextContent(/^0\.35$/);
+	expect(
+		within(await squadRow("Saka")).getByText("Low Threat"),
+	).toBeInTheDocument();
 });
 
 test("hides stale squad rows while historical context is loading", async () => {
