@@ -260,6 +260,7 @@ export function compareTransferScenarios({
 	chipsRemaining = null,
 	horizon = DEFAULT_PLANNER_HORIZON,
 	minutesOverrides,
+	isLiveAvailabilityDiscounted = true,
 }: {
 	squadRows: readonly SquadInsightRow[];
 	transfers: readonly PlannedTransfer[];
@@ -270,6 +271,7 @@ export function compareTransferScenarios({
 	chipsRemaining?: readonly FplChipAvailability[] | null;
 	horizon?: PlannerHorizon;
 	minutesOverrides?: MinutesOverrides;
+	isLiveAvailabilityDiscounted?: boolean;
 }): ScenarioComparison {
 	const allCandidateRows = [
 		...squadRows,
@@ -318,12 +320,14 @@ export function compareTransferScenarios({
 				captainBonusMultiplier: 1,
 				includeBench: false,
 				minutesOverrides,
+				isLiveAvailabilityDiscounted,
 			}).combined
 		: bestLineupProjection(squadRows, nextGw, metric, {
 				captainBonusMultiplier: 1,
 				includeBench: false,
 				horizon: effectiveHorizon,
 				minutesOverrides,
+				isLiveAvailabilityDiscounted,
 			});
 	const roll: TransferScenario = {
 		transferCount: 0,
@@ -370,6 +374,7 @@ export function compareTransferScenarios({
 				captainBonusMultiplier: 1,
 				includeBench: true,
 				minutesOverrides,
+				isLiveAvailabilityDiscounted,
 			},
 		);
 		projectedTotal = plannedSplit.combined.total;
@@ -389,6 +394,7 @@ export function compareTransferScenarios({
 				captainBonusMultiplier: 2,
 				includeBench: false,
 				minutesOverrides,
+				isLiveAvailabilityDiscounted,
 			},
 		);
 		projectedTotal = plannedSplit.combined.total;
@@ -417,6 +423,7 @@ export function compareTransferScenarios({
 			includeBench: false,
 			horizon: effectiveHorizon,
 			minutesOverrides,
+			isLiveAvailabilityDiscounted,
 		});
 		projectedTotal = plannedLineup.total;
 		plannedCaptain = plannedLineup.captain;
@@ -429,6 +436,7 @@ export function compareTransferScenarios({
 			includeBench: chip === "bboost",
 			horizon: effectiveHorizon,
 			minutesOverrides,
+			isLiveAvailabilityDiscounted,
 		});
 		projectedTotal = plannedLineup.total;
 		plannedCaptain = plannedLineup.captain;
@@ -475,6 +483,7 @@ export function compareTransferScenarios({
 				metric,
 				effectiveHorizon,
 				minutesOverrides,
+				isLiveAvailabilityDiscounted,
 			) === null
 		) {
 			notes.push(

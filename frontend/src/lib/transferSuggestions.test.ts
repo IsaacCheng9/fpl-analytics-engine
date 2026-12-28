@@ -2020,4 +2020,170 @@ describe("suggestTransfers", () => {
 		expect(topTwo.grossDelta).toBeCloseTo(twoCheck.planned?.grossDelta ?? 0, 9);
 		expect(topTwo.netDelta).toBeCloseTo(twoCheck.planned?.netDelta ?? 0, 9);
 	});
+
+	test("preserves undiscounted projections for doubtful players when isLiveAvailabilityDiscounted is false", () => {
+		const squadRows = makeSquad(
+			{
+				8: {
+					webName: "DoubtfulHold",
+					price: 8.5,
+					sell: 8.5,
+					status: "d",
+					chance: 50,
+					points: 6.0,
+					points3gw: 18.0,
+					projectedMinutes: 90,
+				},
+				9: {
+					webName: "WeakMid",
+					price: 7.5,
+					sell: 7.5,
+					points: 2.0,
+					points3gw: 6.0,
+					projectedMinutes: 90,
+				},
+				13: {
+					webName: "WeakFwd",
+					price: 7.5,
+					sell: 7.5,
+					points: 2.0,
+					points3gw: 6.0,
+					projectedMinutes: 90,
+				},
+			},
+			{
+				price: 6.0,
+				sell: 6.0,
+				points: 3.0,
+				points3gw: 9.0,
+				projectedMinutes: 90,
+			},
+		);
+		const extras = [
+			makeRow(20, {
+				webName: "DoubtfulTarget",
+				position: "MID",
+				team: "Fulham",
+				price: 7.5,
+				status: "d",
+				chance: 50,
+				points: 5.0,
+				points3gw: 15.0,
+				projectedMinutes: 90,
+			}),
+			makeRow(21, {
+				webName: "FitTarget",
+				position: "MID",
+				team: "Leeds",
+				price: 7.5,
+				points: 7.5,
+				points3gw: 22.5,
+				projectedMinutes: 90,
+			}),
+			makeRow(22, {
+				webName: "TargetFwd",
+				position: "FWD",
+				team: "Wolves",
+				price: 7.5,
+				points: 6.5,
+				points3gw: 19.5,
+				projectedMinutes: 90,
+			}),
+		];
+		const market = toMarket(squadRows, extras);
+		const currentByElement = new Map(
+			market.currentPlayers.map((player) => [player.element, player]),
+		);
+		const formByElement = new Map(
+			market.formPlayers.map((player) => [player.element, player]),
+		);
+		const overrides = new Map<number, number>([
+			[8, 90],
+			[20, 90],
+		]);
+
+		for (const horizon of [1, 3] as const) {
+			const oneTransfer = suggestTransfers({
+				...market,
+				bank: 0.5,
+				freeTransfers: 1,
+				nextGw: NEXT_GW,
+				horizon,
+				minutesOverrides: overrides,
+				isLiveAvailabilityDiscounted: false,
+			});
+			expect(oneTransfer.length).toBeGreaterThan(0);
+			// Without live availability discounting, DoubtfulTarget stays at 5.0/15.0
+			// (not inflated to 10.0/20.0), so FitTarget (7.5/22.5) ranks #1.
+			expect(oneTransfer[0].legs[0]).toMatchObject({
+				outElement: 9,
+				inElement: 21,
+			});
+
+			const oneCheck = compareTransferScenarios({
+				squadRows,
+				transfers: resolveTransfers(
+					oneTransfer[0].drafts,
+					squadRows,
+					currentByElement,
+					formByElement,
+				),
+				bank: 0.5,
+				freeTransfers: 1,
+				nextGw: NEXT_GW,
+				horizon,
+				minutesOverrides: overrides,
+				isLiveAvailabilityDiscounted: false,
+			});
+			expect(oneTransfer[0].grossDelta).toBeCloseTo(
+				oneCheck.planned?.grossDelta ?? 0,
+				9,
+			);
+			expect(oneTransfer[0].netDelta).toBeCloseTo(
+				oneCheck.planned?.netDelta ?? 0,
+				9,
+			);
+
+			const twoTransfer = suggestTransfers({
+				...market,
+				bank: 0.5,
+				freeTransfers: 2,
+				nextGw: NEXT_GW,
+				horizon,
+				transferCount: 2,
+				minutesOverrides: overrides,
+				isLiveAvailabilityDiscounted: false,
+			});
+			expect(twoTransfer.length).toBeGreaterThan(0);
+			expect(
+				twoTransfer[0].legs.map((leg) => [leg.outElement, leg.inElement]),
+			).toEqual([
+				[9, 21],
+				[13, 22],
+			]);
+			const twoCheck = compareTransferScenarios({
+				squadRows,
+				transfers: resolveTransfers(
+					twoTransfer[0].drafts,
+					squadRows,
+					currentByElement,
+					formByElement,
+				),
+				bank: 0.5,
+				freeTransfers: 2,
+				nextGw: NEXT_GW,
+				horizon,
+				minutesOverrides: overrides,
+				isLiveAvailabilityDiscounted: false,
+			});
+			expect(twoTransfer[0].grossDelta).toBeCloseTo(
+				twoCheck.planned?.grossDelta ?? 0,
+				9,
+			);
+			expect(twoTransfer[0].netDelta).toBeCloseTo(
+				twoCheck.planned?.netDelta ?? 0,
+				9,
+			);
+		}
+	});
 });

@@ -631,6 +631,7 @@ export function SquadInspection({
 								chipsRemaining={chipsRemaining}
 								storageKey={plannerStorageKey}
 								pendingTransfer={activePendingTransfer}
+								isLiveAvailabilityDiscounted={asOfGw === null}
 								onPendingTransferHandled={handlePlannerPendingTransferHandled}
 							/>
 						</div>

@@ -38,6 +38,7 @@ export type TransferSuggestionsProps = {
 	horizon: PlannerHorizon;
 	sellingPriceOverrides?: SellingPriceOverrides | null;
 	minutesOverrides?: MinutesOverrides | null;
+	isLiveAvailabilityDiscounted?: boolean;
 	onLoadSuggestion: (suggestion: TransferSuggestion) => void;
 };
 
@@ -98,6 +99,7 @@ export function TransferSuggestions({
 	horizon,
 	sellingPriceOverrides = null,
 	minutesOverrides = null,
+	isLiveAvailabilityDiscounted = true,
 	onLoadSuggestion,
 }: TransferSuggestionsProps) {
 	const panelId = useId();
@@ -124,6 +126,7 @@ export function TransferSuggestions({
 			chip,
 			horizon,
 			minutesOverrides: activeMinutesOverrides,
+			isLiveAvailabilityDiscounted,
 		});
 	}, [
 		isOpen,
@@ -135,6 +138,7 @@ export function TransferSuggestions({
 		chip,
 		horizon,
 		activeMinutesOverrides,
+		isLiveAvailabilityDiscounted,
 	]);
 
 	const suggestions = useMemo(() => {
@@ -153,6 +157,7 @@ export function TransferSuggestions({
 			transferCount,
 			sellingPriceOverrides,
 			minutesOverrides: activeMinutesOverrides,
+			isLiveAvailabilityDiscounted,
 		});
 	}, [
 		isOpen,
@@ -168,6 +173,7 @@ export function TransferSuggestions({
 		transferCount,
 		sellingPriceOverrides,
 		activeMinutesOverrides,
+		isLiveAvailabilityDiscounted,
 	]);
 
 	if (isDisabled) {

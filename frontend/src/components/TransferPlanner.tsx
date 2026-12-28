@@ -77,11 +77,14 @@ const smallButtonClass =
 const toggleButtonClass =
 	"inline-flex cursor-pointer items-center gap-1 rounded-md border border-zinc-300 bg-white px-2.5 py-1 font-medium text-xs text-zinc-700 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800";
 
-function formatBaselineMinutes(row: ProjectionRow | undefined): string {
+function formatBaselineMinutes(
+	row: ProjectionRow | undefined,
+	isLiveAvailabilityDiscounted = true,
+): string {
 	if (row === undefined) {
 		return "-";
 	}
-	const info = getBaselineMinutesInfo(row);
+	const info = getBaselineMinutesInfo(row, isLiveAvailabilityDiscounted);
 	if (info.effectiveMinutes === null) {
 		return "-";
 	}
@@ -249,6 +252,7 @@ export function TransferPlanner({
 	chipsRemaining = null,
 	storageKey = null,
 	pendingTransfer = null,
+	isLiveAvailabilityDiscounted = true,
 	onPendingTransferHandled,
 }: {
 	squadRows: SquadInsightRow[];
@@ -260,6 +264,7 @@ export function TransferPlanner({
 	chipsRemaining?: readonly FplChipAvailability[] | null;
 	storageKey?: string | null;
 	pendingTransfer?: PendingTransferRequest | null;
+	isLiveAvailabilityDiscounted?: boolean;
 	onPendingTransferHandled?: () => void;
 }) {
 	const headingId = useId();
@@ -471,6 +476,7 @@ export function TransferPlanner({
 		chipsRemaining,
 		horizon,
 		minutesOverrides: activeMinutesOverrides,
+		isLiveAvailabilityDiscounted,
 	});
 	// List every player by active horizon projection, so the best replacements come first.
 	const incomingOptions = useMemo(() => {
@@ -489,6 +495,7 @@ export function TransferPlanner({
 						metric,
 						effectiveHorizon,
 						activeMinutesOverrides,
+						isLiveAvailabilityDiscounted,
 					) ?? -1,
 			}))
 			.sort(
@@ -502,6 +509,7 @@ export function TransferPlanner({
 		currentPlayers,
 		effectiveHorizon,
 		formByElement,
+		isLiveAvailabilityDiscounted,
 		metric,
 		nextGw,
 	]);
@@ -822,6 +830,13 @@ export function TransferPlanner({
 		});
 	}
 
+	const selectedOverrideElement =
+		overrideDraftElement !== null &&
+		(squadByElement.has(overrideDraftElement) ||
+			seenDraftIncoming.has(overrideDraftElement))
+			? overrideDraftElement
+			: null;
+
 	function handleOverridePlayerSelect(rawValue: string) {
 		if (rawValue === "") {
 			setOverrideDraftElement(null);
@@ -838,7 +853,9 @@ export function TransferPlanner({
 			return;
 		}
 		const row = lookupProjectionRow(element);
-		const baseline = row ? getBaselineMinutesInfo(row) : null;
+		const baseline = row
+			? getBaselineMinutesInfo(row, isLiveAvailabilityDiscounted)
+			: null;
 		setOverrideDraftInput(
 			baseline?.effectiveMinutes !== null &&
 				baseline?.effectiveMinutes !== undefined
@@ -848,7 +865,7 @@ export function TransferPlanner({
 	}
 
 	function applyDraftOverride() {
-		if (overrideDraftElement === null) {
+		if (selectedOverrideElement === null) {
 			return;
 		}
 		const trimmed = overrideDraftInput.trim();
@@ -859,14 +876,14 @@ export function TransferPlanner({
 		if (parsed === null) {
 			return;
 		}
-		setPlayerMinutesOverride(overrideDraftElement, parsed);
+		setPlayerMinutesOverride(selectedOverrideElement, parsed);
 		setOverrideDraftInput(String(parsed));
 	}
 
 	function handlePresetClick(preset: number) {
 		setOverrideDraftInput(String(preset));
-		if (overrideDraftElement !== null) {
-			setPlayerMinutesOverride(overrideDraftElement, preset);
+		if (selectedOverrideElement !== null) {
+			setPlayerMinutesOverride(selectedOverrideElement, preset);
 		}
 	}
 
@@ -898,10 +915,10 @@ export function TransferPlanner({
 	const overrideCount = activeOverrideEntries.length;
 	const isOverrideCapReached =
 		overrideCount >= MAX_MINUTES_OVERRIDES &&
-		(overrideDraftElement === null ||
-			!minutesOverrides.has(overrideDraftElement));
+		(selectedOverrideElement === null ||
+			!minutesOverrides.has(selectedOverrideElement));
 	const canApplyDraftOverride =
-		overrideDraftElement !== null &&
+		selectedOverrideElement !== null &&
 		!isOverrideCapReached &&
 		overrideDraftInput.trim() !== "" &&
 		normaliseMinutesOverride(Number(overrideDraftInput.trim())) !== null;
@@ -1258,8 +1275,8 @@ export function TransferPlanner({
 									aria-label="Player for xMins override"
 									className="rounded-md border border-zinc-300 bg-white px-2 py-1 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
 									value={
-										overrideDraftElement !== null
-											? String(overrideDraftElement)
+										selectedOverrideElement !== null
+											? String(selectedOverrideElement)
 											: ""
 									}
 									onChange={(event) =>
@@ -1271,7 +1288,11 @@ export function TransferPlanner({
 										{squadRows.map((row) => (
 											<option key={row.pick.element} value={row.pick.element}>
 												{playerName(row)} ({playerPosition(row) ?? "-"},{" "}
-												{formatBaselineMinutes(row)})
+												{formatBaselineMinutes(
+													row,
+													isLiveAvailabilityDiscounted,
+												)}
+												)
 											</option>
 										))}
 									</optgroup>
@@ -1280,7 +1301,11 @@ export function TransferPlanner({
 											{draftIncomingRows.map((item) => (
 												<option key={item.element} value={item.element}>
 													{item.name} ({item.position ?? "-"},{" "}
-													{formatBaselineMinutes(item.projectionRow)})
+													{formatBaselineMinutes(
+														item.projectionRow,
+														isLiveAvailabilityDiscounted,
+													)}
+													)
 												</option>
 											))}
 										</optgroup>
@@ -1321,7 +1346,9 @@ export function TransferPlanner({
 									<button
 										key={preset}
 										type="button"
-										disabled={isOverrideCapReached}
+										disabled={
+											selectedOverrideElement === null || isOverrideCapReached
+										}
 										className={smallButtonClass}
 										onClick={() => handlePresetClick(preset)}
 									>
@@ -1347,6 +1374,7 @@ export function TransferPlanner({
 										const meta = lookupPlayerMeta(element);
 										const baselineLabel = formatBaselineMinutes(
 											lookupProjectionRow(element),
+											isLiveAvailabilityDiscounted,
 										);
 										return (
 											<li
@@ -1427,6 +1455,7 @@ export function TransferPlanner({
 				horizon={horizon}
 				sellingPriceOverrides={sellingPriceOverrides}
 				minutesOverrides={minutesOverrides}
+				isLiveAvailabilityDiscounted={isLiveAvailabilityDiscounted}
 				onLoadSuggestion={loadSuggestion}
 			/>
 		</section>

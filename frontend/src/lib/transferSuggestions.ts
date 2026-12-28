@@ -81,6 +81,7 @@ export type SuggestTransfersParams = {
 	limit?: number;
 	sellingPriceOverrides?: SellingPriceOverrides | null;
 	minutesOverrides?: MinutesOverrides | null;
+	isLiveAvailabilityDiscounted?: boolean;
 };
 
 type FastSquadSlot = {
@@ -630,6 +631,7 @@ export function suggestTransfers({
 	limit = DEFAULT_SUGGESTION_LIMIT,
 	sellingPriceOverrides = null,
 	minutesOverrides = null,
+	isLiveAvailabilityDiscounted = true,
 }: SuggestTransfersParams): TransferSuggestion[] {
 	if (
 		squadRows.length === 0 ||
@@ -654,6 +656,7 @@ export function suggestTransfers({
 		chip,
 		horizon,
 		minutesOverrides: activeMinutesOverrides,
+		isLiveAvailabilityDiscounted,
 	});
 	if (baseline.roll.projectedTotal === null) {
 		return [];
@@ -702,6 +705,7 @@ export function suggestTransfers({
 			baselineMetric,
 			baselineEffectiveHorizon,
 			activeMinutesOverrides,
+			isLiveAvailabilityDiscounted,
 		);
 		const status = (row.current ?? row.form)?.status ?? null;
 		const unavailableStatus = isUnavailableStatus(status);
@@ -718,7 +722,14 @@ export function suggestTransfers({
 		const positionCaptainEligible =
 			baselineMetric === "points" || position !== "GK";
 		const rawGw1 = includeGw1Candidates
-			? horizonProjection(row, nextGw, "points", 1, activeMinutesOverrides)
+			? horizonProjection(
+					row,
+					nextGw,
+					"points",
+					1,
+					activeMinutesOverrides,
+					isLiveAvailabilityDiscounted,
+				)
 			: null;
 		const rawRem =
 			includeGw1Candidates && rawProjection !== null && rawGw1 !== null
@@ -820,6 +831,7 @@ export function suggestTransfers({
 			baselineMetric,
 			baselineEffectiveHorizon,
 			activeMinutesOverrides,
+			isLiveAvailabilityDiscounted,
 		);
 		if (projection === null || projection <= FLOAT_EPSILON) {
 			continue;
@@ -832,6 +844,7 @@ export function suggestTransfers({
 					"points",
 					1,
 					activeMinutesOverrides,
+					isLiveAvailabilityDiscounted,
 				)
 			: null;
 		const rawRem =
@@ -940,6 +953,7 @@ export function suggestTransfers({
 			chip,
 			horizon,
 			minutesOverrides: activeMinutesOverrides,
+			isLiveAvailabilityDiscounted,
 		});
 		const { planned } = comparison;
 		if (

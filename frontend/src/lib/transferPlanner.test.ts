@@ -1726,6 +1726,59 @@ describe("minutes overrides engine", () => {
 			horizonProjection(cameo, NEXT_GW, "points", 1, new Map([[10, 90]])),
 		).toBeCloseTo(3.0, 9);
 
+		// Caps est_xgi90 cameo scale-up at 6x (30m effective from 5m baseline)
+		// just like the projected_xgi fallback path, while leaving null/0
+		// baseline minutes uncapped.
+		const cameoXgiRate = makeRow(11, {
+			projectedMinutes: 5,
+			xgi: 0.05,
+			estXgi90: 0.9,
+		});
+		const cameoXgiFallback = makeRow(12, {
+			projectedMinutes: 5,
+			xgi: 0.05,
+		});
+		expect(
+			horizonProjection(cameoXgiRate, NEXT_GW, "xgi", 1, new Map([[11, 90]])),
+		).toBeCloseTo(0.3, 9);
+		expect(
+			horizonProjection(
+				cameoXgiFallback,
+				NEXT_GW,
+				"xgi",
+				1,
+				new Map([[12, 90]]),
+			),
+		).toBeCloseTo(0.3, 9);
+
+		const zeroBaseXgiRate = makeRow(13, {
+			projectedMinutes: 0,
+			xgi: 0,
+			estXgi90: 0.9,
+		});
+		const nullBaseXgiRate = makeRow(14, {
+			xgi: 0,
+			estXgi90: 0.9,
+		});
+		expect(
+			horizonProjection(
+				zeroBaseXgiRate,
+				NEXT_GW,
+				"xgi",
+				1,
+				new Map([[13, 90]]),
+			),
+		).toBeCloseTo(0.9, 9);
+		expect(
+			horizonProjection(
+				nullBaseXgiRate,
+				NEXT_GW,
+				"xgi",
+				1,
+				new Map([[14, 90]]),
+			),
+		).toBeCloseTo(0.9, 9);
+
 		// Passing undefined override returns base projection unchanged.
 		expect(
 			applyMinutesOverride(fitMid, 6, undefined, {
@@ -1802,6 +1855,96 @@ describe("minutes overrides engine", () => {
 				new Map([[9, 80]]),
 			),
 		).toBeCloseTo(6.0, 9);
+	});
+
+	test("does not divide out doubtful availability factor when isLiveAvailabilityDiscounted is false", () => {
+		// On explicit as_of_gw snapshots, backend projections are undiscounted even
+		// when currentPlayers still carries live status "d" at 50% chance.
+		const sakaSnapshot = makeRow(8, {
+			status: "d",
+			chance: 50,
+			projectedMinutes: 90,
+			points: 6.0,
+			points3gw: 18.0,
+			points5gw: 30.0,
+		});
+
+		expect(getBaselineMinutesInfo(sakaSnapshot, false)).toEqual({
+			projectedMinutes: 90,
+			effectiveMinutes: 90,
+			isDoubtfulAdjusted: false,
+		});
+
+		const atNinety = new Map([[8, 90]]);
+		expect(
+			applyMinutesOverride(sakaSnapshot, 6.0, 90, {
+				nextGw: NEXT_GW,
+				metric: "points",
+				horizon: 1,
+				isLiveAvailabilityDiscounted: false,
+			}),
+		).toBeCloseTo(6.0, 9);
+		expect(
+			horizonProjection(sakaSnapshot, NEXT_GW, "points", 1, atNinety, false),
+		).toBeCloseTo(6.0, 9);
+		expect(
+			horizonProjection(sakaSnapshot, NEXT_GW, "points", 3, atNinety, false),
+		).toBeCloseTo(18.0, 9);
+		expect(
+			horizonProjection(sakaSnapshot, NEXT_GW, "points", 5, atNinety, false),
+		).toBeCloseTo(30.0, 9);
+
+		// Scaling down to 45m halves undiscounted 1-GW and multi-GW projections.
+		const atFortyFive = new Map([[8, 45]]);
+		expect(
+			horizonProjection(sakaSnapshot, NEXT_GW, "points", 1, atFortyFive, false),
+		).toBeCloseTo(3.0, 9);
+		expect(
+			horizonProjection(sakaSnapshot, NEXT_GW, "points", 3, atFortyFive, false),
+		).toBeCloseTo(9.0, 9);
+
+		const squad = makeSquad(
+			Object.fromEntries(
+				Array.from({ length: 15 }, (_, index) => [
+					index + 1,
+					{ points: 2, points3gw: 6, projectedMinutes: 90, sell: 5 },
+				]),
+			),
+		);
+		squad[7] = makeRow(8, {
+			position: "MID",
+			status: "d",
+			chance: 50,
+			projectedMinutes: 90,
+			points: 6.0,
+			points3gw: 18.0,
+			sell: 5,
+		});
+
+		const lineup = bestLineupProjection(squad, NEXT_GW, "points", {
+			minutesOverrides: atNinety,
+			isLiveAvailabilityDiscounted: false,
+		});
+		// 10 x 2 + 6 + 6 captain = 32 (no 2x inflation to 12).
+		expect(lineup.total).toBeCloseTo(32, 9);
+		expect(lineup.captain?.projection).toBeCloseTo(6, 9);
+
+		const comparison = compareTransferScenarios({
+			squadRows: squad,
+			transfers: [],
+			bank: 0.5,
+			freeTransfers: 1,
+			nextGw: NEXT_GW,
+			chip: "3xc",
+			horizon: 3,
+			minutesOverrides: atNinety,
+			isLiveAvailabilityDiscounted: false,
+		});
+		// Roll 3 GW: GW1 (10 x 2 + 6 + 6 = 32) + Rem (10 x 4 + 12 + 12 = 64) = 96.
+		// Planned 3xc: 96 + 6 (GW1 TC bonus) = 102.
+		expect(comparison.roll.projectedTotal).toBeCloseTo(96, 9);
+		expect(comparison.planned?.projectedTotal).toBeCloseTo(102, 9);
+		expect(comparison.planned?.grossDelta).toBeCloseTo(6, 9);
 	});
 
 	test("keeps blanking GW1 players at 0 on 1 GW while scaling remaining GWs on 3-GW and 5-GW", () => {
