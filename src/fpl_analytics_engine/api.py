@@ -674,6 +674,71 @@ def players_current_context(
     )
 
 
+def _live_teams_cache_key(
+    live_teams: pl.DataFrame | None,
+) -> tuple[tuple[int, int | None], ...] | None:
+    """Build a hashable cache key for code-verified live club overrides."""
+    if live_teams is None:
+        return None
+    return tuple(live_teams.sort("element").iter_rows())
+
+
+@lru_cache(maxsize=32)
+def _cached_expected_points_horizons(
+    data_root: Path,
+    season: str,
+    gw: int,
+    target_gw: int,
+    window: int,
+    use_live_fixtures: bool,
+    live_teams_key: tuple[tuple[int, int | None], ...] | None,
+) -> dict[int, pl.DataFrame | None]:
+    """Cache deterministic 1/3/5-GW expected-points horizons for default snapshots.
+
+    Callers share the returned frames, so derive new frames from them and
+    never modify them in place.
+    """
+    del data_root  # Keyed by DATA_ROOT so test overrides stay isolated.
+    history = _load_history()
+    all_seasons = _load_all_seasons()
+    fixtures_data = (
+        _load_fixtures()
+        if use_live_fixtures
+        else _resolve_fixtures_as_of(_load_fixtures(), _load_fixture_snapshots(), gw)
+    )
+    prior = _cached_prior_rates(season)
+    defcon_probs = _defcon_probabilities(
+        history,
+        all_seasons,
+        season,
+        gw,
+        expected_points.FULL_APPEARANCE_MINUTES,
+    )
+    live_teams = (
+        pl.DataFrame(
+            {
+                "element": [element for element, _ in live_teams_key],
+                "team": [team for _, team in live_teams_key],
+            },
+            schema={"element": pl.Int64, "team": pl.Int64},
+        )
+        if live_teams_key is not None
+        else None
+    )
+    return expected_points.compute_expected_points_horizons(
+        history,
+        gw,
+        fixtures_data,
+        target_gw,
+        (1, 3, 5),
+        breakdown_horizons=(1,),
+        prior=prior,
+        defcon_probabilities=defcon_probs,
+        teams=live_teams,
+        window=window,
+    )
+
+
 def _attach_expected_points(
     table: pl.DataFrame,
     history: pl.DataFrame,
@@ -687,8 +752,28 @@ def _attach_expected_points(
     live_players: pl.DataFrame | None = None,
     element_codes: pl.DataFrame | None = None,
     form_table: pl.DataFrame | None = None,
+    *,
+    use_default_fixtures: bool = False,
+    use_live_fixtures: bool = True,
 ) -> pl.DataFrame:
     """Attach 1-GW breakdown and 1/3/5-GW expected points from ``target_gw``."""
+    load_horizons = None
+    if use_default_fixtures and _using_default_snapshots(history, all_seasons, season):
+
+        def _load_cached(
+            live_teams: pl.DataFrame | None,
+        ) -> dict[int, pl.DataFrame | None]:
+            return _cached_expected_points_horizons(
+                DATA_ROOT,
+                season,
+                gw,
+                target_gw,
+                window,
+                use_live_fixtures,
+                _live_teams_cache_key(live_teams),
+            )
+
+        load_horizons = _load_cached
     return api_overlays._attach_expected_points(
         table,
         history,
@@ -700,6 +785,7 @@ def _attach_expected_points(
         target_gw,
         window,
         load_defcon_probabilities=_defcon_probabilities,
+        load_horizons=load_horizons,
         live_players=live_players,
         element_codes=element_codes,
         form_table=form_table,
@@ -766,6 +852,9 @@ def players_form(
     )
     is_live = as_of_gw is None
     planning_gw = _resolve_planning_start_gw(events, now) if is_live else None
+    use_default_fixtures = fixtures_data is _load_fixtures() and (
+        is_live or fixture_snapshots is _load_fixture_snapshots()
+    )
     flagged = _attach_expected_points(
         flagged,
         history,
@@ -781,6 +870,8 @@ def players_form(
         live_players=players if is_live else None,
         element_codes=element_codes,
         form_table=table,
+        use_default_fixtures=use_default_fixtures,
+        use_live_fixtures=is_live,
     )
     return [FormPlayer(**row) for row in flagged.select(FORM_COLUMNS).to_dicts()]
 
@@ -1558,6 +1649,9 @@ def player_detail(
     ):
         is_live = as_of_gw is None
         planning_gw = _resolve_planning_start_gw(events, now) if is_live else None
+        use_default_fixtures = fixtures_data is _load_fixtures() and (
+            is_live or fixture_snapshots is _load_fixture_snapshots()
+        )
         ep_fixtures = (
             fixtures_data
             if is_live
@@ -1595,6 +1689,8 @@ def player_detail(
                 window,
                 live_players=players if is_live else None,
                 element_codes=_element_codes_from_history(history, gw),
+                use_default_fixtures=use_default_fixtures,
+                use_live_fixtures=is_live,
             ).row(0, named=True)
             ep_value = cast(float | None, ep_row["expected_points"])
             ep_gw = cast(int | None, ep_row["expected_points_gw"])

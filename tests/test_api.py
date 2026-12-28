@@ -2807,6 +2807,7 @@ def test_default_snapshot_caches_validation_and_prior_rates(
     api._cached_prior_rates.cache_clear()
     api._cached_prior_defcon.cache_clear()
     api._cached_defcon_probabilities.cache_clear()
+    api._cached_expected_points_horizons.cache_clear()
     api._cached_form_validation.cache_clear()
     api._cached_defcon_probability_validation.cache_clear()
     api._cached_expected_points_validation.cache_clear()
@@ -6866,6 +6867,104 @@ def test_form_expected_points_scales_doubtful_players_and_discounts_only_gw1(
     assert blank_doubt["expected_points_5gw"] == pytest.approx(
         blank_base["expected_points_5gw"]
     )
+
+    # Defenders have negative conceded penalties; doubtful scaling must scale
+    # conceded proportionally so breakdown components still sum to xPts.
+    api.app.dependency_overrides[api.get_history] = lambda: (
+        _expected_points_history().with_columns(pl.lit("DEF").alias("position"))
+    )
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: (
+        _expected_points_fixtures(5, 6, 7, 8, 9)
+    )
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame()
+    def_base = {
+        row["element"]: row
+        for row in points_client.get("/players/form", params={"window": 2}).json()
+    }[1]
+    assert def_base["expected_points_breakdown"]["conceded"] < 0
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame(
+        {
+            "id": [1],
+            "team": [10],
+            "status": ["d"],
+            "chance_of_playing_next_round": [75],
+        }
+    )
+    def_scaled = {
+        row["element"]: row
+        for row in points_client.get("/players/form", params={"window": 2}).json()
+    }[1]
+    assert def_scaled["expected_points_breakdown"]["conceded"] == pytest.approx(
+        def_base["expected_points_breakdown"]["conceded"] * 0.75
+    )
+    assert sum(def_scaled["expected_points_breakdown"].values()) == pytest.approx(
+        def_scaled["expected_points"]
+    )
+
+
+@pytest.mark.usefixtures("pinned_archive_season")
+def test_default_snapshot_caches_expected_points_horizons_with_exact_detail_parity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def offline_bootstrap() -> dict:
+        raise requests.ConnectionError("offline")
+
+    monkeypatch.setattr(api.fpl_client, "get_fpl_bootstrap_live", offline_bootstrap)
+    api._clear_live_bootstrap_cache()
+    api._cached_expected_points_horizons.cache_clear()
+
+    with TestClient(api.app) as default_client:
+        form_response = default_client.get("/players/form")
+        assert form_response.status_code == 200
+        form_rows = form_response.json()
+        assert api._cached_expected_points_horizons.cache_info().misses == 1
+        assert api._cached_expected_points_horizons.cache_info().hits == 0
+
+        sample = [row for row in form_rows if row["expected_points"] is not None][:3]
+        assert sample
+        for idx, form_row in enumerate(sample, start=1):
+            detail_response = default_client.get(f"/players/{form_row['element']}")
+            assert detail_response.status_code == 200
+            detail = detail_response.json()
+            assert detail["expected_points_gw"] == form_row["expected_points_gw"]
+            assert detail["expected_points"] == form_row["expected_points"]
+            assert detail["expected_points_3gw"] == form_row["expected_points_3gw"]
+            assert detail["expected_points_5gw"] == form_row["expected_points_5gw"]
+            assert (
+                detail["expected_points_breakdown"]
+                == form_row["expected_points_breakdown"]
+            )
+            assert api._cached_expected_points_horizons.cache_info().hits == idx
+            assert api._cached_expected_points_horizons.cache_info().misses == 1
+
+        # Explicit historical as_of_gw also shares the cache cleanly.
+        latest_gw = api._latest_gw(api._load_history())
+        hist_form = default_client.get(
+            "/players/form", params={"as_of_gw": latest_gw}
+        ).json()
+        hist_row = next(row for row in hist_form if row["expected_points"] is not None)
+        misses_after_hist_form = (
+            api._cached_expected_points_horizons.cache_info().misses
+        )
+        hits_before_hist_detail = api._cached_expected_points_horizons.cache_info().hits
+        hist_detail = default_client.get(
+            f"/players/{hist_row['element']}", params={"as_of_gw": latest_gw}
+        ).json()
+        assert hist_detail["expected_points"] == hist_row["expected_points"]
+        assert hist_detail["expected_points_3gw"] == hist_row["expected_points_3gw"]
+        assert hist_detail["expected_points_5gw"] == hist_row["expected_points_5gw"]
+        assert (
+            hist_detail["expected_points_breakdown"]
+            == hist_row["expected_points_breakdown"]
+        )
+        assert (
+            api._cached_expected_points_horizons.cache_info().misses
+            == misses_after_hist_form
+        )
+        assert (
+            api._cached_expected_points_horizons.cache_info().hits
+            == hits_before_hist_detail + 1
+        )
 
 
 def test_player_detail_attaches_expected_points_for_live_historical_and_archived(

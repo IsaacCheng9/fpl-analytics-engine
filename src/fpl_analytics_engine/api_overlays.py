@@ -53,6 +53,9 @@ _VALUE_RATIO_SPECS = (
 DefconProbabilitiesLoader = Callable[
     [pl.DataFrame, pl.DataFrame, str, int, int], pl.DataFrame
 ]
+ExpectedPointsHorizonsLoader = Callable[
+    [pl.DataFrame | None], dict[int, pl.DataFrame | None]
+]
 
 
 def _optional_col(
@@ -668,6 +671,29 @@ def build_players_current_context(
     return [CurrentPlayerContext(**row) for row in context.to_dicts()]
 
 
+def _extract_live_teams(
+    live_players: pl.DataFrame | None,
+    element_codes: pl.DataFrame | None = None,
+) -> pl.DataFrame | None:
+    """Resolve code-verified live ``(element, team)`` club overrides."""
+    if live_players is None or not {"id", "team"}.issubset(live_players.columns):
+        return None
+    raw_live_teams = (
+        live_players.select(
+            pl.col("id").cast(pl.Int64).alias("element"),
+            _optional_code_col(live_players, "code", alias="_live_code"),
+            pl.col("team").cast(pl.Int64),
+        )
+        .filter(pl.col("element").is_not_null())
+        .unique(subset=["element"], keep="last")
+    )
+    return (
+        _with_base_code(raw_live_teams, element_codes)
+        .filter(_live_code_matches())
+        .select("element", "team")
+    )
+
+
 def _attach_expected_points(
     table: pl.DataFrame,
     history: pl.DataFrame,
@@ -680,6 +706,7 @@ def _attach_expected_points(
     window: int,
     *,
     load_defcon_probabilities: DefconProbabilitiesLoader,
+    load_horizons: ExpectedPointsHorizonsLoader | None = None,
     live_players: pl.DataFrame | None = None,
     element_codes: pl.DataFrame | None = None,
     form_table: pl.DataFrame | None = None,
@@ -709,42 +736,30 @@ def _attach_expected_points(
             pl.lit(None, dtype=pl.Float64).alias("expected_points_3gw"),
             pl.lit(None, dtype=pl.Float64).alias("expected_points_5gw"),
         )
-    live_teams = None
-    if live_players is not None and {"id", "team"}.issubset(live_players.columns):
-        raw_live_teams = (
-            live_players.select(
-                pl.col("id").cast(pl.Int64).alias("element"),
-                _optional_code_col(live_players, "code", alias="_live_code"),
-                pl.col("team").cast(pl.Int64),
-            )
-            .filter(pl.col("element").is_not_null())
-            .unique(subset=["element"], keep="last")
+    live_teams = _extract_live_teams(live_players, element_codes)
+    if load_horizons is not None:
+        horizons = load_horizons(live_teams)
+    else:
+        defcon_probs = load_defcon_probabilities(
+            history,
+            all_seasons,
+            season,
+            gw,
+            expected_points.FULL_APPEARANCE_MINUTES,
         )
-        live_teams = (
-            _with_base_code(raw_live_teams, element_codes)
-            .filter(_live_code_matches())
-            .select("element", "team")
+        horizons = expected_points.compute_expected_points_horizons(
+            history,
+            gw,
+            fixtures_data,
+            target_gw,
+            (1, 3, 5),
+            breakdown_horizons=(1,),
+            prior=prior,
+            defcon_probabilities=defcon_probs,
+            teams=live_teams,
+            window=window,
+            form_table=form_table,
         )
-    defcon_probs = load_defcon_probabilities(
-        history,
-        all_seasons,
-        season,
-        gw,
-        expected_points.FULL_APPEARANCE_MINUTES,
-    )
-    horizons = expected_points.compute_expected_points_horizons(
-        history,
-        gw,
-        fixtures_data,
-        target_gw,
-        (1, 3, 5),
-        breakdown_horizons=(1,),
-        prior=prior,
-        defcon_probabilities=defcon_probs,
-        teams=live_teams,
-        window=window,
-        form_table=form_table,
-    )
     ruled_out = (
         pl.lit(False) if live_players is None else expected_points.is_unavailable()
     )
