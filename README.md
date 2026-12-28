@@ -46,7 +46,7 @@ against what happened next, and the backtests below include ideas that failed.
 
 ## Screenshots
 
-<img width="3840" height="2242" alt="Attacking Form table" src="https://github.com/user-attachments/assets/9c1f67dd-e57a-4a82-af27-7d3910b0eb5f" />
+<img width="3840" height="3552" alt="Attacking Form table" src="https://github.com/user-attachments/assets/0b9cc474-5cce-4935-b1f2-c0da0d60f684" />
 
 <details>
 <summary>DefCon Form</summary>
@@ -72,35 +72,35 @@ against what happened next, and the backtests below include ideas that failed.
 <details>
 <summary>Squad Inspection</summary>
 
-<img width="3840" height="3170" alt="Squad Inspection view" src="https://github.com/user-attachments/assets/b25d4d73-a8f3-4e58-a5fd-d4130abfe3dc" />
+<img width="3840" height="4862" alt="Squad Inspection view" src="https://github.com/user-attachments/assets/03576162-378a-4dc6-9b80-2830038a8cab" />
 
 </details>
 
 <details>
 <summary>Research</summary>
 
-<img width="3840" height="3710" alt="Research view" src="https://github.com/user-attachments/assets/76cef758-7634-442b-99d4-3bdcf7793bb4" />
+<img width="3840" height="4530" alt="Research view" src="https://github.com/user-attachments/assets/0238f1f3-85e2-445d-bb26-40ee81faceba" />
 
 </details>
 
 <details>
 <summary>Detailed Player View</summary>
 
-<img width="3840" height="2680" alt="Detailed Player View panel" src="https://github.com/user-attachments/assets/9cb59484-055f-4d73-a289-f61f78f9f774" />
+<img width="3840" height="2680" alt="Detailed Player View panel" src="https://github.com/user-attachments/assets/9283e00c-7e42-40f0-8dad-d1095ddc49c2" />
 
 </details>
 
 <details>
 <summary>Compare Players</summary>
 
-<img width="3840" height="2680" alt="Compare Players panel" src="https://github.com/user-attachments/assets/7e973211-012d-4fae-aa4a-7a28eee3f45c" />
+<img width="3840" height="2680" alt="Compare Players panel" src="https://github.com/user-attachments/assets/e74cc673-a3b1-4e53-9b98-85476115b9c0" />
 
 </details>
 
 <details>
 <summary>Dark Mode</summary>
 
-<img width="3840" height="3034" alt="Attacking Form in dark mode with scatter chart" src="https://github.com/user-attachments/assets/9b39aad0-c7ad-4f0b-b28e-5c134513ae53" />
+<img width="3840" height="4344" alt="Attacking Form in dark mode with xPts vs Price scatter chart" src="https://github.com/user-attachments/assets/e5197b71-39d3-4ecf-8300-0c27d7a0af5d" />
 
 </details>
 
