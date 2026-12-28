@@ -579,13 +579,16 @@ describe("buildCompareRows", () => {
 		});
 		expect(winningSide(oneSided[3])).toBeNull();
 
-		// Mismatched expected_points_gw falls back to plain "Expected Points".
+		// Mismatched expected_points_gw falls back to plain "Expected Points"
+		// while still preserving 3-GW and 5-GW expected points, winners, and tooltips.
 		const mismatchedRight = makeSide({
 			form: makeForm({
 				as_of_gw: 10,
 				price: 5.0,
 				expected_points: 5.0,
 				expected_points_gw: 12,
+				expected_points_3gw: 18.2,
+				expected_points_5gw: 35.1,
 			}),
 		});
 		const mismatchedRows = buildCompareRows(
@@ -596,6 +599,20 @@ describe("buildCompareRows", () => {
 			10,
 		).filter((row) => row.section === "Projection");
 		expect(mismatchedRows[0].label).toBe("Expected Points");
+		expect(mismatchedRows[2]).toMatchObject({
+			label: "Expected Points (3 GW)",
+			left: "21.4",
+			right: "18.2",
+		});
+		expect(mismatchedRows[2].tooltip).toMatch(/next 3 gameweeks/i);
+		expect(winningSide(mismatchedRows[2])).toBe("left");
+		expect(mismatchedRows[3]).toMatchObject({
+			label: "Expected Points (5 GW)",
+			left: "32.0",
+			right: "35.1",
+		});
+		expect(mismatchedRows[3].tooltip).toMatch(/next 5 gameweeks/i);
+		expect(winningSide(mismatchedRows[3])).toBe("right");
 
 		// Stale form (as_of_gw !== comparisonGw) never leaks expected_points or GW.
 		const staleRows = buildCompareRows(left, right, 5, 5, 10).filter(
