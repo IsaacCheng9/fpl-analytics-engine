@@ -83,14 +83,14 @@ const FORM_SIGNAL_LABELS: Record<string, string> = {
 // Explain the two projections, which differ only in how minutes are expected.
 const FORM_SIGNAL_TOOLTIPS: Record<string, string> = {
 	projected_xgi:
-		"Estimated xGI per 90 times projected minutes, which blend recent-window and season-average minutes per match evenly",
+		"Estimated xGI per 90 times projected minutes, which use a season-anchored recency blend of last match, EWMA, and season-average minutes per match",
 	projected_xgi_season_minutes:
 		"The same projection with expected minutes taken from the season average alone, ignoring recent playing time. The gap to the default sort shows what recent minutes add",
 };
 
 const MINUTES_FORECAST_LABELS: Record<string, string> = {
 	season_mpg: "Season Average Only",
-	projected_minutes: "Even Blend (Projected Mins)",
+	projected_minutes: "Recency Blend (Projected Mins)",
 	window_mpg: "Recent Window Only",
 };
 
@@ -248,8 +248,8 @@ function FormSignalSection({
 					players reverted. The xGI swing counts only players with 270+ window
 					minutes and {minFutureMinutes}+ later minutes, so both sides are real
 					rates. The minutes forecasts compare three ways to expect a player's
-					minutes per match: the season average, the recent window, and the even
-					blend of both that Projected Mins uses.
+					minutes per match: the season average, the recent window, and the
+					season-anchored recency blend that Projected Mins uses.
 				</p>
 			</div>
 			<div className="grid gap-3 sm:grid-cols-3">

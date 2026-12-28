@@ -460,7 +460,7 @@ export function buildFormColumns(
 			cell: heatCell<FormPlayer>({ format: (v) => fmtNum(v, 0) }),
 			meta: {
 				tooltip:
-					"Expected minutes per match: an even blend of recent-window and season-to-date minutes per club match, because recent playing-time changes partly persist",
+					"Expected minutes per match: a season-anchored recency blend (20% last match, 55% EWMA, 25% season average) per club match, because recent playing-time changes partly persist",
 				numeric: true,
 			},
 		},

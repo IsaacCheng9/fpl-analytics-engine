@@ -905,6 +905,11 @@ describe("Attacking Form xPts and xPts per million columns", () => {
 		expect(idx("xPts (5 GW)")).toBe(idx("xPts (3 GW)") + 1);
 		expect(idx("xPts (5 GW)")).toBeLessThan(idx("Est. xGI Per 90"));
 
+		const projectedMinsColumn = columns.find(
+			(col) => col.id === "projected_minutes",
+		);
+		expect(projectedMinsColumn?.meta?.tooltip).toMatch(/recency blend/i);
+
 		const xptsColumn = columns.find((col) => col.id === "expected_points");
 		expect(xptsColumn?.meta?.tooltip).toMatch(/clean sheets/i);
 		expect(xptsColumn?.meta?.tooltip).toMatch(/DefCon/i);

@@ -143,9 +143,10 @@ projected_xgi = est_xgi90 * projected_minutes / 90
 - `est_xgi90` – the season-to-date rate pulled towards last season's rate, which
   counts as 900 extra minutes. Players with fewer than 900 expected-stat minutes
   last season keep their season-to-date rate.
-- `projected_minutes` – an even blend of recent and season-to-date minutes per
-  club match, counted from when the player joined the game, so doubles and blanks
-  do not distort it
+- `projected_minutes` – a season-anchored recency blend (`20%` last match, `55%`
+  exponentially weighted moving average with `alpha = 0.30`, and `25%` season
+  average) of minutes per club match, counted from when the player joined the
+  game, so doubles and blanks do not distort it
 - `delta_xgi90` – the recent rate minus the season rate, shown only as context
 
 Windows count gameweeks, so a five-gameweek window at GW30 covers GW26–30.
@@ -166,31 +167,31 @@ four-gameweek blocks, because neighbouring outcomes overlap.
 
 | Season | xGI90 Swing Persists (95% Interval) | Minutes Swing Persists | Rank Correlation – Projected / Season / Delta | Top 20 Next-4 Points – Projected / Season / Delta |
 | --- | --- | --- | --- | --- |
-| 2023-24 | 0.0% (-7.5% to +5.6%) | 50.1% | 0.568 / 0.505 / 0.026 | 17.2 / 15.2 / 9.8 |
-| 2024-25 | -1.1% (-9.3% to +8.9%) | 52.1% | 0.621 / 0.556 / 0.030 | 17.4 / 15.5 / 11.5 |
-| 2025-26 | +2.8% (-5.1% to +9.5%) | 42.0% | 0.567 / 0.489 / 0.032 | 14.8 / 13.0 / 10.6 |
+| 2023-24 | 0.0% (-7.5% to +5.6%) | 50.1% | 0.592 / 0.505 / 0.026 | 17.3 / 15.2 / 9.8 |
+| 2024-25 | -1.1% (-9.3% to +8.9%) | 52.1% | 0.637 / 0.556 / 0.030 | 17.6 / 15.5 / 11.5 |
+| 2025-26 | +2.8% (-5.1% to +9.5%) | 42.0% | 0.592 / 0.489 / 0.032 | 15.4 / 13.0 / 10.6 |
 
 - **Recent xGI swings do not persist** – ranking by them picks players who score
   far fewer points than ranking by season rate
-- **Recent minutes changes partly persist** – 42–52% carries forward, so the
-  window earns its place through playing time
+- **Recent minutes changes partly persist** – 42–52% carries forward, so recent
+  playing time earns its place in the projection
 - **Minutes drive most of the gain** – using the season rate in place of the
   estimated rate lowers the projection's rank correlation by only 0.007–0.013,
-  or 0.019–0.035 over GW6–12, when last season weighs most
+  or 0.018–0.033 over GW6–12, when last season weighs most
 - **The estimated rate improves overall ordering** – on its own, its top 20
   picks score slightly fewer points than the season rate's
-- **Recent minutes add a little more** – blending them in raises rank
-  correlation by 0.015–0.020 over season-average minutes, and the top 20 picks
-  score slightly more points
+- **Recent minutes add substantial lift** – the recency blend raises rank
+  correlation by 0.032–0.044 over season-average minutes, and raises top 20
+  picks' points in every season
 
-The even blend is also the most accurate minutes forecast, measured by mean
+The recency blend is also the most accurate minutes forecast, measured by mean
 absolute error (MAE) in minutes per club match over the next four gameweeks:
 
-| Season | Season Average Only | Even Blend (Projected Mins) | Recent Window Only |
+| Season | Season Average Only | Recency Blend (Projected Mins) | Recent Window Only |
 | --- | ---: | ---: | ---: |
-| 2023-24 | 24.0 | 21.7 | 21.9 |
-| 2024-25 | 21.6 | 19.7 | 20.0 |
-| 2025-26 | 22.5 | 21.1 | 21.9 |
+| 2023-24 | 24.0 | 20.3 | 21.9 |
+| 2024-25 | 21.6 | 18.6 | 20.0 |
+| 2025-26 | 22.5 | 19.8 | 21.9 |
 
 ### Expected Points (xPts)
 
@@ -202,8 +203,8 @@ twice and blanks score zero. The API exposes `xPts/£m` and the eight-component
 
 - **Goals and assists** – estimated xG and xA over projected minutes, scaled by
   a venue factor and the opponent's defence, then by position points
-- **Appearances** – the chances of playing and of reaching 60 minutes, blending
-  the recent window and the season evenly
+- **Appearances** – the chances of playing and of reaching 60 minutes, using the
+  same season-anchored recency blend as projected minutes
 - **Clean sheets and goals conceded** – a Poisson model of the club's expected
   xGC, from its own defence, the opponent's attack, and the venue
 - **DefCon** – 2 points times the DefCon probability at that venue
@@ -211,10 +212,11 @@ twice and blanks score zero. The API exposes `xPts/£m` and the eight-component
 
 Venue and club factors compare past xG with the league mean and shrink towards
 1.0 on small samples. Cards, own goals, and penalties saved or missed are left
-out. The live view covers the next gameweek managers can still plan for, zeroes
-unavailable players across all horizons, and scales doubtful players in the
-first gameweek of the horizon by `chance_of_playing_next_round` (defaulting to
-50% when null).
+out. The live view covers the next gameweek managers can still plan for,
+excludes confirmed prior pre-deadline injury absences from playing-time
+estimates, zeroes unavailable players across all horizons, and scales doubtful
+players in the first gameweek of the horizon by `chance_of_playing_next_round`
+(defaulting to 50% when null).
 
 #### Expected Points Backtest Results
 
@@ -230,14 +232,14 @@ postponements or abandonments appear at their rescheduled gameweek, whereas
 | Season | Signal | Rank Correlation | Top 11 Points | Defender-Attacker Pairs |
 | --- | --- | ---: | ---: | ---: |
 | 2023-24 | Est. xGI/90 | 0.168 | 3.85 | 63.5% |
-| | Projected xGI | 0.324 | 5.14 | 69.7% |
-| | **xPts** | **0.472** | **5.25** | **72.3%** |
+| | Projected xGI | 0.368 | 5.11 | 71.7% |
+| | **xPts** | **0.529** | **5.30** | **74.8%** |
 | 2024-25 | Est. xGI/90 | 0.171 | 3.96 | 60.6% |
-| | Projected xGI | 0.322 | 5.15 | 67.4% |
-| | **xPts** | **0.470** | **5.62** | **71.2%** |
+| | Projected xGI | 0.358 | 5.26 | 69.4% |
+| | **xPts** | **0.509** | **5.60** | **73.0%** |
 | 2025-26 | Est. xGI/90 | 0.082 | 3.32 | 54.9% |
-| | Projected xGI | 0.250 | 4.26 | 62.9% |
-| | **xPts** | **0.400** | **4.91** | **67.7%** |
+| | Projected xGI | 0.303 | 4.49 | 65.6% |
+| | **xPts** | **0.465** | **4.80** | **70.5%** |
 
 The advantage holds across multi-gameweek horizons as well, with `xPts` beating
 `projected_xgi` on rank correlation, top-11 points, and defender-attacker pair
@@ -246,35 +248,39 @@ seasons:
 
 | Season | Horizon | Rank Correlation – xPts / Projected xGI | Top 11 Points – xPts / Projected xGI | Defender-Attacker Pairs – xPts / Projected xGI |
 | --- | --- | ---: | ---: | ---: |
-| 2023-24 | 3-GW | 0.484 / 0.338 | 14.68 / 14.34 | 70.0% / 67.2% |
-| | 5-GW | 0.495 / 0.356 | 23.55 / 23.25 | 69.9% / 67.5% |
-| 2024-25 | 3-GW | 0.518 / 0.355 | 15.59 / 14.58 | 70.3% / 65.7% |
-| | 5-GW | 0.542 / 0.387 | 25.30 / 24.05 | 71.0% / 66.8% |
-| 2025-26 | 3-GW | 0.421 / 0.255 | 12.64 / 11.91 | 67.0% / 60.8% |
-| | 5-GW | 0.423 / 0.263 | 20.86 / 18.63 | 67.0% / 60.6% |
+| 2023-24 | 3-GW | 0.529 / 0.377 | 14.88 / 14.55 | 71.9% / 68.9% |
+| | 5-GW | 0.522 / 0.385 | 23.60 / 22.64 | 71.0% / 68.8% |
+| 2024-25 | 3-GW | 0.545 / 0.388 | 15.84 / 14.95 | 71.7% / 67.4% |
+| | 5-GW | 0.558 / 0.413 | 25.80 / 23.73 | 71.9% / 68.2% |
+| 2025-26 | 3-GW | 0.473 / 0.302 | 12.89 / 12.03 | 69.0% / 63.2% |
+| | 5-GW | 0.459 / 0.302 | 20.45 / 18.82 | 68.4% / 62.6% |
 
 The 2026-27 archive also holds FPL's own `ep_next` forecast. This comparison
 covers as-of GW6–15, the gameweeks where it was captured before the deadline.
 `ep_next` already reflects injury news, so the fair rival is xPts with
-unavailable players zeroed and doubtful players scaled by their chance of
-playing from the same snapshot:
+confirmed prior pre-deadline injury absences filtered from playing-time
+estimates, unavailable players zeroed, and doubtful players scaled by their
+chance of playing from the same snapshot:
 
 | Signal | Rank Correlation | Top 11 Points | Defender-Attacker Pairs |
 | --- | ---: | ---: | ---: |
-| Projected xGI | 0.092 | 4.09 | 56.3% |
+| Projected xGI | 0.125 | 4.34 | 57.8% |
 | `ep_next` | 0.285 | 4.32 | 62.9% |
-| xPts, without availability | 0.269 | 5.15 | 61.5% |
-| **xPts, with availability** | **0.340** | **5.15** | **64.8%** |
+| xPts, without availability | 0.320 | 5.21 | 63.6% |
+| **xPts, with availability** | **0.362** | **5.25** | **65.7%** |
 
-- **xPts beats `ep_next` on this sample** – by 0.83 points per top 11 pick (95%
-  interval +0.07 to +1.55) and 0.055 in rank correlation (+0.027 to +0.088),
+- **xPts beats `ep_next` on this sample** – by 0.93 points per top 11 pick (95%
+  interval +0.18 to +1.63), 0.077 in rank correlation (+0.046 to +0.112), and
+  2.9 percentage points in defender-attacker pair accuracy (+1.8 to +4.3 pp),
   though ten gameweeks is a small sample
-- **Availability matters** – without it, xPts ranks the full list slightly
-  worse than `ep_next`, while scaling doubtful players lifts rank correlation
-  further and improves defender-attacker pair accuracy to 64.8%
+- **Availability and injury filtering matter** – even without live availability,
+  the recency blend lifts raw xPts ahead of `ep_next` (0.320 vs 0.285), while
+  combining current availability scaling with pre-deadline injury-filtered
+  playing time lifts rank correlation further to 0.362 and pair accuracy to
+  65.7%
 - **Venue and opponent add a little** – they raise projected xGI's rank
-  correlation with next-gameweek xGI by 0.005–0.011 in every season, and with
-  next-four-gameweek xGI by 0.002–0.004
+  correlation with next-gameweek xGI by 0.008–0.010 in every season, and with
+  next-four-gameweek xGI by 0.001–0.004
 
 ### Defensive Contribution (DefCon)
 
@@ -449,7 +455,7 @@ non-commercial use.
 | FDR and fixture strips in analytical views | That gameweek's snapshot, or the latest fixtures for seasons without snapshots | Yes, gaps in a snapshot archive show no FDR or fixtures |
 | Club and fixtures in player detail before a player's first archived gameweek | Live FPL data by default, or left blank when `as_of_gw` is set | Yes |
 | Prices and value ratios in player tables | Live FPL data by default, or the archived price when `as_of_gw` is set | Yes |
-| Expected points (`expected_points`, `expected_points_3gw`, `expected_points_5gw`, `expected_points_breakdown`) in player form and player detail | Archived stats for the next unlocked gameweek with live club and availability by default, or `as_of_gw + 1` from its fixture snapshot when set | Yes – live availability zeroes unavailable players across all horizons and scales doubtful players in the first gameweek of the horizon only when `as_of_gw` is omitted |
+| Expected points (`expected_points`, `expected_points_3gw`, `expected_points_5gw`, `expected_points_breakdown`) in player form and player detail | Archived stats for the next unlocked gameweek with live club and availability by default, or `as_of_gw + 1` from its fixture snapshot when set | Yes – live availability filters prior pre-deadline injury absences from playing-time estimates, zeroes unavailable players across all horizons, and scales doubtful players in the first gameweek of the horizon only when `as_of_gw` is omitted |
 | Ownership, availability, news, yellow cards, and set-piece duties | Live FPL data | No – always present-day |
 | Next gameweek and deadline | Live FPL data | No – always present-day |
 | Squad Inspection fixtures and club match counts | Latest archived fixtures | No |
