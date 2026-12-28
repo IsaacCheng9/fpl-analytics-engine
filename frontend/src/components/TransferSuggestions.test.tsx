@@ -25,6 +25,7 @@ type PlayerSpec = {
 	points3gw?: number | null;
 	points5gw?: number | null;
 	xgi?: number | null;
+	projectedMinutes?: number;
 };
 
 function makeRow(spec: PlayerSpec): SquadInsightRow {
@@ -39,6 +40,7 @@ function makeRow(spec: PlayerSpec): SquadInsightRow {
 		points3gw,
 		points5gw,
 		xgi = 0.3,
+		projectedMinutes,
 	} = spec;
 	const identity = {
 		element,
@@ -67,6 +69,9 @@ function makeRow(spec: PlayerSpec): SquadInsightRow {
 			...identity,
 			price: price ?? 0,
 			status: "a",
+			...(projectedMinutes !== undefined
+				? { projected_minutes: projectedMinutes }
+				: {}),
 			expected_points: points,
 			expected_points_gw: points === null ? null : NEXT_GW,
 			...(points3gw !== undefined ? { expected_points_3gw: points3gw } : {}),
@@ -450,5 +455,59 @@ describe("TransferSuggestions", () => {
 			/>,
 		);
 		expect(postSeasonContainer).toBeEmptyDOMElement();
+	});
+
+	test("applies minutesOverrides to suggestions and displays active override count", () => {
+		const fixtures = buildFixtures({
+			8: {
+				webName: "RestedMid",
+				points: 7.5,
+				projectedMinutes: 80,
+			},
+		});
+
+		const { rerender } = render(
+			<TransferSuggestions
+				{...fixtures}
+				bank={1.0}
+				freeTransfers={1}
+				nextGw={NEXT_GW}
+				chip="none"
+				horizon={1}
+				minutesOverrides={new Map()}
+				onLoadSuggestion={vi.fn()}
+			/>,
+		);
+
+		fireEvent.click(screen.getByRole("button", { name: "Suggest Transfers" }));
+		expect(
+			screen.queryByText(/Using .* xMins override/),
+		).not.toBeInTheDocument();
+		let firstItem = within(
+			screen.getByRole("list", { name: "Suggested transfers" }),
+		).getAllByRole("listitem")[0];
+		// Without override, RestedMid (7.5) is kept and a 3.0 MID is upgraded to Star (8.0).
+		expect(firstItem).not.toHaveTextContent("RestedMid");
+
+		// Overriding RestedMid to 0m makes selling RestedMid -> Star the top move.
+		rerender(
+			<TransferSuggestions
+				{...fixtures}
+				bank={1.0}
+				freeTransfers={1}
+				nextGw={NEXT_GW}
+				chip="none"
+				horizon={1}
+				minutesOverrides={new Map([[8, 0]])}
+				onLoadSuggestion={vi.fn()}
+			/>,
+		);
+
+		expect(screen.getByText("Using 1 xMins override.")).toBeInTheDocument();
+		firstItem = within(
+			screen.getByRole("list", { name: "Suggested transfers" }),
+		).getAllByRole("listitem")[0];
+		expect(firstItem).toHaveTextContent("RestedMid");
+		expect(firstItem).toHaveTextContent("Star");
 	});
 });

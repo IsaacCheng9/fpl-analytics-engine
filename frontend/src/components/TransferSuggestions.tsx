@@ -14,6 +14,7 @@ import {
 } from "../lib/squadInsights";
 import {
 	compareTransferScenarios,
+	type MinutesOverrides,
 	type PlannerChip,
 	type PlannerHorizon,
 } from "../lib/transferPlanner";
@@ -36,6 +37,7 @@ export type TransferSuggestionsProps = {
 	chipsRemaining?: readonly FplChipAvailability[] | null;
 	horizon: PlannerHorizon;
 	sellingPriceOverrides?: SellingPriceOverrides | null;
+	minutesOverrides?: MinutesOverrides | null;
 	onLoadSuggestion: (suggestion: TransferSuggestion) => void;
 };
 
@@ -95,6 +97,7 @@ export function TransferSuggestions({
 	chipsRemaining = null,
 	horizon,
 	sellingPriceOverrides = null,
+	minutesOverrides = null,
 	onLoadSuggestion,
 }: TransferSuggestionsProps) {
 	const panelId = useId();
@@ -103,6 +106,10 @@ export function TransferSuggestions({
 		useState<TransferSuggestionCount>(1);
 
 	const isDisabled = squadRows.length === 0 || isSeasonOver(nextGw);
+	const activeMinutesOverrides =
+		minutesOverrides !== null && minutesOverrides.size > 0
+			? minutesOverrides
+			: undefined;
 
 	const baseline = useMemo(() => {
 		if (!isOpen || isDisabled) {
@@ -116,6 +123,7 @@ export function TransferSuggestions({
 			nextGw,
 			chip,
 			horizon,
+			minutesOverrides: activeMinutesOverrides,
 		});
 	}, [
 		isOpen,
@@ -126,6 +134,7 @@ export function TransferSuggestions({
 		nextGw,
 		chip,
 		horizon,
+		activeMinutesOverrides,
 	]);
 
 	const suggestions = useMemo(() => {
@@ -143,6 +152,7 @@ export function TransferSuggestions({
 			horizon,
 			transferCount,
 			sellingPriceOverrides,
+			minutesOverrides: activeMinutesOverrides,
 		});
 	}, [
 		isOpen,
@@ -157,6 +167,7 @@ export function TransferSuggestions({
 		horizon,
 		transferCount,
 		sellingPriceOverrides,
+		activeMinutesOverrides,
 	]);
 
 	if (isDisabled) {
@@ -238,6 +249,13 @@ export function TransferSuggestions({
 					{chipNote ? (
 						<p className="text-[11px] text-zinc-500 dark:text-zinc-400">
 							{chipNote}
+						</p>
+					) : null}
+
+					{activeMinutesOverrides !== undefined ? (
+						<p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+							Using {activeMinutesOverrides.size} xMins{" "}
+							{activeMinutesOverrides.size === 1 ? "override" : "overrides"}.
 						</p>
 					) : null}
 
