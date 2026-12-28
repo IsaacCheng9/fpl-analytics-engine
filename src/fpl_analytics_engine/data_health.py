@@ -1384,6 +1384,91 @@ def _check_defcon(frame: pl.DataFrame, subject: str) -> list[HealthCheck]:
     return checks
 
 
+def _check_match_context(frame: pl.DataFrame, subject: str) -> list[HealthCheck]:
+    """Validate per-fixture match-context columns when present on a snapshot."""
+    core_columns = ("fixture", "team", "was_home", "team_h", "team_a")
+    if not set(core_columns).issubset(frame.columns):
+        return []
+
+    checks: list[HealthCheck] = []
+    for column in ("fixture", "team", "team_h", "team_a"):
+        if not frame.schema[column].is_integer() or frame[column].null_count():
+            checks.append(_fail(subject, f"Expected non-null integer {column}."))
+    if frame.schema["was_home"] != pl.Boolean or frame["was_home"].null_count():
+        checks.append(_fail(subject, "Expected non-null boolean was_home."))
+    if checks:
+        return checks
+
+    expected_team = (
+        pl.when(pl.col("was_home")).then(pl.col("team_h")).otherwise(pl.col("team_a"))
+    )
+    team_mismatches = frame.filter(pl.col("team") != expected_team).height
+    if team_mismatches:
+        checks.append(
+            _fail(
+                subject,
+                f"{team_mismatches} rows have team inconsistent with team_h/team_a "
+                "and was_home.",
+            )
+        )
+
+    if "opponent_team" in frame.columns:
+        if (
+            not frame.schema["opponent_team"].is_integer()
+            or frame["opponent_team"].null_count()
+        ):
+            checks.append(_fail(subject, "Expected non-null integer opponent_team."))
+        else:
+            expected_opponent = (
+                pl.when(pl.col("was_home"))
+                .then(pl.col("team_a"))
+                .otherwise(pl.col("team_h"))
+            )
+            opp_mismatches = frame.filter(
+                pl.col("opponent_team") != expected_opponent
+            ).height
+            if opp_mismatches:
+                checks.append(
+                    _fail(
+                        subject,
+                        f"{opp_mismatches} rows have opponent_team inconsistent with "
+                        "team_h/team_a and was_home.",
+                    )
+                )
+
+    for column in (
+        "team_h_score",
+        "team_a_score",
+        "goals_scored",
+        "assists",
+        "clean_sheets",
+        "goals_conceded",
+        "saves",
+        "bonus",
+    ):
+        if column in frame.columns and (
+            not frame.schema[column].is_integer() or frame[column].null_count()
+        ):
+            checks.append(_fail(subject, f"Expected non-null integer {column}."))
+
+    bad_club_counts = (
+        frame.group_by("fixture")
+        .agg(clubs=pl.col("team").n_unique())
+        .filter(pl.col("clubs") != 2)
+        .sort("fixture")
+    )
+    if not bad_club_counts.is_empty():
+        fixture_ids = bad_club_counts["fixture"].to_list()
+        checks.append(
+            _fail(
+                subject,
+                f"Expected exactly two clubs per fixture for {len(fixture_ids)} "
+                f"fixture(s): {_format_sample(fixture_ids)}.",
+            )
+        )
+    return checks
+
+
 def _check_frame(frame: pl.DataFrame, season: str) -> list[HealthCheck]:
     """Validate one season's enriched frame."""
     checks: list[HealthCheck] = []
@@ -1510,6 +1595,8 @@ def _check_frame(frame: pl.DataFrame, season: str) -> list[HealthCheck]:
                 )
     else:
         checks.extend(_check_defcon(frame, subject))
+
+    checks.extend(_check_match_context(frame, subject))
 
     if checks:
         return checks
