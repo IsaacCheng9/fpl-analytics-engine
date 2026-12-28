@@ -2124,9 +2124,11 @@ def _attach_expected_points(
 
     Pass ``live_players`` only for the live view. It moves transferred players
     to their current club unless both sides carry positive ``code`` values that
-    disagree, and players ruled out by the ``status`` and chance of playing
-    already on ``table`` then score zero across every horizon and breakdown
-    component. Any horizon with no scheduled fixtures stays null.
+    disagree, rules out unavailable players to zero across every horizon and
+    breakdown component, and scales doubtful players ('d') by their chance of
+    playing (defaulting to 50% when null) for 1-GW projections while
+    discounting only the GW1 contribution on 3-GW and 5-GW horizons. Any
+    horizon with no scheduled fixtures stays null.
     """
     breakdown_dtype = pl.Struct(
         {name: pl.Float64 for name in expected_points.BREAKDOWN_COMPONENTS}
@@ -2182,11 +2184,15 @@ def _attach_expected_points(
     ruled_out = (
         pl.lit(False) if live_players is None else expected_points.is_unavailable()
     )
+    avail_factor = (
+        pl.lit(1.0) if live_players is None else expected_points.availability_factor()
+    )
 
     result = table
     one_gw = horizons[1]
     if one_gw is None:
         result = result.with_columns(
+            pl.lit(None, dtype=pl.Float64).alias("_raw_gw1"),
             pl.lit(None, dtype=pl.Float64).alias("expected_points"),
             pl.lit(None, dtype=pl.Int64).alias("expected_points_gw"),
             pl.lit(None, dtype=breakdown_dtype).alias("expected_points_breakdown"),
@@ -2198,23 +2204,36 @@ def _attach_expected_points(
         }
         one_gw_cols = one_gw.select(
             "element",
-            "expected_points",
+            pl.col("expected_points").alias("_raw_gw1"),
             *(pl.col(name).alias(alias) for name, alias in breakdown_renames.items()),
+        )
+        per_million = (
+            pl.when(pl.col("expected_points").is_not_null() & (pl.col("price") > 0))
+            .then(pl.col("expected_points") / pl.col("price"))
+            .otherwise(None)
+            .alias("expected_points_per_million")
+            if "price" in result.columns
+            else pl.lit(None, dtype=pl.Float64).alias("expected_points_per_million")
         )
         result = (
             result.join(one_gw_cols, on="element", how="left")
             .with_columns(
-                pl.when(ruled_out & pl.col("expected_points").is_not_null())
+                pl.when(ruled_out & pl.col("_raw_gw1").is_not_null())
                 .then(0.0)
-                .otherwise("expected_points")
+                .when(pl.col("_raw_gw1").is_not_null())
+                .then(pl.col("_raw_gw1") * avail_factor)
+                .otherwise(None)
                 .alias("expected_points"),
-                pl.lit(target_gw, dtype=pl.Int64).alias("expected_points_gw"),
-                pl.when(pl.col("expected_points").is_not_null())
+                pl.when(pl.col("_raw_gw1").is_not_null())
+                .then(pl.lit(target_gw, dtype=pl.Int64))
+                .otherwise(None)
+                .alias("expected_points_gw"),
+                pl.when(pl.col("_raw_gw1").is_not_null())
                 .then(
                     pl.struct(
                         pl.when(ruled_out)
                         .then(0.0)
-                        .otherwise(pl.col(alias))
+                        .otherwise(pl.col(alias) * avail_factor)
                         .alias(name)
                         for name, alias in breakdown_renames.items()
                     )
@@ -2239,17 +2258,31 @@ def _attach_expected_points(
         if projected is None:
             result = result.with_columns(pl.lit(None, dtype=pl.Float64).alias(col_name))
         else:
+            discounted = pl.max_horizontal(
+                pl.lit(0.0),
+                pl.col(col_name)
+                - pl.col("_raw_gw1")
+                + pl.col("_raw_gw1") * avail_factor,
+            )
             result = result.join(
                 projected.select("element", pl.col("expected_points").alias(col_name)),
                 on="element",
                 how="left",
             ).with_columns(
-                pl.when(ruled_out & pl.col(col_name).is_not_null())
+                pl.when(pl.col(col_name).is_null())
+                .then(None)
+                .when(ruled_out)
                 .then(0.0)
+                .when(
+                    (avail_factor < 1.0)
+                    & pl.col("_raw_gw1").is_not_null()
+                    & (pl.col("_raw_gw1") != 0.0)
+                )
+                .then(discounted)
                 .otherwise(col_name)
                 .alias(col_name)
             )
-    return result
+    return result.drop("_raw_gw1")
 
 
 @app.get("/players/form")
@@ -2284,7 +2317,8 @@ def players_form(
     ``expected_points`` covers the gameweek in ``expected_points_gw``. That is
     the next one managers can still plan for by default, so it skips a
     gameweek already in progress, or the one straight after an explicit
-    ``as_of_gw``. Live availability rules players out only by default.
+    ``as_of_gw``. Live availability rules out unavailable players and scales
+    doubtful ones only when ``as_of_gw`` is omitted.
     """
     _require_current_history(history)
     gw = _resolve_as_of_gw(history, as_of_gw)

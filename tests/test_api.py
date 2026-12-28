@@ -6580,3 +6580,150 @@ def test_reconcile_live_snapshot_preserves_cost_change_start_for_selling_prices(
     assert by_el[2]["web_name"] == "Faller"
     assert by_el[2]["purchase_price"] == pytest.approx(6.0)
     assert by_el[2]["selling_price"] == pytest.approx(5.8)
+
+
+def test_form_expected_points_scales_doubtful_players_and_discounts_only_gw1(
+    points_client: TestClient,
+) -> None:
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: (
+        _expected_points_fixtures(5, 6, 7, 8, 9)
+    )
+    baseline = {
+        row["element"]: row
+        for row in points_client.get("/players/form", params={"window": 2}).json()
+    }
+
+    # Element 1 is doubtful at 75%; element 2 is doubtful with null chance (50%).
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame(
+        {
+            "id": [1, 2],
+            "team": [10, 20],
+            "status": ["d", "d"],
+            "chance_of_playing_next_round": [75, None],
+        },
+        schema={
+            "id": pl.Int64,
+            "team": pl.Int64,
+            "status": pl.String,
+            "chance_of_playing_next_round": pl.Int64,
+        },
+    )
+
+    live = {
+        row["element"]: row
+        for row in points_client.get("/players/form", params={"window": 2}).json()
+    }
+    for element, factor in ((1, 0.75), (2, 0.5)):
+        base = baseline[element]
+        scaled = live[element]
+        assert scaled["expected_points"] == pytest.approx(
+            base["expected_points"] * factor
+        )
+        assert scaled["expected_points_per_million"] == pytest.approx(
+            scaled["expected_points"] / scaled["price"]
+        )
+        for comp, val in base["expected_points_breakdown"].items():
+            assert scaled["expected_points_breakdown"][comp] == pytest.approx(
+                val * factor
+            )
+        assert sum(scaled["expected_points_breakdown"].values()) == pytest.approx(
+            scaled["expected_points"]
+        )
+        # Multi-GW horizons discount only GW1, leaving GWs 2-5 intact.
+        assert scaled["expected_points_3gw"] == pytest.approx(
+            base["expected_points_3gw"]
+            - base["expected_points"]
+            + base["expected_points"] * factor
+        )
+        assert scaled["expected_points_5gw"] == pytest.approx(
+            base["expected_points_5gw"]
+            - base["expected_points"]
+            + base["expected_points"] * factor
+        )
+
+    # Explicit historical as_of_gw must ignore live doubtful scaling.
+    historical = {
+        row["element"]: row
+        for row in points_client.get(
+            "/players/form", params={"window": 2, "as_of_gw": 4}
+        ).json()
+    }
+    for element in (1, 2):
+        assert historical[element]["expected_points"] == pytest.approx(
+            baseline[element]["expected_points"]
+        )
+        assert historical[element]["expected_points_3gw"] == pytest.approx(
+            baseline[element]["expected_points_3gw"]
+        )
+        assert historical[element]["expected_points_5gw"] == pytest.approx(
+            baseline[element]["expected_points_5gw"]
+        )
+
+    # When 1-GW has no fixtures (null), multi-GW projections stay untouched.
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: (
+        _expected_points_fixtures(6, 8)
+    )
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame()
+    no_gw1_base = {
+        row["element"]: row
+        for row in points_client.get("/players/form", params={"window": 2}).json()
+    }
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame(
+        {
+            "id": [1],
+            "team": [10],
+            "status": ["d"],
+            "chance_of_playing_next_round": [50],
+        }
+    )
+    no_gw1_doubt = {
+        row["element"]: row
+        for row in points_client.get("/players/form", params={"window": 2}).json()
+    }[1]
+    assert no_gw1_doubt["expected_points"] is None
+    assert no_gw1_doubt["expected_points_3gw"] == pytest.approx(
+        no_gw1_base[1]["expected_points_3gw"]
+    )
+    assert no_gw1_doubt["expected_points_5gw"] == pytest.approx(
+        no_gw1_base[1]["expected_points_5gw"]
+    )
+
+    # When only club 10 blanks in GW5 while club 20 plays, club 10's doubtful
+    # player has 0.0 GW1 and untouched 3-GW/5-GW totals from GW6-9.
+    mixed_fixtures = pl.DataFrame(
+        {
+            "id": [1, 2, 3, 4, 5],
+            "event": [5, 6, 7, 8, 9],
+            "kickoff_time": ["2026-09-01T14:00:00Z"] * 5,
+            "team_h": [20, 10, 10, 10, 10],
+            "team_a": [30, 20, 20, 20, 20],
+            "team_h_difficulty": [3] * 5,
+            "team_a_difficulty": [3] * 5,
+        }
+    )
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: mixed_fixtures
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame()
+    blank_base = {
+        row["element"]: row
+        for row in points_client.get("/players/form", params={"window": 2}).json()
+    }[1]
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame(
+        {
+            "id": [1],
+            "team": [10],
+            "status": ["d"],
+            "chance_of_playing_next_round": [50],
+        }
+    )
+    blank_doubt = {
+        row["element"]: row
+        for row in points_client.get("/players/form", params={"window": 2}).json()
+    }[1]
+    assert blank_doubt["expected_points"] == 0.0
+    assert blank_doubt["expected_points_3gw"] == pytest.approx(
+        blank_base["expected_points_3gw"]
+    )
+    assert blank_doubt["expected_points_5gw"] == pytest.approx(
+        blank_base["expected_points_5gw"]
+    )
+

@@ -22,6 +22,7 @@ FULL_APPEARANCE_MINUTES = 60
 # and saves per 90.
 RATE_PRIOR_MINUTES = 900
 UNAVAILABLE_STATUSES = ("i", "s", "u", "n")
+DOUBTFUL_DEFAULT_CHANCE = 50
 BACKTEST_MIN_SEASON_MINUTES = 450
 BACKTEST_FIRST_GW = 6
 BACKTEST_TOP_K = 11
@@ -464,6 +465,29 @@ def is_unavailable() -> pl.Expr:
     ).fill_null(False)
 
 
+def availability_factor() -> pl.Expr:
+    """Return a [0, 1] availability multiplier from FPL status and chance.
+
+    Ruled-out players return 0.0, doubtful players ('d') scale by
+    ``chance_of_playing_next_round / 100`` (defaulting to
+    ``DOUBTFUL_DEFAULT_CHANCE`` when null), and all other players return 1.0.
+    """
+    doubtful_chance = (
+        pl.col("chance_of_playing_next_round")
+        .cast(pl.Float64)
+        .fill_null(float(DOUBTFUL_DEFAULT_CHANCE))
+        .clip(0.0, 100.0)
+        / 100.0
+    )
+    return (
+        pl.when(is_unavailable())
+        .then(0.0)
+        .when(pl.col("status") == "d")
+        .then(doubtful_chance)
+        .otherwise(1.0)
+    )
+
+
 def _calibrate_count_probabilities(
     predictions: pl.DataFrame,
     bin_counts: dict[int, int],
@@ -595,7 +619,8 @@ def backtest_expected_points(
             previous season.
         fixture_snapshots: Optional archived per-gameweek fixtures.
         player_snapshots: Optional archived per-gameweek player context, which
-            supplies ``ep_next`` and rules out unavailable players at 1 GW.
+            supplies ``ep_next``, rules out unavailable players, and scales
+            doubtful players at 1 GW.
 
     Returns:
         One row per player with ``BACKTEST_MIN_SEASON_MINUTES`` season minutes
@@ -727,7 +752,11 @@ def backtest_expected_points(
                     as_of_gw,
                 )
                 .filter(pl.col("ep_next_gw") == next_gw)
-                .select("element", "ep_next", is_unavailable().alias("unavailable"))
+                .select(
+                    "element",
+                    "ep_next",
+                    availability_factor().alias("availability_factor"),
+                )
             )
             scored = scored.join(context, on="element", how="left").select(
                 "as_of_gw",
@@ -736,10 +765,8 @@ def backtest_expected_points(
                 "est_xgi90",
                 (pl.col("projected_xgi") * pl.col("fixtures")).alias("projected_xgi"),
                 "expected_points",
-                pl.when(pl.col("unavailable"))
-                .then(0.0)
-                .when(pl.col("unavailable").is_not_null())
-                .then("expected_points")
+                pl.when(pl.col("availability_factor").is_not_null())
+                .then(pl.col("expected_points") * pl.col("availability_factor"))
                 .alias("available_expected_points"),
                 "ep_next",
                 pl.col("points").fill_null(0),

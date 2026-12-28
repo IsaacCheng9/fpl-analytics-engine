@@ -546,3 +546,125 @@ def test_backtest_defcon_incremental_calibration_matches_reference_and_pit() -> 
             for row in mutated_scored.filter(pl.col("as_of_gw") == as_of_gw).to_dicts()
         }
         assert after == pytest.approx(before)
+
+
+def test_availability_factor_scales_doubtful_and_zeroes_unavailable() -> None:
+    cases = pl.DataFrame(
+        {
+            "status": [
+                "a",
+                "a",
+                "a",
+                None,
+                None,
+                "i",
+                "i",
+                "s",
+                "u",
+                "n",
+                "d",
+                "d",
+                "d",
+                "d",
+                "d",
+                "d",
+                "d",
+                "d",
+            ],
+            "chance_of_playing_next_round": [
+                None,
+                75,
+                0,
+                None,
+                0,
+                None,
+                75,
+                None,
+                None,
+                None,
+                0,
+                25,
+                50,
+                75,
+                100,
+                None,
+                150,
+                -10,
+            ],
+        },
+        schema={
+            "status": pl.String,
+            "chance_of_playing_next_round": pl.Int64,
+        },
+    )
+
+    factors = cases.select(expected_points.availability_factor().alias("factor"))[
+        "factor"
+    ].to_list()
+    assert factors == pytest.approx(
+        [
+            1.0,
+            1.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.25,
+            0.5,
+            0.75,
+            1.0,
+            0.5,
+            1.0,
+            0.0,
+        ]
+    )
+
+    # All-null chance column still defaults doubtful players to 0.5.
+    all_null_chance = pl.DataFrame(
+        {"status": ["d", "a"], "chance_of_playing_next_round": [None, None]}
+    )
+    assert all_null_chance.select(
+        expected_points.availability_factor().alias("factor")
+    )["factor"].to_list() == pytest.approx([0.5, 1.0])
+
+
+def test_backtest_available_expected_points_scales_doubtful_snapshots() -> None:
+    history = _history(rounds=8)
+    snapshots = pl.DataFrame(
+        {
+            "as_of_gw": [6, 6, 6, 6, 6],
+            "ep_next_gw": [7, 7, 7, 7, 7],
+            "element": [10, 11, 12, 13, 22],
+            "ep_next": [4.0, 3.0, 5.0, 4.5, 4.0],
+            "status": ["a", "i", "d", "d", "d"],
+            "chance_of_playing_next_round": [100, None, 75, 25, None],
+        },
+        schema_overrides={"chance_of_playing_next_round": pl.Int64},
+    )
+
+    scored = expected_points.backtest_expected_points(
+        history, player_snapshots=snapshots
+    )
+    gw6 = {
+        row["element"]: row for row in scored.filter(pl.col("as_of_gw") == 6).to_dicts()
+    }
+    assert gw6[10]["available_expected_points"] == pytest.approx(
+        gw6[10]["expected_points"]
+    )
+    assert gw6[11]["available_expected_points"] == 0.0
+    assert gw6[12]["available_expected_points"] == pytest.approx(
+        0.75 * gw6[12]["expected_points"]
+    )
+    assert gw6[13]["available_expected_points"] == pytest.approx(
+        0.25 * gw6[13]["expected_points"]
+    )
+    assert gw6[22]["available_expected_points"] == pytest.approx(
+        0.5 * gw6[22]["expected_points"]
+    )
+    # Missing snapshot row stays null in available_expected_points.
+    assert gw6[23]["available_expected_points"] is None
