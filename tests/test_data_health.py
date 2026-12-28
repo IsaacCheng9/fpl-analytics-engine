@@ -2005,3 +2005,80 @@ def test_validate_data_root_accepts_real_2025_26_and_2026_27_snapshots() -> None
             )
             == []
         )
+
+
+def _match_context_rows(season: str = "2024-25") -> list[dict]:
+    rows = []
+    for gw in range(1, 39):
+        fixture_id = gw
+        for element, team, opp, was_home in (
+            (10, 1, 2, True),
+            (20, 2, 1, False),
+        ):
+            rows.append(
+                {
+                    **_row(season, round_=gw),
+                    "element": element,
+                    "code": element,
+                    "fixture": fixture_id,
+                    "team": team,
+                    "opponent_team": opp,
+                    "was_home": was_home,
+                    "team_h": 1,
+                    "team_a": 2,
+                    "team_h_score": 2,
+                    "team_a_score": 1,
+                    "goals_scored": 1 if was_home else 0,
+                    "assists": 0,
+                    "clean_sheets": 0,
+                    "goals_conceded": 1 if was_home else 2,
+                    "saves": 0,
+                    "bonus": 2 if was_home else 0,
+                }
+            )
+    return rows
+
+
+def test_validate_data_root_accepts_valid_historical_match_context(
+    tmp_path: Path,
+) -> None:
+    _write_enriched(tmp_path, "2024-25", _match_context_rows("2024-25"))
+
+    checks = data_health.validate_data_root(tmp_path, seasons=("2024-25",))
+
+    assert checks and all(check.ok for check in checks), checks
+
+
+@pytest.mark.parametrize(
+    ("column", "value", "expected"),
+    [
+        ("team", 2, "team inconsistent with team_h/team_a"),
+        ("opponent_team", 1, "opponent_team inconsistent with team_h/team_a"),
+        ("goals_scored", None, "Expected non-null integer goals_scored"),
+        ("was_home", None, "Expected non-null boolean was_home"),
+    ],
+)
+def test_validate_data_root_rejects_corrupt_match_context(
+    tmp_path: Path, column: str, value: object, expected: str
+) -> None:
+    rows = _match_context_rows("2024-25")
+    rows[0][column] = value
+    _write_enriched(tmp_path, "2024-25", rows)
+
+    checks = data_health.validate_data_root(tmp_path, seasons=("2024-25",))
+
+    assert any(not check.ok and expected in check.message for check in checks), checks
+
+
+def test_validate_data_root_rejects_single_club_fixture_in_match_context(
+    tmp_path: Path,
+) -> None:
+    rows = [row for row in _match_context_rows("2024-25") if row["was_home"]]
+    _write_enriched(tmp_path, "2024-25", rows)
+
+    checks = data_health.validate_data_root(tmp_path, seasons=("2024-25",))
+
+    assert any(
+        not check.ok and "Expected exactly two clubs per fixture" in check.message
+        for check in checks
+    ), checks
