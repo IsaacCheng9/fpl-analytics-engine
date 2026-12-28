@@ -353,7 +353,9 @@ test.describe("FPL Analytics Engine smoke suite", () => {
 		}
 
 		// Confirm SPA fallback returns 200 HTML for non-asset client paths.
-		const spaResponse = await request.get("/deep-link-check?tab=clubs");
+		const spaResponse = await request.get("/deep-link-check?tab=clubs", {
+			maxRedirects: 0,
+		});
 		expect(spaResponse.status()).toBe(200);
 		expect(spaResponse.headers()["content-type"]).toContain("text/html");
 	});

@@ -1,15 +1,26 @@
 name: Frontend
 
+permissions:
+  contents: read
+
 on:
   push:
     paths:
       - "frontend/**"
-      - "src/fpl_analytics_engine/vercel.py"
+      - "src/fpl_analytics_engine/**"
+      - "data/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".python-version"
       - ".github/workflows/frontend.yml"
   pull_request:
     paths:
       - "frontend/**"
-      - "src/fpl_analytics_engine/vercel.py"
+      - "src/fpl_analytics_engine/**"
+      - "data/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".python-version"
       - ".github/workflows/frontend.yml"
   workflow_dispatch:
 
