@@ -1249,7 +1249,7 @@ describe("TransferPlanner multi-GW horizon toggle", () => {
 		).toBeInTheDocument();
 	});
 
-	test("caps displayed horizon labels at remaining gameweeks near season end", () => {
+	test("caps displayed horizon labels at remaining gameweeks near season end and clamps GW38 to 1 GW", () => {
 		const gw38Planner = renderMultiGwPlanner({ nextGw: 38 });
 		const gw38Horizon = gw38Planner.getByRole("group", { name: "Horizon" });
 		fireEvent.click(within(gw38Horizon).getByRole("button", { name: "5 GW" }));
@@ -1261,6 +1261,30 @@ describe("TransferPlanner multi-GW horizon toggle", () => {
 		expect(gw38Planner.queryByText(/\(5 GW\)/)).not.toBeInTheDocument();
 		expect(
 			gw38Planner.getByRole("rowheader", { name: "Best XI xPts" }),
+		).toBeInTheDocument();
+
+		// Selecting Triple Captain at GW38 with 5 GW shows the x3 suffix and no
+		// multi-GW single-GW chip note because effectiveHorizon is clamped to 1.
+		fireEvent.click(
+			gw38Planner.getByRole("button", { name: "Triple Captain" }),
+		);
+		expect(comparisonRow(gw38Planner, "Optimal Captain")).toEqual([
+			"Player 1 (3.0)",
+			"Player 1 (3.0 x3)",
+		]);
+		expect(gw38Planner.queryByText(/single-GW chip/)).not.toBeInTheDocument();
+	});
+
+	test("caps displayed 5-GW labels to remaining gameweeks at GW36", () => {
+		const gw36Planner = renderMultiGwPlanner({ nextGw: 36 });
+		const gw36Horizon = gw36Planner.getByRole("group", { name: "Horizon" });
+		fireEvent.click(within(gw36Horizon).getByRole("button", { name: "5 GW" }));
+
+		expect(
+			gw36Planner.getByText("Next 3 GWs Best XI + Captain"),
+		).toBeInTheDocument();
+		expect(
+			gw36Planner.getByRole("rowheader", { name: "Best XI xPts (3 GW)" }),
 		).toBeInTheDocument();
 	});
 

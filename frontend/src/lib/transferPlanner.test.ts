@@ -1369,6 +1369,43 @@ describe("multi-GW horizon projections and chip semantics", () => {
 		expect(result.planned?.grossDelta).toBe(6);
 	});
 
+	test("clamps effectiveHorizon to 1 at GW38 without emitting multi-GW chip notes", () => {
+		const gw38Squad = POSITIONS.map((position, index) => {
+			const element = index + 1;
+			const baseRow = makeRow(element, {
+				position,
+				points: element === 8 ? 7 : 3,
+				points3gw: element === 8 ? 7 : 3,
+				points5gw: element === 8 ? 7 : 3,
+				scheduledGws: [38],
+			});
+			return {
+				...baseRow,
+				form: baseRow.form
+					? { ...baseRow.form, expected_points_gw: 38 }
+					: undefined,
+			};
+		});
+
+		const tc = compareTransferScenarios({
+			bank: 2,
+			freeTransfers: 1,
+			nextGw: 38,
+			squadRows: gw38Squad,
+			transfers: [],
+			chip: "3xc",
+			horizon: 5,
+		});
+
+		expect(tc.horizon).toBe(5);
+		expect(tc.effectiveHorizon).toBe(1);
+		// Roll: 10 x 3 + 7 + 7 = 44. Planned (TC): 10 x 3 + 7 + 2 x 7 = 51 (+7).
+		expect(tc.roll.projectedTotal).toBe(44);
+		expect(tc.planned?.projectedTotal).toBe(51);
+		expect(tc.planned?.grossDelta).toBe(7);
+		expect(tc.planned?.notes).toEqual([]);
+	});
+
 	test("falls back to 1-GW xPts or xGI with an explanatory note when multi-GW data is missing", () => {
 		const squadMissing3gw = makeSquad({ 8: { points: 6 } });
 		const pointsFallback = compareTransferScenarios({

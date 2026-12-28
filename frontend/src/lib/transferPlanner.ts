@@ -815,7 +815,10 @@ export function compareTransferScenarios({
 	let metric: SquadMetric;
 	let effectiveHorizon: PlannerHorizon;
 
-	if (horizon !== 1 && chip === "freehit") {
+	if (horizon !== 1 && nextGw !== null && nextGw >= MAX_GAMEWEEK) {
+		effectiveHorizon = 1;
+		metric = squadMetric(allCandidateRows, nextGw);
+	} else if (horizon !== 1 && chip === "freehit") {
 		effectiveHorizon = 1;
 		metric = squadMetric(allCandidateRows, nextGw);
 		sharedNotes.push(
