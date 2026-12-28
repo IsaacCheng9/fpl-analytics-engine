@@ -94,7 +94,7 @@ test.describe("FPL Analytics Engine smoke suite", () => {
 			thTop: "0px",
 		});
 
-		// Sort by xPts and confirm aria-sort updates on the column header.
+		// Sort by xPts and confirm aria-sort and visible cell ordering update.
 		const xPtsButtonName = /^xPts(?: [v^])?$/;
 		const xPtsHeader = table.locator("thead th", {
 			has: page.getByRole("button", { name: xPtsButtonName }),
@@ -105,6 +105,43 @@ test.describe("FPL Analytics Engine smoke suite", () => {
 			"aria-sort",
 			/^(ascending|descending)$/,
 		);
+		const sortDirection = await xPtsHeader.getAttribute("aria-sort");
+		const xPtsColumnIndex = await xPtsHeader.evaluate((th) => {
+			const row = th.parentElement;
+			return row ? Array.from(row.children).indexOf(th) : -1;
+		});
+		expect(xPtsColumnIndex).toBeGreaterThanOrEqual(0);
+
+		const rawXPtsTexts = await rows.evaluateAll(
+			(rowEls, colIdx) =>
+				rowEls.map((rowEl) => {
+					const cell = rowEl.querySelectorAll("td").item(colIdx);
+					return cell?.textContent?.trim() ?? "";
+				}),
+			xPtsColumnIndex,
+		);
+		const numericXPts: number[] = [];
+		let sawNonNumeric = false;
+		for (const text of rawXPtsTexts) {
+			const parsed = Number(text);
+			if (text !== "" && Number.isFinite(parsed)) {
+				expect(
+					sawNonNumeric,
+					"Non-numeric xPts cells should stay sorted last",
+				).toBe(false);
+				numericXPts.push(parsed);
+			} else {
+				sawNonNumeric = true;
+			}
+		}
+		expect(new Set(numericXPts).size).toBeGreaterThanOrEqual(2);
+		for (let i = 1; i < numericXPts.length; i++) {
+			if (sortDirection === "descending") {
+				expect(numericXPts[i]).toBeLessThanOrEqual(numericXPts[i - 1]);
+			} else {
+				expect(numericXPts[i]).toBeGreaterThanOrEqual(numericXPts[i - 1]);
+			}
+		}
 
 		// Toggle dark and light themes and verify html.dark class updates.
 		const html = page.locator("html");

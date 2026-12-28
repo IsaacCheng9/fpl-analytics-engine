@@ -7,10 +7,10 @@
 		"dev": "vite",
 		"build": "tsc -b && vite build",
 		"preview": "vite preview",
-		"lint": "biome check --vcs-root=.. .",
-		"format": "biome format --vcs-root=.. --write .",
-		"test": "vitest run --exclude 'e2e/**'",
-		"test:watch": "vitest --exclude 'e2e/**'",
+		"lint": "biome check .",
+		"format": "biome format --write .",
+		"test": "vitest run",
+		"test:watch": "vitest",
 		"test:e2e": "playwright test"
 	},
 	"dependencies": {
