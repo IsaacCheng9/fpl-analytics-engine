@@ -1,7 +1,8 @@
-// The form backtest only needs expected stats and the previous season's rates.
+// Form, expected points, and club form backtests start in 2023-24, the first
+// season with full expected stats and per-fixture match context.
 export const FORM_EVIDENCE_START_SEASON = "2023-24";
-// DefCon and per-fixture club data only exist from 2025-26.
-export const DEFCON_CLUB_EVIDENCE_START_SEASON = "2025-26";
+// DefCon scoring rules only exist from 2025-26.
+export const DEFCON_EVIDENCE_START_SEASON = "2025-26";
 // Gameweeks ahead that the form backtest can score, longest first.
 export const FORM_HORIZONS = [4, 1] as const;
 export const DEFAULT_FORM_HORIZON = 4;
@@ -20,15 +21,20 @@ function seasonLabel(startYear: number): string {
 	return `${startYear}-${String((startYear + 1) % 100).padStart(2, "0")}`;
 }
 
-// Report whether a season has the data for the DefCon and club backtests.
-export function seasonHasDefconAndClub(season: string): boolean {
+// Report whether a season has full expected stats and per-fixture match
+// context for the form, expected points, and club backtests.
+export function seasonHasMatchContext(season: string): boolean {
+	return seasonStartYear(season) >= seasonStartYear(FORM_EVIDENCE_START_SEASON);
+}
+
+// Report whether a season has the data for the DefCon backtest.
+export function seasonHasDefcon(season: string): boolean {
 	return (
-		seasonStartYear(season) >=
-		seasonStartYear(DEFCON_CLUB_EVIDENCE_START_SEASON)
+		seasonStartYear(season) >= seasonStartYear(DEFCON_EVIDENCE_START_SEASON)
 	);
 }
 
-// List the seasons with a form backtest, newest first.
+// List the seasons with model backtests, newest first.
 export function evidenceSeasons(liveSeason: string): string[] {
 	const seasons: string[] = [];
 	const firstYear = seasonStartYear(FORM_EVIDENCE_START_SEASON);
@@ -47,7 +53,7 @@ export function defaultEvidenceSeason(
 	const [live, previous] = evidenceSeasons(liveSeason);
 	return latestGw < EVIDENCE_MIN_LIVE_GW &&
 		previous !== undefined &&
-		seasonHasDefconAndClub(previous)
+		seasonHasDefcon(previous)
 		? previous
 		: live;
 }

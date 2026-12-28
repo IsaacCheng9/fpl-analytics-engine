@@ -2231,14 +2231,18 @@ def test_validation_season_is_checked_and_independent_of_live_history(
     assert client.get(path).status_code == 409
     assert client.get(path, params={"season": "2025-26"}).status_code == 200
     assert client.get(path, params={"season": "2027-28"}).status_code == 404
-    # The form backtest reaches back to 2023-24; the others start at 2025-26.
-    is_form = path == "/players/form-validation"
-    too_early = "2022-23" if is_form else "2024-25"
+    # Form, expected points, and club form reach back to 2023-24; only DefCon
+    # starts at 2025-26.
+    is_defcon = path == "/players/defcon-probability-validation"
+    too_early = "2024-25" if is_defcon else "2022-23"
     assert client.get(path, params={"season": too_early}).status_code == 422
-    # 2023-24 passes the form check but is absent from this snapshot.
-    assert client.get(path, params={"season": "2023-24"}).status_code == (
-        404 if is_form else 422
-    )
+    assert client.get(path, params={"season": "2022-23"}).status_code == 422
+    # 2023-24 and 2024-25 pass the floor check for non-DefCon endpoints but
+    # are absent from this synthetic snapshot.
+    for historical in ("2023-24", "2024-25"):
+        assert client.get(path, params={"season": historical}).status_code == (
+            422 if is_defcon else 404
+        )
     assert client.get(path, params={"season": "latest"}).status_code == 422
 
 
@@ -5653,6 +5657,142 @@ def test_expected_points_validation_loads_archived_season_snapshots(
         api.app.dependency_overrides.clear()
         for fn in caches:
             fn.cache_clear()
+
+
+@pytest.mark.parametrize("season", ["2023-24", "2024-25"])
+def test_historical_xpts_and_club_validation_work_without_defcon(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, season: str
+) -> None:
+    def _pre_defcon_history(label: str) -> pl.DataFrame:
+        return _validation_expected_points_history().with_columns(
+            pl.col("element").alias("code"),
+            pl.lit(label).alias("season"),
+            pl.lit(None, dtype=pl.Boolean).alias("defcon_hit"),
+            pl.lit(None, dtype=pl.Int64).alias("defensive_contribution"),
+            pl.lit(2).alias("team_h_score"),
+            pl.lit(1).alias("team_a_score"),
+        )
+
+    prior_season = "2022-23" if season == "2023-24" else "2023-24"
+    seen_prior_seasons: list[str] = []
+    original_prior_rates = form.prior_season_rates
+
+    def record_prior_rates(previous: pl.DataFrame) -> pl.DataFrame:
+        seen_prior_seasons.extend(previous["season"].unique().to_list())
+        return original_prior_rates(previous)
+
+    monkeypatch.setattr(form, "prior_season_rates", record_prior_rates)
+
+    api.app.dependency_overrides[api.get_current_season] = lambda: "2026-27"
+    api.app.dependency_overrides[api.get_history] = pl.DataFrame
+    api.app.dependency_overrides[api.get_all_seasons] = lambda: pl.concat(
+        [_pre_defcon_history(prior_season), _pre_defcon_history(season)]
+    )
+
+    xpts = client.get(
+        "/players/expected-points-validation",
+        params={"season": season, "horizon": 1},
+    )
+    assert xpts.status_code == 200
+    assert seen_prior_seasons == [prior_season]
+    xpts_body = xpts.json()
+    assert xpts_body["horizon"] == 1
+    assert xpts_body["n_gameweeks"] == 5
+    assert xpts_body["n_predictions"] == 40
+    assert [row["signal"] for row in xpts_body["signals"]] == [
+        "expected_points",
+        "projected_xgi",
+        "est_xgi90",
+    ]
+    assert xpts_body["ep_next_n_gameweeks"] == 0
+    assert xpts_body["ep_next_n_predictions"] == 0
+    assert xpts_body["ep_next_signals"] == []
+
+    club_resp = client.get(
+        "/clubs/form-validation",
+        params={"season": season, "window": 1, "horizon": 1, "min_train_rows": 4},
+    )
+    assert club_resp.status_code == 200
+    club_body = club_resp.json()
+    assert {row["target"] for row in club_body} == {
+        "future_xg_per_match",
+        "future_xgc_per_match",
+    }
+    assert all(row["n_predictions"] > 0 for row in club_body)
+
+    # DefCon scoring starts in 2025-26, so pre-2025-26 seasons stay rejected.
+    defcon_resp = client.get(
+        "/players/defcon-probability-validation", params={"season": season}
+    )
+    assert defcon_resp.status_code == 422
+    assert "2025-26" in defcon_resp.json()["detail"]
+
+
+@pytest.mark.usefixtures("pinned_archive_season")
+def test_committed_2023_24_and_2024_25_archives_support_xpts_and_club_validation() -> (
+    None
+):
+    caches = (
+        api._cached_prior_rates,
+        api._cached_prior_defcon,
+        api._cached_expected_points_validation,
+        api._cached_club_form_validation,
+    )
+    for fn in caches:
+        fn.cache_clear()
+
+    with TestClient(api.app) as default_client:
+        for expected_hits, season in enumerate(("2023-24", "2024-25"), start=1):
+            xpts_first = default_client.get(
+                "/players/expected-points-validation",
+                params={"season": season, "horizon": 1},
+            )
+            xpts_second = default_client.get(
+                "/players/expected-points-validation",
+                params={"season": season, "horizon": 1},
+            )
+            assert xpts_first.status_code == 200
+            xpts_body = xpts_first.json()
+            assert xpts_second.json() == xpts_body
+            assert xpts_body["n_gameweeks"] == 32
+            assert xpts_body["n_predictions"] > 0
+            assert [row["signal"] for row in xpts_body["signals"]] == [
+                "expected_points",
+                "projected_xgi",
+                "est_xgi90",
+            ]
+            assert xpts_body["ep_next_signals"] == []
+            assert xpts_body["ep_next_n_predictions"] == 0
+            assert (
+                api._cached_expected_points_validation.cache_info().hits
+                == expected_hits
+            )
+
+            club_first = default_client.get(
+                "/clubs/form-validation", params={"season": season}
+            )
+            club_second = default_client.get(
+                "/clubs/form-validation", params={"season": season}
+            )
+            assert club_first.status_code == 200
+            club_body = club_first.json()
+            assert club_second.json() == club_body
+            assert {row["target"] for row in club_body} == {
+                "future_xg_per_match",
+                "future_xgc_per_match",
+            }
+            assert {row["n_predictions"] for row in club_body} == {460}
+            assert api._cached_club_form_validation.cache_info().hits == expected_hits
+
+            defcon_resp = default_client.get(
+                "/players/defcon-probability-validation", params={"season": season}
+            )
+            assert defcon_resp.status_code == 422
+
+        for path in ("/players/expected-points-validation", "/clubs/form-validation"):
+            rejected = default_client.get(path, params={"season": "2022-23"})
+            assert rejected.status_code == 422
+            assert "2023-24" in rejected.json()["detail"]
 
 
 def test_defcon_probability_uses_the_next_fixture_venue(client: TestClient) -> None:

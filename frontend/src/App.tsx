@@ -45,7 +45,8 @@ import {
 	DEFAULT_EXPECTED_POINTS_HORIZON,
 	DEFAULT_FORM_HORIZON,
 	evidenceSeasons,
-	seasonHasDefconAndClub,
+	seasonHasDefcon,
+	seasonHasMatchContext,
 } from "./lib/evidenceSeason";
 import {
 	computeBlockedClubs,
@@ -274,15 +275,15 @@ export default function App() {
 		expectedPointsHorizon,
 	});
 	const { picks: squadPicks, bank: importedTeamBank } = planningSquad;
-	// Earlier seasons only have a form backtest, so ignore the other queries.
-	const evidenceQueries = seasonHasDefconAndClub(evidenceSeason)
-		? [
-				defconValidationQuery,
-				expectedPointsValidationQuery,
-				clubValidationQuery,
-				formValidationQuery,
-			]
-		: [formValidationQuery];
+	// DefCon scoring starts in 2025-26; earlier seasons still run form,
+	// expected points, and club backtests when match context is available.
+	const evidenceQueries = [
+		...(seasonHasDefcon(evidenceSeason) ? [defconValidationQuery] : []),
+		...(seasonHasMatchContext(evidenceSeason)
+			? [expectedPointsValidationQuery, clubValidationQuery]
+			: []),
+		formValidationQuery,
+	];
 
 	// Resolve the outgoing player once the squad and live prices load, so a
 	// refreshed or shared URL restores replacement mode without a stale price.

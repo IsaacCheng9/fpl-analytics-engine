@@ -2652,26 +2652,42 @@ test("defaults research to the last complete season early in a live season", asy
 		);
 	});
 
-	// Earlier seasons only request, and wait for, the form backtest.
-	fireEvent.change(screen.getByLabelText("Season"), {
-		target: { value: "2024-25" },
-	});
-	await waitFor(() => {
+	// Pre-2025-26 seasons fetch form, expected points, and club backtests while
+	// skipping DefCon probability validation.
+	for (const historicalSeason of ["2024-25", "2023-24"]) {
+		fireEvent.change(screen.getByLabelText("Season"), {
+			target: { value: historicalSeason },
+		});
+		await waitFor(() => {
+			expect(
+				validationCalls()
+					.filter((url) => url.includes(`season=${historicalSeason}`))
+					.sort(),
+			).toEqual([
+				`/api/clubs/form-validation?season=${historicalSeason}`,
+				`/api/players/expected-points-validation?horizon=3&season=${historicalSeason}`,
+				`/api/players/form-validation?horizon=4&season=${historicalSeason}`,
+			]);
+		});
+		await waitFor(() => {
+			expect(
+				screen.getByText("Player Form Signals").closest("section"),
+			).toHaveAttribute("aria-busy", "false");
+		});
 		expect(
-			validationCalls().filter((url) => url.includes("season=2024-25")),
-		).toEqual(["/api/players/form-validation?horizon=4&season=2024-25"]);
-	});
-	await waitFor(() => {
-		expect(
-			screen.getByText("Player Form Signals").closest("section"),
-		).toHaveAttribute("aria-busy", "false");
-	});
-	expect(screen.getAllByText(/Not available for 2024-25/)).toHaveLength(3);
+			screen.getAllByText(new RegExp(`Not available for ${historicalSeason}`)),
+		).toHaveLength(1);
+		expect(screen.getByText("xPts Rank Correlation")).toBeInTheDocument();
+		expect(screen.getByText("Future Club xG")).toBeInTheDocument();
+	}
 
-	fireEvent.click(screen.getByRole("button", { name: "1 GW" }));
+	const formHorizons = within(
+		screen.getByRole("group", { name: "Form Backtest Horizon" }),
+	);
+	fireEvent.click(formHorizons.getByRole("button", { name: "1 GW" }));
 	await waitFor(() => {
 		expect(validationCalls().at(-1)).toBe(
-			"/api/players/form-validation?horizon=1&season=2024-25",
+			"/api/players/form-validation?horizon=1&season=2023-24",
 		);
 	});
 });
@@ -2688,6 +2704,26 @@ test("shows a load error when the form backtest fails", async () => {
 
 	expect(await screen.findByText(/Failed to load/)).toBeInTheDocument();
 	expect(screen.queryByText("Player Form Signals")).not.toBeInTheDocument();
+});
+
+test("shows a load error when expected points or club validation fails on 2024-25", async () => {
+	window.history.replaceState(
+		null,
+		"",
+		"/?tab=evidence&evidence_season=2024-25",
+	);
+	vi.mocked(fetch).mockImplementation((input) =>
+		String(input).includes("/players/expected-points-validation")
+			? Promise.resolve(new Response("{}", { status: 500 }))
+			: mockApiFetch(input),
+	);
+
+	render(withProviders(<App />));
+
+	expect(await screen.findByText(/Failed to load/)).toBeInTheDocument();
+	expect(
+		screen.queryByText("Expected Points (xPts) Model"),
+	).not.toBeInTheDocument();
 });
 
 test("hides point-in-time table filters on the research tab", async () => {
