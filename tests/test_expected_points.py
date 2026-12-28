@@ -934,6 +934,37 @@ def test_filter_injured_absences_rules_and_point_in_time() -> None:
     ]
 
 
+def test_filter_injured_absences_preserves_null_minutes_rows() -> None:
+    history = _history(rounds=4).with_columns(
+        pl.when((pl.col("element") == 12) & (pl.col("round") == 3))
+        .then(None)
+        .when((pl.col("element") == 12) & (pl.col("round") == 4))
+        .then(0)
+        .otherwise(pl.col("minutes"))
+        .cast(pl.Int64)
+        .alias("minutes")
+    )
+    snapshots = pl.DataFrame(
+        {
+            "as_of_gw": [2, 3],
+            "ep_next_gw": [3, 4],
+            "element": [12, 12],
+            "status": ["i", "i"],
+            "chance_of_playing_next_round": [0, 0],
+        },
+        schema_overrides={"chance_of_playing_next_round": pl.Int64},
+    )
+
+    filtered = expected_points.filter_injured_absences(history, snapshots, as_of_gw=4)
+
+    # GW3 has null minutes (unknown) and stays; GW4 has 0 minutes and drops.
+    assert filtered.filter(pl.col("element") == 12)["round"].sort().to_list() == [
+        1,
+        2,
+        3,
+    ]
+
+
 def test_playing_time_injury_filter_falls_back_when_all_rows_filtered() -> None:
     # Element 12: starts GW1-3, injured 0-min GW4.
     # Element 13: injured 0-min in ALL matches GW1-4.

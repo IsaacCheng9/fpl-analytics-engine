@@ -271,8 +271,8 @@ chance of playing from the same snapshot:
 
 - **xPts beats `ep_next` on this sample** – by 0.93 points per top 11 pick (95%
   interval +0.18 to +1.63), 0.077 in rank correlation (+0.046 to +0.112), and
-  2.9 percentage points in defender-attacker pair accuracy (+1.8 to +4.3 pp),
-  though ten gameweeks is a small sample
+  2.9 percentage points in defender-attacker pair accuracy (+1.6 to +4.2 pp,
+  pooled across gameweeks), though ten gameweeks is a small sample
 - **Availability and injury filtering matter** – even without live availability,
   the recency blend lifts raw xPts ahead of `ep_next` (0.320 vs 0.285), while
   combining current availability scaling with pre-deadline injury-filtered

@@ -213,7 +213,10 @@ def filter_injured_absences(
             how="left",
         )
         .filter(
-            ~(pl.col("_injured_absence").fill_null(False) & (pl.col("minutes") == 0))
+            ~(
+                pl.col("_injured_absence").fill_null(False)
+                & (pl.col("minutes") == 0).fill_null(False)
+            )
         )
         .drop("_injured_absence")
     )

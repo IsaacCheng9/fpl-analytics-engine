@@ -838,11 +838,16 @@ def _attach_expected_points(
 ) -> pl.DataFrame:
     """Attach 1-GW breakdown and 1/3/5-GW expected points from ``target_gw``."""
     load_horizons = None
-    filter_injured = live_players is not None
+    can_filter_injured = (
+        live_players is not None
+        and player_snapshots is not None
+        and not player_snapshots.is_empty()
+    )
     if use_default_fixtures and _using_default_snapshots(history, all_seasons, season):
 
         def _load_cached(
             live_teams: pl.DataFrame | None,
+            filter_injured: bool,
         ) -> dict[int, pl.DataFrame | None]:
             return _cached_expected_points_horizons(
                 DATA_ROOT,
@@ -852,7 +857,7 @@ def _attach_expected_points(
                 window,
                 use_live_fixtures,
                 _live_teams_cache_key(live_teams),
-                filter_injured,
+                filter_injured and can_filter_injured,
             )
 
         load_horizons = _load_cached
