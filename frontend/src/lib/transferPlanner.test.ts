@@ -1444,6 +1444,40 @@ describe("multi-GW horizon projections and chip semantics", () => {
 			"5-GW expected points are unavailable for this squad, so showing 1-GW projected xGI.",
 		);
 	});
+
+	test.each([
+		"bboost",
+		"3xc",
+	] as const)("suppresses single-GW chip bonus for %s on multi-GW horizon when next-GW xPts are unavailable", (chip) => {
+		const squad = makeMultiGwSquad().map((row) => ({
+			...row,
+			form: row.form
+				? {
+						...row.form,
+						expected_points: null,
+						expected_points_gw: NEXT_GW,
+						expected_points_3gw: 6,
+					}
+				: undefined,
+		}));
+
+		const result = compareTransferScenarios({
+			...base,
+			squadRows: squad,
+			transfers: [],
+			chip,
+			horizon: 3,
+		});
+
+		// 3-GW best XI without chip bonus: 11 x 6 + 6 captain = 72.
+		expect(result.effectiveHorizon).toBe(3);
+		expect(result.roll.projectedTotal).toBe(72);
+		expect(result.planned?.projectedTotal).toBe(result.roll.projectedTotal);
+		expect(result.planned?.grossDelta).toBe(0);
+		expect(result.planned?.notes).toContain(
+			"Next-GW expected points are unavailable, so the single-GW chip bonus is not added to the multi-GW total.",
+		);
+	});
 });
 
 test("prefers override, then exact selling price, then market price", () => {
