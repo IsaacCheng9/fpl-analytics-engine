@@ -3296,7 +3296,17 @@ def test_default_snapshot_player_detail_season_context(
         ).json()
         assert older["next_fixtures"] == []
         assert older["gameweeks"][0]["opponent_name"] is None
-        assert older["gameweeks"][0]["goals_scored"] is None
+        assert older["gameweeks"][0]["was_home"] is not None
+        assert older["gameweeks"][0]["goals_scored"] is not None
+        assert older["gameweeks"][0]["assists"] is not None
+        assert older["gameweeks"][0]["bonus"] is not None
+
+        legacy = default_client.get(
+            f"/players/{saka['element']}", params={"season": "2022-23"}
+        ).json()
+        assert legacy["next_fixtures"] == []
+        assert legacy["gameweeks"][0]["opponent_name"] is None
+        assert legacy["gameweeks"][0]["goals_scored"] is None
 
 
 def test_live_player_context_overlay_attaches_across_all_player_endpoints(
