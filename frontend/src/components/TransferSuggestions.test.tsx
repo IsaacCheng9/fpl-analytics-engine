@@ -233,7 +233,7 @@ describe("TransferSuggestions", () => {
 		).toBeInTheDocument();
 		expect(
 			screen.getByText(
-				"No budget-valid transfer improves net xPts over this horizon.",
+				"No improving transfer found among the options checked for net xPts over this horizon.",
 			),
 		).toBeInTheDocument();
 	});
@@ -291,7 +291,7 @@ describe("TransferSuggestions", () => {
 		fireEvent.click(screen.getByRole("button", { name: "2 Transfers" }));
 		expect(
 			screen.getByText(
-				"No budget-valid 2-transfer move improves net xGI over this horizon.",
+				"No improving 2-transfer move found among the options checked for net xGI over this horizon.",
 			),
 		).toBeInTheDocument();
 	});
@@ -327,9 +327,97 @@ describe("TransferSuggestions", () => {
 		expect(screen.queryByText(/3-GW/)).not.toBeInTheDocument();
 		expect(
 			screen.getByText(
-				"No budget-valid transfer improves net xPts over this horizon.",
+				"No improving transfer found among the options checked for net xPts over this horizon.",
 			),
 		).toBeInTheDocument();
+	});
+
+	test("shows muted availability note for used or future-half chips while keeping what-if suggestions visible", () => {
+		const fixtures = buildFixtures();
+
+		const { rerender } = render(
+			<TransferSuggestions
+				{...fixtures}
+				bank={1.0}
+				freeTransfers={1}
+				nextGw={NEXT_GW}
+				chip="wildcard"
+				chipsRemaining={[
+					{
+						name: "freehit",
+						label: "Free Hit",
+						available_from_gw: 20,
+						expires_gw: null,
+					},
+				]}
+				horizon={1}
+				onLoadSuggestion={vi.fn()}
+			/>,
+		);
+
+		fireEvent.click(screen.getByRole("button", { name: "Suggest Transfers" }));
+
+		expect(
+			screen.getByText(
+				"Wildcard has already been used for this half of the season; showing what-if suggestions.",
+			),
+		).toBeInTheDocument();
+		expect(
+			screen.getByRole("list", { name: "Suggested transfers" }),
+		).toBeInTheDocument();
+
+		rerender(
+			<TransferSuggestions
+				{...fixtures}
+				bank={1.0}
+				freeTransfers={1}
+				nextGw={NEXT_GW}
+				chip="freehit"
+				chipsRemaining={[
+					{
+						name: "freehit",
+						label: "Free Hit",
+						available_from_gw: 20,
+						expires_gw: null,
+					},
+				]}
+				horizon={1}
+				onLoadSuggestion={vi.fn()}
+			/>,
+		);
+
+		expect(
+			screen.getByText(
+				"Free Hit is not yet available until GW20; showing what-if suggestions.",
+			),
+		).toBeInTheDocument();
+		expect(
+			screen.getByRole("list", { name: "Suggested transfers" }),
+		).toBeInTheDocument();
+
+		rerender(
+			<TransferSuggestions
+				{...fixtures}
+				bank={1.0}
+				freeTransfers={1}
+				nextGw={20}
+				chip="freehit"
+				chipsRemaining={[
+					{
+						name: "freehit",
+						label: "Free Hit",
+						available_from_gw: 20,
+						expires_gw: null,
+					},
+				]}
+				horizon={1}
+				onLoadSuggestion={vi.fn()}
+			/>,
+		);
+
+		expect(
+			screen.queryByText(/showing what-if suggestions/),
+		).not.toBeInTheDocument();
 	});
 
 	test("renders nothing for empty squad or post-season", () => {

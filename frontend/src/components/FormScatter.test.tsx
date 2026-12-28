@@ -6,6 +6,7 @@ import {
 	within,
 } from "@testing-library/react";
 import { cloneElement, isValidElement, type ReactElement } from "react";
+import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { FormPlayer } from "../api";
 import { FormScatter } from "./FormScatter";
@@ -1026,4 +1027,123 @@ test("renders rich tooltip metrics across all modes and handles inactive state",
 
 	rerender(<ScatterTooltip active payload={[]} mode="value" />);
 	expect(container).toBeEmptyDOMElement();
+});
+
+test("preserves 2-decimal fractional ticks on small [0, 1] xPts domains", async () => {
+	window.localStorage.setItem("fpl-form-scatter-collapsed", "false");
+	window.localStorage.setItem("fpl-form-scatter-mode", "xpts");
+
+	render(
+		<FormScatter
+			players={[
+				makePlayer({
+					element: 60,
+					web_name: "BenchFodder",
+					price: 4.0,
+					expected_points: 0.4,
+				}),
+			]}
+		/>,
+	);
+	await waitFor(() => {
+		expect(screen.getByText("Expected Points (1 GW)")).toBeInTheDocument();
+	});
+	expect(scatterPlotState.lastProps?.yDomain).toEqual([0, 1]);
+	expect(screen.getByText("0.25")).toBeInTheDocument();
+	expect(screen.getByText("0.5")).toBeInTheDocument();
+	expect(screen.getByText("0.75")).toBeInTheDocument();
+	expect(screen.getByText("1")).toBeInTheDocument();
+	expect(screen.queryByText("0.3")).not.toBeInTheDocument();
+});
+
+test("renders safely during SSR when window is undefined", () => {
+	vi.stubGlobal("window", undefined);
+	try {
+		const html = renderToString(<FormScatter players={samplePlayers} />);
+		expect(html).toContain("Projected xGI vs Price");
+		expect(html).toContain("Show Chart");
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
+
+test("rejects negative prices, supports negative xPts domains, and prefers explicit 1-GW xPts per million", async () => {
+	window.localStorage.setItem("fpl-form-scatter-collapsed", "false");
+	window.localStorage.setItem("fpl-form-scatter-mode", "xpts");
+
+	render(
+		<FormScatter
+			players={[
+				makePlayer({
+					element: 70,
+					web_name: "NegativePrice",
+					price: -1.5,
+					expected_points: 4.0,
+				}),
+				makePlayer({
+					element: 71,
+					web_name: "NegativeXpts",
+					price: 4.5,
+					expected_points: -0.4,
+					expected_points_per_million: -0.09,
+				}),
+				makePlayer({
+					element: 72,
+					web_name: "ExplicitRatio",
+					price: 8.0,
+					expected_points: 6.0,
+					expected_points_per_million: 0.82,
+				}),
+			]}
+		/>,
+	);
+	await waitFor(() => {
+		expect(screen.getByText("Expected Points (1 GW)")).toBeInTheDocument();
+	});
+
+	const plotted =
+		scatterPlotState.lastProps?.series.flatMap((s) => s.points) ?? [];
+	expect(plotted.map((p) => p.name)).not.toContain("NegativePrice");
+	expect(plotted.map((p) => p.name)).toContain("NegativeXpts");
+	expect(scatterPlotState.lastProps?.yDomain).toEqual([-1, 7]);
+	expect(plotted.find((p) => p.name === "ExplicitRatio")?.xptsPerMillion).toBe(
+		0.82,
+	);
+});
+
+test("ScatterTooltip does not fall back to stale xptsPerMillion when horizon xPts is null", () => {
+	const point: ScatterPoint = {
+		element: 3,
+		name: "Saka",
+		team: "Arsenal",
+		position: "MID",
+		price: 10.0,
+		projectedXgi: 0.69,
+		estXgi90: 0.74,
+		projectedMinutes: 84,
+		windowXgi90: 0.8,
+		seasonXgi90: 0.7,
+		expectedPoints: 6.2,
+		expectedPoints3gw: null,
+		expectedPoints5gw: 28.4,
+		xptsPerMillion: 0.62,
+		isOwned: false,
+		isShortlisted: false,
+		x: 10.0,
+		y: 6.2,
+	};
+
+	const { container } = render(
+		<ScatterTooltip
+			active
+			payload={[{ payload: point }]}
+			mode="xpts"
+			xptsHorizon={3}
+		/>,
+	);
+	const tooltip = within(container);
+	expect(tooltip.getByText("xPts (3 GW)")).toBeInTheDocument();
+	expect(tooltip.getByText("xPts/\u00a3m")).toBeInTheDocument();
+	expect(tooltip.getAllByText("-")).toHaveLength(2);
+	expect(tooltip.queryByText("0.62")).not.toBeInTheDocument();
 });

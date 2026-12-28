@@ -1,8 +1,12 @@
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { useId, useMemo, useState } from "react";
-import type { CurrentPlayerContext, FormPlayer } from "../api";
+import type {
+	CurrentPlayerContext,
+	FormPlayer,
+	FplChipAvailability,
+} from "../api";
 import { fmtDelta, fmtPrice } from "../lib/format";
-import { formatChipLabel } from "../lib/fplChip";
+import { formatChipLabel, normaliseActiveChip } from "../lib/fplChip";
 import {
 	isSeasonOver,
 	type SquadInsightRow,
@@ -29,10 +33,36 @@ export type TransferSuggestionsProps = {
 	freeTransfers: number | null;
 	nextGw: number | null;
 	chip: PlannerChip;
+	chipsRemaining?: readonly FplChipAvailability[] | null;
 	horizon: PlannerHorizon;
 	sellingPriceOverrides?: SellingPriceOverrides | null;
 	onLoadSuggestion: (suggestion: TransferSuggestion) => void;
 };
+
+function chipAvailabilityNote(
+	chip: PlannerChip,
+	chipsRemaining: readonly FplChipAvailability[] | null | undefined,
+	nextGw: number | null,
+): string | null {
+	if (chip === "none" || chipsRemaining == null) {
+		return null;
+	}
+	const availability = chipsRemaining.find(
+		(entry) => normaliseActiveChip(entry.name) === chip,
+	);
+	const label = availability?.label ?? formatChipLabel(chip) ?? chip;
+	if (!availability) {
+		return `${label} has already been used for this half of the season; showing what-if suggestions.`;
+	}
+	if (
+		availability.available_from_gw != null &&
+		nextGw !== null &&
+		nextGw < availability.available_from_gw
+	) {
+		return `${label} is not yet available until GW${availability.available_from_gw}; showing what-if suggestions.`;
+	}
+	return null;
+}
 
 const TRANSFER_COUNT_OPTIONS: readonly {
 	count: TransferSuggestionCount;
@@ -62,6 +92,7 @@ export function TransferSuggestions({
 	freeTransfers,
 	nextGw,
 	chip,
+	chipsRemaining = null,
 	horizon,
 	sellingPriceOverrides = null,
 	onLoadSuggestion,
@@ -150,6 +181,7 @@ export function TransferSuggestions({
 	const unit = activeMetric === "points" ? "xPts" : "xGI";
 	const digits = activeMetric === "points" ? 1 : 2;
 	const chipLabel = chip !== "none" ? formatChipLabel(chip) : null;
+	const chipNote = chipAvailabilityNote(chip, chipsRemaining, nextGw);
 	const rankingLabel = chipLabel
 		? `Ranked by ${coveredGws}-GW Net ${unit} (${chipLabel})`
 		: `Ranked by ${coveredGws}-GW Net ${unit}`;
@@ -203,11 +235,17 @@ export function TransferSuggestions({
 						})}
 					</fieldset>
 
+					{chipNote ? (
+						<p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+							{chipNote}
+						</p>
+					) : null}
+
 					{suggestions.length === 0 ? (
 						<p className="text-xs text-zinc-500 dark:text-zinc-400">
 							{transferCount === 1
-								? `No budget-valid transfer improves net ${unit} over this horizon.`
-								: `No budget-valid 2-transfer move improves net ${unit} over this horizon.`}
+								? `No improving transfer found among the options checked for net ${unit} over this horizon.`
+								: `No improving 2-transfer move found among the options checked for net ${unit} over this horizon.`}
 						</p>
 					) : (
 						<ol aria-label="Suggested transfers" className="space-y-1.5">

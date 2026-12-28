@@ -937,6 +937,7 @@ export function TransferPlanner({
 				freeTransfers={freeTransfers}
 				nextGw={nextGw}
 				chip={chip}
+				chipsRemaining={chipsRemaining}
 				horizon={horizon}
 				sellingPriceOverrides={sellingPriceOverrides}
 				onLoadSuggestion={loadSuggestion}

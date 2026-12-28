@@ -227,6 +227,9 @@ function buildScatterPoints(
 		let x: number | null = null;
 		let y: number | null = null;
 		if (mode === "xpts") {
+			if (player.price < 0) {
+				continue;
+			}
 			x = player.price;
 			y = getExpectedPointsForHorizon(player, xptsHorizon);
 		} else if (mode === "value") {
@@ -254,13 +257,20 @@ function buildScatterPoints(
 			player,
 			xptsHorizon,
 		);
+		const explicitOneGwPerMillion =
+			xptsHorizon === 1 &&
+			typeof player.expected_points_per_million === "number" &&
+			Number.isFinite(player.expected_points_per_million)
+				? player.expected_points_per_million
+				: null;
 		const xptsPerMillion =
-			activeExpectedPoints !== null &&
+			explicitOneGwPerMillion ??
+			(activeExpectedPoints !== null &&
 			Number.isFinite(activeExpectedPoints) &&
 			Number.isFinite(player.price) &&
 			player.price > 0
 				? activeExpectedPoints / player.price
-				: null;
+				: null);
 		points.push({
 			element: player.element,
 			name: player.web_name,

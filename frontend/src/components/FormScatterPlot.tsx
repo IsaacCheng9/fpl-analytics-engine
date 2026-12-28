@@ -79,7 +79,14 @@ function formatAxisTick(
 		return String(Math.round(value));
 	}
 	if (axis === "y" && mode === "xpts") {
-		return Number.isInteger(value) ? String(value) : value.toFixed(1);
+		const rounded = Math.round(value * 100) / 100;
+		const normalised = Object.is(rounded, -0) ? 0 : rounded;
+		if (Number.isInteger(normalised)) {
+			return String(normalised);
+		}
+		return Math.abs(normalised * 10 - Math.round(normalised * 10)) < 1e-9
+			? normalised.toFixed(1)
+			: normalised.toFixed(2);
 	}
 	return value.toFixed(2);
 }
@@ -108,13 +115,22 @@ function tooltipMetrics(
 	const price = fmtPrice(point.price);
 
 	if (mode === "xpts") {
-		const activeXpts = activeHorizonExpectedPoints(point, xptsHorizon);
-		const xptsPerMillion =
-			activeXpts !== null && activeXpts === point.y
+		const rawActiveXpts = activeHorizonExpectedPoints(point, xptsHorizon);
+		const activeXpts =
+			rawActiveXpts !== null && Number.isFinite(rawActiveXpts)
+				? rawActiveXpts
+				: null;
+		const hasPositivePrice = Number.isFinite(point.price) && point.price > 0;
+		const cachedPerMillion =
+			point.xptsPerMillion !== null && Number.isFinite(point.xptsPerMillion)
 				? point.xptsPerMillion
-				: activeXpts !== null && point.price > 0
-					? activeXpts / point.price
-					: point.xptsPerMillion;
+				: null;
+		const xptsPerMillion =
+			activeXpts === null || !hasPositivePrice
+				? null
+				: activeXpts === point.y && cachedPerMillion !== null
+					? cachedPerMillion
+					: activeXpts / point.price;
 		return [
 			{
 				label: `xPts (${xptsHorizon} GW)`,
