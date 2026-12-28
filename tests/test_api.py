@@ -1,11 +1,13 @@
 """Tests for the FastAPI endpoints."""
 
 import json
+import shutil
 import threading
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
+from typing import Self
 
 import polars as pl
 import pytest
@@ -6922,78 +6924,159 @@ def _pin_api_clock(monkeypatch: pytest.MonkeyPatch, pinned: datetime) -> None:
 
     class _FixedDatetime(datetime):
         @classmethod
-        def now(cls, tz=None):
-            return (
-                pinned.astimezone(tz) if tz is not None else pinned.replace(tzinfo=None)
-            )
+        def now(cls, tz: tzinfo | None = None) -> Self:
+            if tz is not None:
+                return cls.fromtimestamp(pinned.timestamp(), tz=tz)
+            return cls.fromtimestamp(pinned.timestamp(), tz=UTC).replace(tzinfo=None)
 
     monkeypatch.setattr(api, "datetime", _FixedDatetime)
 
 
-@pytest.mark.usefixtures("pinned_archive_season")
+def _clear_all_api_caches() -> None:
+    """Clear every cached data loader and derived model cache in ``api``."""
+    caches = (
+        api._current_season,
+        api._load_history,
+        api._load_fixtures,
+        api._load_fixture_snapshots,
+        api._load_player_snapshots,
+        api._load_season_fixture_snapshots,
+        api._load_season_player_snapshots,
+        api._load_teams,
+        api._load_season_teams,
+        api._load_events,
+        api._load_players_snapshot,
+        api._load_all_seasons,
+        api._cached_prior_rates,
+        api._cached_prior_defcon,
+        api._cached_expected_points_horizons,
+        api._cached_defcon_probabilities,
+        api._cached_form_validation,
+        api._cached_defcon_probability_validation,
+        api._cached_expected_points_validation,
+        api._cached_club_form_validation,
+    )
+    for cache in caches:
+        cache.cache_clear()
+    api._clear_live_bootstrap_cache()
+
+
+def _build_mid_season_archive(tmp_path: Path, *, max_gw: int = 12) -> Path:
+    """Copy a deterministic GW1..``max_gw`` archive under ``tmp_path``."""
+    shutil.copytree(Path("data/2025-26"), tmp_path / "2025-26")
+    season_dir = tmp_path / "2026-27"
+    shutil.copytree(Path("data/2026-27"), season_dir)
+
+    enriched_path = season_dir / "enriched.parquet"
+    pl.read_parquet(enriched_path).filter(pl.col("round") <= max_gw).write_parquet(
+        enriched_path
+    )
+
+    events_path = season_dir / "events.parquet"
+    pl.read_parquet(events_path).with_columns(
+        (pl.col("id") <= max_gw).alias("finished"),
+        (pl.col("id") == max_gw - 1).alias("is_previous"),
+        (pl.col("id") == max_gw).alias("is_current"),
+        (pl.col("id") == max_gw + 1).alias("is_next"),
+    ).write_parquet(events_path)
+
+    fixtures_path = season_dir / "fixtures.parquet"
+    completed_fixture = pl.col("event").is_not_null() & (pl.col("event") <= max_gw)
+    pl.read_parquet(fixtures_path).with_columns(
+        completed_fixture.alias("finished"),
+        completed_fixture.alias("finished_provisional"),
+        completed_fixture.alias("started"),
+    ).write_parquet(fixtures_path)
+
+    for snapshot_name in ("fixture_snapshots.parquet", "player_snapshots.parquet"):
+        snapshot_path = season_dir / snapshot_name
+        if snapshot_path.exists():
+            pl.read_parquet(snapshot_path).filter(
+                pl.col("as_of_gw") <= max_gw
+            ).write_parquet(snapshot_path)
+
+    return tmp_path
+
+
 def test_default_snapshot_caches_expected_points_horizons_with_exact_detail_parity(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     def offline_bootstrap() -> dict:
         raise requests.ConnectionError("offline")
 
+    archive_root = _build_mid_season_archive(tmp_path, max_gw=12)
+    monkeypatch.setattr(api, "DATA_ROOT", archive_root)
     monkeypatch.setattr(api.fpl_client, "get_fpl_bootstrap_live", offline_bootstrap)
-    api._clear_live_bootstrap_cache()
-    api._cached_expected_points_horizons.cache_clear()
-    events = api._load_events()
-    _pin_api_clock(monkeypatch, _mid_season_clock(events))
-    assert not api.app.dependency_overrides
+    _clear_all_api_caches()
 
-    with TestClient(api.app) as default_client:
-        form_response = default_client.get("/players/form")
-        assert form_response.status_code == 200
-        form_rows = form_response.json()
-        assert api._cached_expected_points_horizons.cache_info().misses == 1
-        assert api._cached_expected_points_horizons.cache_info().hits == 0
+    try:
+        events = api._load_events()
+        _pin_api_clock(monkeypatch, _mid_season_clock(events))
+        assert not api.app.dependency_overrides
 
-        sample = [row for row in form_rows if row["expected_points"] is not None][:3]
-        assert sample
-        for idx, form_row in enumerate(sample, start=1):
-            detail_response = default_client.get(f"/players/{form_row['element']}")
-            assert detail_response.status_code == 200
-            detail = detail_response.json()
-            assert detail["expected_points_gw"] == form_row["expected_points_gw"]
-            assert detail["expected_points"] == form_row["expected_points"]
-            assert detail["expected_points_3gw"] == form_row["expected_points_3gw"]
-            assert detail["expected_points_5gw"] == form_row["expected_points_5gw"]
-            assert (
-                detail["expected_points_breakdown"]
-                == form_row["expected_points_breakdown"]
-            )
-            assert api._cached_expected_points_horizons.cache_info().hits == idx
+        with TestClient(api.app) as default_client:
+            form_response = default_client.get("/players/form")
+            assert form_response.status_code == 200
+            form_rows = form_response.json()
             assert api._cached_expected_points_horizons.cache_info().misses == 1
+            assert api._cached_expected_points_horizons.cache_info().hits == 0
 
-        # Explicit historical as_of_gw=10 also shares the cache cleanly.
-        hist_form = default_client.get("/players/form", params={"as_of_gw": 10}).json()
-        hist_row = next(row for row in hist_form if row["expected_points"] is not None)
-        misses_after_hist_form = (
-            api._cached_expected_points_horizons.cache_info().misses
-        )
-        hits_before_hist_detail = api._cached_expected_points_horizons.cache_info().hits
-        hist_detail = default_client.get(
-            f"/players/{hist_row['element']}", params={"as_of_gw": 10}
-        ).json()
-        assert hist_detail["expected_points_gw"] == hist_row["expected_points_gw"]
-        assert hist_detail["expected_points"] == hist_row["expected_points"]
-        assert hist_detail["expected_points_3gw"] == hist_row["expected_points_3gw"]
-        assert hist_detail["expected_points_5gw"] == hist_row["expected_points_5gw"]
-        assert (
-            hist_detail["expected_points_breakdown"]
-            == hist_row["expected_points_breakdown"]
-        )
-        assert (
-            api._cached_expected_points_horizons.cache_info().misses
-            == misses_after_hist_form
-        )
-        assert (
-            api._cached_expected_points_horizons.cache_info().hits
-            == hits_before_hist_detail + 1
-        )
+            sample = [row for row in form_rows if row["expected_points"] is not None][
+                :3
+            ]
+            assert sample
+            assert sample[0]["expected_points_gw"] == 13
+            for idx, form_row in enumerate(sample, start=1):
+                detail_response = default_client.get(f"/players/{form_row['element']}")
+                assert detail_response.status_code == 200
+                detail = detail_response.json()
+                assert detail["expected_points_gw"] == form_row["expected_points_gw"]
+                assert detail["expected_points"] == form_row["expected_points"]
+                assert detail["expected_points_3gw"] == form_row["expected_points_3gw"]
+                assert detail["expected_points_5gw"] == form_row["expected_points_5gw"]
+                assert (
+                    detail["expected_points_breakdown"]
+                    == form_row["expected_points_breakdown"]
+                )
+                assert api._cached_expected_points_horizons.cache_info().hits == idx
+                assert api._cached_expected_points_horizons.cache_info().misses == 1
+
+            # Explicit historical as_of_gw=10 also shares the cache cleanly.
+            hist_form = default_client.get(
+                "/players/form", params={"as_of_gw": 10}
+            ).json()
+            hist_row = next(
+                row for row in hist_form if row["expected_points"] is not None
+            )
+            assert hist_row["expected_points_gw"] == 11
+            misses_after_hist_form = (
+                api._cached_expected_points_horizons.cache_info().misses
+            )
+            hits_before_hist_detail = (
+                api._cached_expected_points_horizons.cache_info().hits
+            )
+            hist_detail = default_client.get(
+                f"/players/{hist_row['element']}", params={"as_of_gw": 10}
+            ).json()
+            assert hist_detail["expected_points_gw"] == hist_row["expected_points_gw"]
+            assert hist_detail["expected_points"] == hist_row["expected_points"]
+            assert hist_detail["expected_points_3gw"] == hist_row["expected_points_3gw"]
+            assert hist_detail["expected_points_5gw"] == hist_row["expected_points_5gw"]
+            assert (
+                hist_detail["expected_points_breakdown"]
+                == hist_row["expected_points_breakdown"]
+            )
+            assert (
+                api._cached_expected_points_horizons.cache_info().misses
+                == misses_after_hist_form
+            )
+            assert (
+                api._cached_expected_points_horizons.cache_info().hits
+                == hits_before_hist_detail + 1
+            )
+    finally:
+        _clear_all_api_caches()
 
 
 def test_overridden_expected_points_requests_never_touch_data_root(
@@ -7064,61 +7147,68 @@ def test_overridden_expected_points_requests_never_touch_data_root(
             loader.cache_clear()
 
 
-@pytest.mark.usefixtures("pinned_archive_season")
 def test_concurrent_default_snapshot_requests_coalesce_expected_points_cache(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     def offline_bootstrap() -> dict:
         raise requests.ConnectionError("offline")
 
+    archive_root = _build_mid_season_archive(tmp_path, max_gw=12)
+    monkeypatch.setattr(api, "DATA_ROOT", archive_root)
     monkeypatch.setattr(api.fpl_client, "get_fpl_bootstrap_live", offline_bootstrap)
-    api._clear_live_bootstrap_cache()
-    events = api._load_events()
-    _pin_api_clock(monkeypatch, _mid_season_clock(events))
-    assert not api.app.dependency_overrides
+    _clear_all_api_caches()
 
-    history = api._load_history()
-    element = int(history.filter(pl.col("minutes") > 0)["element"][0])
-    api._cached_expected_points_horizons.cache_clear()
-    api._load_history.cache_clear()
-    api._load_fixtures.cache_clear()
-    api._load_all_seasons.cache_clear()
+    try:
+        events = api._load_events()
+        _pin_api_clock(monkeypatch, _mid_season_clock(events))
+        assert not api.app.dependency_overrides
 
-    paths = [
-        "/players/form",
-        f"/players/{element}",
-        "/players/form",
-        f"/players/{element}",
-        "/players/form",
-        f"/players/{element}",
-    ]
-    barrier = threading.Barrier(len(paths))
+        history = api._load_history()
+        element = int(history.filter(pl.col("minutes") > 0)["element"][0])
+        _clear_all_api_caches()
 
-    def fetch(path: str) -> dict:
-        with TestClient(api.app) as thread_client:
-            barrier.wait(timeout=10)
-            response = thread_client.get(path)
-            assert response.status_code == 200
-            payload = response.json()
-            if path == "/players/form":
-                return next(row for row in payload if row["element"] == element)
-            return payload
+        paths = [
+            "/players/form",
+            f"/players/{element}",
+            "/players/form",
+            f"/players/{element}",
+            "/players/form",
+            f"/players/{element}",
+        ]
+        barrier = threading.Barrier(len(paths))
 
-    with ThreadPoolExecutor(max_workers=len(paths)) as pool:
-        results = list(pool.map(fetch, paths))
+        def fetch(path: str) -> dict:
+            with TestClient(api.app) as thread_client:
+                barrier.wait(timeout=10)
+                response = thread_client.get(path)
+                assert response.status_code == 200
+                payload = response.json()
+                if path == "/players/form":
+                    return next(row for row in payload if row["element"] == element)
+                return payload
 
-    cache_info = api._cached_expected_points_horizons.cache_info()
-    assert cache_info.misses == 1
-    assert cache_info.hits >= 5
+        with ThreadPoolExecutor(max_workers=len(paths)) as pool:
+            results = list(pool.map(fetch, paths))
 
-    baseline = results[0]
-    assert baseline["expected_points"] is not None
-    for row in results[1:]:
-        assert row["expected_points_gw"] == baseline["expected_points_gw"]
-        assert row["expected_points"] == baseline["expected_points"]
-        assert row["expected_points_3gw"] == baseline["expected_points_3gw"]
-        assert row["expected_points_5gw"] == baseline["expected_points_5gw"]
-        assert row["expected_points_breakdown"] == baseline["expected_points_breakdown"]
+        cache_info = api._cached_expected_points_horizons.cache_info()
+        assert cache_info.misses == 1
+        assert cache_info.hits >= 5
+
+        baseline = results[0]
+        assert baseline["expected_points_gw"] == 13
+        assert baseline["expected_points"] is not None
+        for row in results[1:]:
+            assert row["expected_points_gw"] == baseline["expected_points_gw"]
+            assert row["expected_points"] == baseline["expected_points"]
+            assert row["expected_points_3gw"] == baseline["expected_points_3gw"]
+            assert row["expected_points_5gw"] == baseline["expected_points_5gw"]
+            assert (
+                row["expected_points_breakdown"]
+                == baseline["expected_points_breakdown"]
+            )
+    finally:
+        _clear_all_api_caches()
 
 
 def test_player_detail_attaches_expected_points_for_live_historical_and_archived(

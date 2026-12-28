@@ -89,6 +89,14 @@ def prior_season_defcon(history: pl.DataFrame, min_minutes: int = 1) -> pl.DataF
     if eligible.is_empty():
         return pl.DataFrame(schema=_PRIOR_DEFCON_SCHEMA)
 
+    sort_cols = [
+        column
+        for column in ("code", "round", "kickoff_time", "fixture")
+        if column in eligible.columns
+    ]
+    if sort_cols:
+        eligible = eligible.sort(sort_cols)
+
     if "defcon_threshold" in eligible.columns:
         threshold_expr = (
             pl.col("defcon_threshold").sort_by("round").last()
@@ -99,7 +107,7 @@ def prior_season_defcon(history: pl.DataFrame, min_minutes: int = 1) -> pl.DataF
         threshold_expr = pl.lit(None, dtype=pl.Int64)
 
     return (
-        eligible.group_by(pl.col("code").cast(pl.Int64))
+        eligible.group_by(pl.col("code").cast(pl.Int64), maintain_order=True)
         .agg(
             pl.col("defensive_contribution")
             .sum()
@@ -144,15 +152,23 @@ def venue_multipliers(
         (pl.col("round") <= as_of_gw)
         & _eligible_minutes(min_minutes)
         & pl.col("defcon_hit").is_not_null()
-    ).select(
-        "position", _venue_col(history), pl.col("defensive_contribution").alias("count")
+    ).with_columns(
+        _venue_col(history),
+        pl.col("defensive_contribution").alias("count"),
     )
+    sort_cols = [
+        column
+        for column in ("position", "was_home", "element", "round", "fixture")
+        if column in eligible.columns
+    ]
     position_mean = pl.col("count").mean().over("position")
     return (
-        eligible.drop_nulls()
+        eligible.drop_nulls(["position", "was_home", "count"])
+        .sort(sort_cols)
+        .select("position", "was_home", "count")
         .with_columns(position_mean.alias("mean"))
         .filter(pl.col("mean") > 0)
-        .group_by("position", "was_home")
+        .group_by("position", "was_home", maintain_order=True)
         .agg(
             ((pl.col("count").sum() / pl.col("mean").first()) + VENUE_PRIOR_APPEARANCES)
             .truediv(pl.len() + VENUE_PRIOR_APPEARANCES)
@@ -211,6 +227,8 @@ def _latest_player_meta(history: pl.DataFrame, as_of_gw: int) -> pl.DataFrame:
     sort_cols = ["round"]
     if "kickoff_time" in point_in_time.columns:
         sort_cols.append("kickoff_time")
+    if "fixture" in point_in_time.columns:
+        sort_cols.append("fixture")
     aggs = [
         pl.col("web_name").last(),
         pl.col("position").last(),
@@ -218,7 +236,11 @@ def _latest_player_meta(history: pl.DataFrame, as_of_gw: int) -> pl.DataFrame:
     ]
     if "code" in point_in_time.columns:
         aggs.append(pl.col("code").cast(pl.Int64).last().alias("code"))
-    return point_in_time.sort(sort_cols, nulls_last=True).group_by("element").agg(aggs)
+    return (
+        point_in_time.sort(sort_cols, nulls_last=True)
+        .group_by("element", maintain_order=True)
+        .agg(aggs)
+    )
 
 
 def _estimate_position_priors(
@@ -248,8 +270,10 @@ def _estimate_position_priors(
     Returns:
         One row per position with ``alpha_prior`` and ``beta_prior``.
     """
+    if "element" in per_player.columns:
+        per_player = per_player.sort("element")
     rows: list[dict[str, object]] = []
-    for position in per_player["position"].unique().to_list():
+    for position in per_player["position"].unique().sort().to_list():
         group = per_player.filter(pl.col("position") == position)
         total_games = int(group["games"].sum())
         if total_games == 0:
@@ -328,13 +352,21 @@ def defcon_probabilities(
     # Resolve club and labels from full point-in-time history so mid-season
     # transfers always carry their latest club even before a 60+ min game.
     meta = _latest_player_meta(history, as_of_gw)
+    sort_cols = [
+        column
+        for column in ("element", "round", "kickoff_time", "fixture")
+        if column in eligible.columns
+    ]
+    if sort_cols:
+        eligible = eligible.sort(sort_cols)
     per_player = (
-        eligible.group_by("element")
+        eligible.group_by("element", maintain_order=True)
         .agg(
             pl.col("defcon_hit").sum().alias("hits"),
             pl.len().alias("games"),
         )
         .join(meta, on="element", how="left")
+        .sort("element")
     )
     priors = _estimate_position_priors(
         per_player, min_games_for_prior, prior_strength, empirical_bayes
@@ -602,8 +634,10 @@ def _gamma_position_priors(
     per-game counts via method of moments. A zero mean supplies zero prior
     counts, leaving room for evidence from a previous season.
     """
+    if "element" in per_player.columns:
+        per_player = per_player.sort("element")
     priors: dict[str, tuple[float, float]] = {}
-    for position in per_player["position"].unique().to_list():
+    for position in per_player["position"].unique().sort().to_list():
         group = per_player.filter(pl.col("position") == position)
         total_games = int(group["games"].sum())
         if total_games == 0:
@@ -698,8 +732,15 @@ def defcon_count_probabilities(
     # Resolve club and labels from full point-in-time history so mid-season
     # transfers always carry their latest club even before a 60+ min game.
     meta = _latest_player_meta(history, as_of_gw)
+    sort_cols = [
+        column
+        for column in ("element", "round", "kickoff_time", "fixture")
+        if column in eligible.columns
+    ]
+    if sort_cols:
+        eligible = eligible.sort(sort_cols)
     per_player = (
-        eligible.group_by("element")
+        eligible.group_by("element", maintain_order=True)
         .agg(
             pl.col("defcon_threshold").first().alias("threshold"),
             pl.col("defensive_contribution").sum().alias("total_count"),
@@ -707,6 +748,7 @@ def defcon_count_probabilities(
             pl.len().alias("games"),
         )
         .join(meta, on="element", how="left")
+        .sort("element")
     )
     priors = _gamma_position_priors(
         per_player, min_games_for_prior, prior_strength, empirical_bayes
@@ -734,12 +776,16 @@ def defcon_count_probabilities(
 
     if venues is None:
         venues = pl.DataFrame(schema={"element": pl.Int64, "was_home": pl.Boolean})
-    per_player = per_player.join(
-        venues.select("element", "was_home").unique(), on="element", how="left"
-    ).join(
-        venue_multipliers(history, as_of_gw, min_minutes),
-        on=["position", "was_home"],
-        how="left",
+    per_player = (
+        per_player.join(
+            venues.select("element", "was_home").unique(), on="element", how="left"
+        )
+        .join(
+            venue_multipliers(history, as_of_gw, min_minutes),
+            on=["position", "was_home"],
+            how="left",
+        )
+        .sort("element", "was_home", nulls_last=True)
     )
 
     records = []
@@ -862,7 +908,7 @@ def _apply_count_calibration(
         calibration_rows.with_columns(
             _probability_bin("count_prob", bins).alias("calibration_bin")
         )
-        .group_by("calibration_bin")
+        .group_by("calibration_bin", maintain_order=True)
         .agg(
             pl.len().alias("calibration_n"),
             pl.col("hit").sum().alias("calibration_hits"),
