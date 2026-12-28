@@ -25,9 +25,14 @@ DEFAULT_WINDOW = 5
 # made rankings worse, so they keep their season-to-date rate.
 PRIOR_WEIGHT_MINUTES = 900
 PRIOR_MIN_MINUTES = 900
-# Weight on recent minutes per club match when projecting playing time. An even
-# blend with the season rate beat either rate alone in backtests.
-PROJECTED_MINUTES_WINDOW_WEIGHT = 0.5
+# Season-anchored recency blend for projecting minutes per club match and
+# playing-time probabilities: 0.20 * last + 0.55 * EWMA(alpha=0.30) +
+# 0.25 * season. Beat the 50/50 window/season blend across 2023-24 to 2026-27.
+PROJECTED_MINUTES_LAST_WEIGHT = 0.20
+PROJECTED_MINUTES_EWMA_WEIGHT = 0.55
+PROJECTED_MINUTES_SEASON_WEIGHT = 0.25
+PROJECTED_MINUTES_EWMA_ALPHA = 0.30
+FULL_APPEARANCE_MINUTES = 60
 PRIOR_METRICS = ("xg", "xa", "xgi")
 # League-average matches added to each club's record and each venue's sample
 # when rating fixtures, so early-season factors stay close to 1.0. Backtests
@@ -54,20 +59,101 @@ VALIDATION_SIGNALS = (
     "window_xgi90",
     "delta_xgi90",
 )
-# Minutes-per-match forecasts compared against the next gameweeks' matches, as
-# the weight each puts on the recent window: season only, the blend projected
-# minutes uses, and window only.
-MINUTES_FORECASTS = {
-    "season_mpg": 0.0,
-    "projected_minutes": PROJECTED_MINUTES_WINDOW_WEIGHT,
-    "window_mpg": 1.0,
-}
+# Minutes-per-match forecasts compared against the next gameweeks' matches:
+# season only, the recency blend projected minutes uses, and window only.
+MINUTES_FORECASTS = (
+    "season_mpg",
+    "projected_minutes",
+    "window_mpg",
+)
 EXPECTED_STATS = {
     "xg": "expected_goals",
     "xa": "expected_assists",
     "xgi": "expected_goal_involvements",
     "xgc": "expected_goals_conceded",
 }
+
+
+def recency_blend_expr(expr: pl.Expr) -> pl.Expr:
+    """Build the season-anchored recency blend aggregation for playing time.
+
+    Assumes each player's rows are already sorted in deterministic match order
+    (``round``, ``kickoff_time``, ``fixture``) before grouping.
+
+    Args:
+        expr: Per-match numeric or boolean playing-time expression.
+
+    Returns:
+        An aggregation expression yielding
+        ``0.20 * last + 0.55 * EWMA(alpha=0.30, adjust=False) + 0.25 * mean``.
+    """
+    series = expr.cast(pl.Float64)
+    return (
+        PROJECTED_MINUTES_LAST_WEIGHT * series.last()
+        + PROJECTED_MINUTES_EWMA_WEIGHT
+        * series.ewm_mean(
+            alpha=PROJECTED_MINUTES_EWMA_ALPHA,
+            adjust=False,
+        ).last()
+        + PROJECTED_MINUTES_SEASON_WEIGHT * series.mean()
+    )
+
+
+def compute_playing_time_blend(
+    history: pl.DataFrame,
+    as_of_gw: int,
+    *,
+    full_appearance_minutes: int = FULL_APPEARANCE_MINUTES,
+) -> pl.DataFrame:
+    """Estimate projected minutes and appearance chances via the recency blend.
+
+    Sorts each player's club-match rows up to and including ``as_of_gw`` in
+    deterministic chronological order before applying
+    :func:`recency_blend_expr` to minutes, appearances, and 60+ minute games.
+
+    Args:
+        history: Single-season player match history containing ``element``,
+            ``round``, and ``minutes``.
+        as_of_gw: Gameweek to evaluate as of; later gameweeks are ignored.
+        full_appearance_minutes: Minutes threshold for a full appearance
+            (defaults to 60).
+
+    Returns:
+        One row per ``element`` with ``projected_minutes``, ``p_appear``, and
+        ``p_60``. Empty with typed schema when no rows exist by ``as_of_gw``.
+    """
+    schema = {
+        "element": pl.Int64,
+        "projected_minutes": pl.Float64,
+        "p_appear": pl.Float64,
+        "p_60": pl.Float64,
+    }
+    if history.is_empty():
+        return pl.DataFrame(schema=schema)
+    point_in_time = history.filter(pl.col("round") <= as_of_gw)
+    if point_in_time.is_empty():
+        return pl.DataFrame(schema=schema)
+    sort_cols = [
+        column
+        for column in ("element", "round", "kickoff_time", "fixture")
+        if column in point_in_time.columns
+    ]
+    ordered = point_in_time.sort(sort_cols) if sort_cols else point_in_time
+    return (
+        ordered.group_by("element", maintain_order=True)
+        .agg(
+            recency_blend_expr(pl.col("minutes")).alias("projected_minutes"),
+            recency_blend_expr(pl.col("minutes") > 0).alias("p_appear"),
+            recency_blend_expr(pl.col("minutes") >= full_appearance_minutes).alias(
+                "p_60"
+            ),
+        )
+        .with_columns(
+            pl.col("element").cast(pl.Int64),
+            pl.col("p_appear").clip(0.0, 1.0),
+            pl.col("p_60").clip(0.0, 1.0),
+        )
+    )
 
 
 def _expected_aggregates(prefix: str, covered: pl.Expr) -> list[pl.Expr]:
@@ -364,6 +450,7 @@ def compute_form_table(
         *_expected_aggregates("season", covered),
         pl.col("total_points").sum().alias("season_points"),
         pl.len().alias("_season_games"),
+        recency_blend_expr(pl.col("minutes")).alias("projected_minutes"),
     )
     # Static metadata plus point-in-time price (the value at the latest game).
     meta = point_in_time.group_by("element", maintain_order=True).agg(
@@ -443,12 +530,6 @@ def compute_form_table(
             .then(pl.col("window_minutes") / pl.col("window_games"))
             .otherwise(pl.col("season_mpg"))
             .alias("window_mpg"),
-        )
-        .with_columns(
-            (
-                PROJECTED_MINUTES_WINDOW_WEIGHT * pl.col("window_mpg")
-                + (1 - PROJECTED_MINUTES_WINDOW_WEIGHT) * pl.col("season_mpg")
-            ).alias("projected_minutes"),
         )
         .with_columns(
             # Expected xGI per club match: underlying rate times expected
@@ -717,7 +798,7 @@ def backtest_form_signals(
                 .alias("future_mpg"),
                 pl.col("future_points").fill_null(0),
                 # The projection without recent minutes, so the backtest shows
-                # what blending in the window's minutes adds.
+                # what the recency minutes blend adds.
                 (pl.col("est_xgi90") * pl.col("season_mpg") / 90).alias(
                     "projected_xgi_season_minutes"
                 ),
@@ -727,6 +808,7 @@ def backtest_form_signals(
                 "element",
                 *VALIDATION_SIGNALS,
                 "window_minutes",
+                "projected_minutes",
                 "window_mpg",
                 "season_mpg",
                 "future_xgi",
@@ -899,16 +981,10 @@ def summarise_form_validation(
         {
             "forecast": forecast,
             "mean_absolute_error": scored.select(
-                (
-                    weight * pl.col("window_mpg")
-                    + (1 - weight) * pl.col("season_mpg")
-                    - pl.col("future_mpg")
-                )
-                .abs()
-                .mean()
+                (pl.col(forecast) - pl.col("future_mpg")).abs().mean()
             ).item(),
         }
-        for forecast, weight in MINUTES_FORECASTS.items()
+        for forecast in MINUTES_FORECASTS
     ]
 
     # Window and delta are null without window minutes; dropping those players

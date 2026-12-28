@@ -144,6 +144,34 @@ def test_expected_points_scale_with_playing_time() -> None:
     assert points[12] == pytest.approx(1 + 5 * 0.5)
 
 
+def test_expected_points_playing_time_uses_recency_blend() -> None:
+    # Midfielder 12 ramps up [0, 30, 90, 90] over GW1-4.
+    ramp = {1: 0, 2: 30, 3: 90, 4: 90}
+    history = _history(rounds=4).with_columns(
+        pl.when(pl.col("element") == 12)
+        .then(pl.col("round").replace_strict(ramp))
+        .otherwise(pl.col("minutes"))
+        .alias("minutes")
+    )
+    breakdown = (
+        expected_points.compute_expected_points(
+            history, 4, _schedule(5), include_breakdown=True
+        )
+        .filter(pl.col("element") == 12)
+        .row(0, named=True)
+    )
+    expected_p_appear = 0.20 * 1.0 + 0.55 * 0.657 + 0.25 * 0.75
+    expected_p_60 = 0.20 * 1.0 + 0.55 * 0.51 + 0.25 * 0.50
+    expected_mins = 0.20 * 90.0 + 0.55 * 50.31 + 0.25 * 52.5
+
+    assert breakdown["appearance"] == pytest.approx(expected_p_appear + expected_p_60)
+    assert breakdown["clean_sheet"] == pytest.approx(math.exp(-1.0) * expected_p_60)
+    # 0.5 xG per 90 * 5 goal points * expected_mins / 90 (with neutral fixture).
+    # Note: element 12's xG is 0.5 across 210 minutes (3*0.5 + 0.5 = 2.0 / 210 * 90).
+    est_xg90 = 2.0 / 210 * 90
+    assert breakdown["goals"] == pytest.approx(5 * est_xg90 * expected_mins / 90)
+
+
 def test_expected_points_follow_a_club_override() -> None:
     history = _history()
     schedule = _schedule(5).filter(pl.col("team") == 2)
@@ -863,3 +891,161 @@ print(json.dumps(payload, sort_keys=True))
 
     assert results["1"] == results["4"]
     assert results["1"] == results["8"]
+
+
+def test_filter_injured_absences_rules_and_point_in_time() -> None:
+    # Element 12 has 0-minute games across GW2-6 testing each rule:
+    # GW2: pre-deadline 'i' -> dropped.
+    # GW3: tactical benching (pre-deadline 'a') -> preserved.
+    # GW4: multiple pre-deadline snapshots ('i' at GW2 then 'a' at GW3) -> preserved.
+    # GW5: multiple pre-deadline snapshots ('a' at GW3 then 's' at GW4) -> dropped.
+    # GW6: post-deadline snapshot (as_of_gw=6, ep_next_gw=6, status='i') -> preserved.
+    # Element 13 plays 90 mins in GW2 despite pre-deadline 'i' -> preserved.
+    history = _history(rounds=7).with_columns(
+        pl.when((pl.col("element") == 12) & pl.col("round").is_in([2, 3, 4, 5, 6]))
+        .then(0)
+        .otherwise(pl.col("minutes"))
+        .alias("minutes")
+    )
+    snapshots = pl.DataFrame(
+        {
+            "as_of_gw": [1, 2, 2, 3, 3, 4, 6, 1, 6],
+            "ep_next_gw": [2, 3, 4, 4, 5, 5, 6, 2, 7],
+            "element": [12, 12, 12, 12, 12, 12, 12, 13, 12],
+            "status": ["i", "a", "i", "a", "a", "s", "i", "i", "i"],
+            "chance_of_playing_next_round": [0, 100, 0, 100, 100, 0, 0, 0, 0],
+        },
+        schema_overrides={"chance_of_playing_next_round": pl.Int64},
+    )
+
+    filtered = expected_points.filter_injured_absences(history, snapshots, as_of_gw=6)
+
+    p12_rounds = filtered.filter(pl.col("element") == 12)["round"].sort().to_list()
+    assert p12_rounds == [1, 3, 4, 6]
+    p13_rounds = filtered.filter(pl.col("element") == 13)["round"].sort().to_list()
+    assert p13_rounds == [1, 2, 3, 4, 5, 6]
+
+    # At as_of_gw=4, GW5+ snapshots and matches are completely invisible.
+    at_gw4 = expected_points.filter_injured_absences(history, snapshots, as_of_gw=4)
+    assert at_gw4.filter(pl.col("element") == 12)["round"].sort().to_list() == [
+        1,
+        3,
+        4,
+    ]
+
+
+def test_filter_injured_absences_preserves_null_minutes_rows() -> None:
+    history = _history(rounds=4).with_columns(
+        pl.when((pl.col("element") == 12) & (pl.col("round") == 3))
+        .then(None)
+        .when((pl.col("element") == 12) & (pl.col("round") == 4))
+        .then(0)
+        .otherwise(pl.col("minutes"))
+        .cast(pl.Int64)
+        .alias("minutes")
+    )
+    snapshots = pl.DataFrame(
+        {
+            "as_of_gw": [2, 3],
+            "ep_next_gw": [3, 4],
+            "element": [12, 12],
+            "status": ["i", "i"],
+            "chance_of_playing_next_round": [0, 0],
+        },
+        schema_overrides={"chance_of_playing_next_round": pl.Int64},
+    )
+
+    filtered = expected_points.filter_injured_absences(history, snapshots, as_of_gw=4)
+
+    # GW3 has null minutes (unknown) and stays; GW4 has 0 minutes and drops.
+    assert filtered.filter(pl.col("element") == 12)["round"].sort().to_list() == [
+        1,
+        2,
+        3,
+    ]
+
+
+def test_playing_time_injury_filter_falls_back_when_all_rows_filtered() -> None:
+    # Element 12: starts GW1-3, injured 0-min GW4.
+    # Element 13: injured 0-min in ALL matches GW1-4.
+    history = _history(rounds=4).with_columns(
+        pl.when((pl.col("element") == 12) & (pl.col("round") == 4))
+        .then(0)
+        .when(pl.col("element") == 13)
+        .then(0)
+        .otherwise(pl.col("minutes"))
+        .alias("minutes")
+    )
+    snapshots = pl.DataFrame(
+        {
+            "as_of_gw": [3, 0, 1, 2, 3],
+            "ep_next_gw": [4, 1, 2, 3, 4],
+            "element": [12, 13, 13, 13, 13],
+            "status": ["i", "i", "i", "i", "i"],
+            "chance_of_playing_next_round": [0, 0, 0, 0, 0],
+        },
+        schema_overrides={"chance_of_playing_next_round": pl.Int64},
+    )
+
+    unfiltered = expected_points._playing_time(history, as_of_gw=4)
+    filtered = expected_points._playing_time(
+        history, as_of_gw=4, player_snapshots=snapshots
+    )
+    unfiltered_by_el = {row["element"]: row for row in unfiltered.to_dicts()}
+    filtered_by_el = {row["element"]: row for row in filtered.to_dicts()}
+
+    # Returning starter 12 recovers full 90-min starter projection.
+    assert filtered_by_el[12]["projected_minutes"] == pytest.approx(90.0)
+    assert filtered_by_el[12]["p_appear"] == pytest.approx(1.0)
+    assert filtered_by_el[12]["p_60"] == pytest.approx(1.0)
+    assert (
+        filtered_by_el[12]["projected_minutes"]
+        > unfiltered_by_el[12]["projected_minutes"]
+    )
+    # All-filtered element 13 falls back cleanly to unfiltered zeros.
+    assert filtered_by_el[13]["projected_minutes"] == pytest.approx(0.0)
+    assert filtered_by_el[13]["p_appear"] == pytest.approx(0.0)
+    assert filtered_by_el[13]["p_60"] == pytest.approx(0.0)
+
+
+def test_backtest_applies_injury_filter_only_to_available_expected_points() -> None:
+    # Elements 12 and 13 start GW1-5 (450 mins) then miss GW6 injured (0 mins).
+    # Before GW7 (as_of_gw=6), element 12 recovers ('a') while 13 stays out ('i').
+    history = _history(rounds=7).with_columns(
+        pl.when(pl.col("element").is_in([12, 13]) & (pl.col("round") == 6))
+        .then(0)
+        .otherwise(pl.col("minutes"))
+        .alias("minutes")
+    )
+    snapshots = pl.DataFrame(
+        {
+            "as_of_gw": [5, 5, 6, 6],
+            "ep_next_gw": [6, 6, 7, 7],
+            "element": [12, 13, 12, 13],
+            "ep_next": [0.0, 0.0, 5.0, 0.0],
+            "status": ["i", "i", "a", "i"],
+            "chance_of_playing_next_round": [0, 0, 100, 0],
+        },
+        schema_overrides={"chance_of_playing_next_round": pl.Int64},
+    )
+
+    without_snaps = expected_points.backtest_expected_points(history)
+    with_snaps = expected_points.backtest_expected_points(
+        history, player_snapshots=snapshots
+    )
+    raw_without = {
+        row["element"]: row["expected_points"]
+        for row in without_snaps.filter(pl.col("as_of_gw") == 6).to_dicts()
+    }
+    gw6 = {
+        row["element"]: row
+        for row in with_snaps.filter(pl.col("as_of_gw") == 6).to_dicts()
+    }
+
+    # Raw expected_points is never altered by injury filtering.
+    for element in (12, 13):
+        assert gw6[element]["expected_points"] == pytest.approx(raw_without[element])
+    # Returning starter 12 jumps above raw expected_points in availability mode.
+    assert gw6[12]["available_expected_points"] > gw6[12]["expected_points"]
+    # Still-injured 13 is zeroed in availability mode.
+    assert gw6[13]["available_expected_points"] == 0.0

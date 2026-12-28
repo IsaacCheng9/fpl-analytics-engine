@@ -54,7 +54,7 @@ DefconProbabilitiesLoader = Callable[
     [pl.DataFrame, pl.DataFrame, str, int, int], pl.DataFrame
 ]
 ExpectedPointsHorizonsLoader = Callable[
-    [pl.DataFrame | None], dict[int, pl.DataFrame | None]
+    [pl.DataFrame | None, bool], dict[int, pl.DataFrame | None]
 ]
 
 
@@ -694,6 +694,48 @@ def _extract_live_teams(
     )
 
 
+def _has_current_availability(table: pl.DataFrame) -> pl.Expr:
+    """Return whether a row carries usable live availability fields."""
+    has_status = (
+        pl.col("status").cast(pl.String).str.strip_chars().ne("").fill_null(False)
+        if "status" in table.columns
+        else pl.lit(False)
+    )
+    has_chance = (
+        pl.col("chance_of_playing_next_round").is_not_null()
+        if "chance_of_playing_next_round" in table.columns
+        else pl.lit(False)
+    )
+    return has_status | has_chance
+
+
+def _select_horizons_by_availability(
+    table: pl.DataFrame,
+    has_availability: pl.Expr,
+    filtered_horizons: dict[int, pl.DataFrame | None],
+    unfiltered_horizons: dict[int, pl.DataFrame | None],
+) -> dict[int, pl.DataFrame | None]:
+    """Pick filtered projections for available rows and unfiltered otherwise."""
+    available_ids = table.filter(has_availability).select("element").unique()
+    merged: dict[int, pl.DataFrame | None] = {}
+    for horizon_gw, unfiltered in unfiltered_horizons.items():
+        filtered = filtered_horizons.get(horizon_gw)
+        if filtered is None or unfiltered is None:
+            merged[horizon_gw] = unfiltered if filtered is None else filtered
+            continue
+        typed_ids = available_ids.select(
+            pl.col("element").cast(unfiltered.schema["element"])
+        )
+        merged[horizon_gw] = pl.concat(
+            [
+                filtered.join(typed_ids, on="element", how="semi"),
+                unfiltered.join(typed_ids, on="element", how="anti"),
+            ],
+            how="vertical",
+        )
+    return merged
+
+
 def _attach_expected_points(
     table: pl.DataFrame,
     history: pl.DataFrame,
@@ -710,16 +752,20 @@ def _attach_expected_points(
     live_players: pl.DataFrame | None = None,
     element_codes: pl.DataFrame | None = None,
     form_table: pl.DataFrame | None = None,
+    player_snapshots: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
     """Attach 1-GW breakdown and 1/3/5-GW expected points from ``target_gw``.
 
     Pass ``live_players`` only for the live view. It moves transferred players
     to their current club unless both sides carry positive ``code`` values that
-    disagree, rules out unavailable players to zero across every horizon and
-    breakdown component, and scales doubtful players ('d') by their chance of
-    playing (defaulting to 50% when null) for 1-GW projections while
-    discounting only the GW1 contribution on 3-GW and 5-GW horizons. Any
-    horizon with no scheduled fixtures stays null.
+    disagree, excludes confirmed prior pre-deadline unavailable absences from
+    playing-time estimates when ``player_snapshots`` is non-empty and the row
+    carries usable current availability (retaining unfiltered playing time for
+    players lacking current availability), rules out unavailable players to
+    zero across every horizon and breakdown component, and scales doubtful
+    players ('d') by their chance of playing (defaulting to 50% when null) for
+    1-GW projections while discounting only the GW1 contribution on 3-GW and
+    5-GW horizons. Any horizon with no scheduled fixtures stays null.
     """
     breakdown_dtype = pl.Struct(
         {name: pl.Float64 for name in expected_points.BREAKDOWN_COMPONENTS}
@@ -737,17 +783,28 @@ def _attach_expected_points(
             pl.lit(None, dtype=pl.Float64).alias("expected_points_5gw"),
         )
     live_teams = _extract_live_teams(live_players, element_codes)
-    if load_horizons is not None:
-        horizons = load_horizons(live_teams)
-    else:
-        defcon_probs = load_defcon_probabilities(
-            history,
-            all_seasons,
-            season,
-            gw,
-            expected_points.FULL_APPEARANCE_MINUTES,
-        )
-        horizons = expected_points.compute_expected_points_horizons(
+    effective_snapshots = (
+        player_snapshots
+        if live_players is not None
+        and player_snapshots is not None
+        and not player_snapshots.is_empty()
+        else None
+    )
+    defcon_probs: pl.DataFrame | None = None
+
+    def _compute_horizons(filter_injured: bool) -> dict[int, pl.DataFrame | None]:
+        if load_horizons is not None:
+            return load_horizons(live_teams, filter_injured)
+        nonlocal defcon_probs
+        if defcon_probs is None:
+            defcon_probs = load_defcon_probabilities(
+                history,
+                all_seasons,
+                season,
+                gw,
+                expected_points.FULL_APPEARANCE_MINUTES,
+            )
+        return expected_points.compute_expected_points_horizons(
             history,
             gw,
             fixtures_data,
@@ -759,7 +816,27 @@ def _attach_expected_points(
             teams=live_teams,
             window=window,
             form_table=form_table,
+            player_snapshots=effective_snapshots if filter_injured else None,
         )
+
+    if effective_snapshots is None:
+        horizons = _compute_horizons(False)
+    else:
+        has_availability = _has_current_availability(table)
+        availability_mask = table.select(has_availability.alias("_has_avail"))[
+            "_has_avail"
+        ]
+        if not bool((~availability_mask).any()):
+            horizons = _compute_horizons(True)
+        elif not bool(availability_mask.any()):
+            horizons = _compute_horizons(False)
+        else:
+            horizons = _select_horizons_by_availability(
+                table,
+                has_availability,
+                _compute_horizons(True),
+                _compute_horizons(False),
+            )
     ruled_out = (
         pl.lit(False) if live_players is None else expected_points.is_unavailable()
     )

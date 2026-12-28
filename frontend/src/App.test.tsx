@@ -2561,7 +2561,9 @@ test("renders the research tab with backtest summaries", async () => {
 	expect(
 		screen.getByText("Projected xGI (Ignoring Recent Minutes)"),
 	).toBeInTheDocument();
-	expect(screen.getByText("Even Blend (Projected Mins)")).toBeInTheDocument();
+	expect(
+		screen.getByText("Recency Blend (Projected Mins)"),
+	).toBeInTheDocument();
 	expect(screen.getByText("14.8")).toBeInTheDocument();
 	expect(screen.getByText("DefCon Probability Model")).toBeInTheDocument();
 	expect(screen.getByText("Calibrated Count Brier")).toBeInTheDocument();

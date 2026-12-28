@@ -167,7 +167,7 @@ test("shows a single-slate persistence estimate without an interval", () => {
 		forecastRow("Season Average Only").getByText("22.8"),
 	).toBeInTheDocument();
 	expect(
-		forecastRow("Even Blend (Projected Mins)").getByText("21.5"),
+		forecastRow("Recency Blend (Projected Mins)").getByText("21.5"),
 	).toBeInTheDocument();
 });
 

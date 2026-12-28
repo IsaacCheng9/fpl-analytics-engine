@@ -132,38 +132,140 @@ def gameweek_schedule(fixtures_data: pl.DataFrame, gw: int) -> pl.DataFrame:
     return horizon_schedule(fixtures_data, gw, 1)
 
 
-def _playing_time(history: pl.DataFrame, as_of_gw: int, window: int) -> pl.DataFrame:
-    """Estimate each player's chance of appearing and of reaching 60 minutes.
+def filter_injured_absences(
+    history: pl.DataFrame,
+    player_snapshots: pl.DataFrame | None,
+    as_of_gw: int,
+) -> pl.DataFrame:
+    """Drop historically unavailable zero-minute matches strictly point-in-time.
 
-    Blend the window and season shares of club matches evenly, matching how
-    projected minutes are blended.
+    A row ``(element, round)`` with ``round <= as_of_gw`` and ``minutes == 0``
+    is dropped only when the latest pre-deadline snapshot strictly preceding
+    that round (``as_of_gw < ep_next_gw``, ``ep_next_gw == round``, and
+    ``as_of_gw < cutoff``) flagged the player unavailable via
+    :func:`is_unavailable`. Tactical zero-minute benchings, post-deadline
+    snapshots, and matches with positive minutes are preserved.
+
+    Args:
+        history: Single-season player match history containing ``element``,
+            ``round``, and ``minutes``.
+        player_snapshots: Optional archived per-gameweek player context with
+            ``element``, ``as_of_gw``, ``ep_next_gw``, ``status``, and
+            optionally ``chance_of_playing_next_round``.
+        as_of_gw: Point-in-time gameweek cutoff; later matches and snapshots
+            are ignored.
+
+    Returns:
+        ``history`` restricted to ``round <= as_of_gw`` with confirmed
+        pre-deadline unavailable absences (``minutes == 0``) removed.
     """
-    season = history.filter(pl.col("round") <= as_of_gw)
-    shares = [
-        (pl.col("minutes") > 0).mean().alias("p_appear"),
-        (pl.col("minutes") >= FULL_APPEARANCE_MINUTES).mean().alias("p_60"),
-    ]
-    recent = season.filter(pl.col("round") > as_of_gw - window)
-    weight = form.PROJECTED_MINUTES_WINDOW_WEIGHT
-    return (
-        season.group_by("element")
-        .agg(shares)
-        .join(
-            recent.group_by("element").agg(shares),
-            on="element",
-            how="left",
-            suffix="_window",
+    if history.is_empty():
+        return history
+    point_in_time = history.filter(pl.col("round") <= as_of_gw)
+    if (
+        point_in_time.is_empty()
+        or player_snapshots is None
+        or player_snapshots.is_empty()
+        or not {"element", "as_of_gw", "ep_next_gw", "status"}.issubset(
+            player_snapshots.columns
         )
+    ):
+        return point_in_time
+
+    sort_cols = ["element", "ep_next_gw", "as_of_gw"]
+    if "observed_at" in player_snapshots.columns:
+        sort_cols.append("observed_at")
+    pre_deadline = (
+        player_snapshots.filter(
+            pl.col("as_of_gw").is_not_null()
+            & pl.col("ep_next_gw").is_not_null()
+            & (pl.col("as_of_gw") < pl.col("ep_next_gw"))
+            & (pl.col("as_of_gw") < as_of_gw)
+            & (pl.col("ep_next_gw") <= as_of_gw)
+        )
+        .sort(sort_cols)
+        .group_by("element", "ep_next_gw", maintain_order=True)
+        .last()
+    )
+    if pre_deadline.is_empty():
+        return point_in_time
+    if "chance_of_playing_next_round" not in pre_deadline.columns:
+        pre_deadline = pre_deadline.with_columns(
+            pl.lit(None, dtype=pl.Int64).alias("chance_of_playing_next_round")
+        )
+
+    element_dtype = point_in_time.schema["element"]
+    round_dtype = point_in_time.schema["round"]
+    injured_rounds = (
+        pre_deadline.filter(is_unavailable())
         .select(
-            "element",
-            *(
-                (
-                    weight * pl.col(f"{name}_window").fill_null(pl.col(name))
-                    + (1 - weight) * pl.col(name)
-                ).alias(name)
-                for name in ("p_appear", "p_60")
-            ),
+            pl.col("element").cast(element_dtype),
+            pl.col("ep_next_gw").cast(round_dtype).alias("round"),
         )
+        .unique()
+    )
+    if injured_rounds.is_empty():
+        return point_in_time
+    return (
+        point_in_time.join(
+            injured_rounds.with_columns(pl.lit(True).alias("_injured_absence")),
+            on=["element", "round"],
+            how="left",
+        )
+        .filter(
+            ~(
+                pl.col("_injured_absence").fill_null(False)
+                & (pl.col("minutes") == 0).fill_null(False)
+            )
+        )
+        .drop("_injured_absence")
+    )
+
+
+def _playing_time(
+    history: pl.DataFrame,
+    as_of_gw: int,
+    *,
+    player_snapshots: pl.DataFrame | None = None,
+) -> pl.DataFrame:
+    """Estimate projected minutes and appearance chances via the recency blend.
+
+    Reuses :func:`form.compute_playing_time_blend` so ``projected_minutes``,
+    ``p_appear``, and ``p_60`` share the exact same season-anchored recency
+    blend and deterministic match ordering. When ``player_snapshots`` is
+    provided, confirmed pre-deadline unavailable absences are excluded from the
+    playing-time series, falling back to the unfiltered estimate if all of a
+    player's rows were filtered out.
+    """
+    unfiltered = form.compute_playing_time_blend(
+        history,
+        as_of_gw,
+        full_appearance_minutes=FULL_APPEARANCE_MINUTES,
+    )
+    if unfiltered.is_empty() or player_snapshots is None or player_snapshots.is_empty():
+        return unfiltered
+    point_in_time = history.filter(pl.col("round") <= as_of_gw)
+    filtered_history = filter_injured_absences(
+        point_in_time, player_snapshots, as_of_gw
+    )
+    if filtered_history.height == point_in_time.height:
+        return unfiltered
+    filtered = form.compute_playing_time_blend(
+        filtered_history,
+        as_of_gw,
+        full_appearance_minutes=FULL_APPEARANCE_MINUTES,
+    )
+    return unfiltered.join(
+        filtered,
+        on="element",
+        how="left",
+        suffix="_filtered",
+    ).select(
+        "element",
+        *(
+            pl.coalesce(pl.col(f"{name}_filtered"), pl.col(name)).alias(name)
+            for name in ("projected_minutes", "p_appear", "p_60")
+        ),
     )
 
 
@@ -208,6 +310,8 @@ def _prepare_players(
     prior: pl.DataFrame | None,
     teams: pl.DataFrame | None,
     form_table: pl.DataFrame | None = None,
+    *,
+    player_snapshots: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
     """Assemble per-player rates, playing-time probabilities and club ids."""
     clubs = (
@@ -227,9 +331,12 @@ def _prepare_players(
         else form_table
     )
     return (
-        base.select("element", "position", "est_xg90", "est_xa90", "projected_minutes")
+        base.select("element", "position", "est_xg90", "est_xa90")
         .join(clubs, on="element")
-        .join(_playing_time(history, as_of_gw, window), on="element")
+        .join(
+            _playing_time(history, as_of_gw, player_snapshots=player_snapshots),
+            on="element",
+        )
         .join(_shrunk_rates(history, as_of_gw), on="element")
     )
 
@@ -341,6 +448,7 @@ def compute_expected_points(
     teams: pl.DataFrame | None = None,
     window: int = form.DEFAULT_WINDOW,
     include_breakdown: bool = False,
+    player_snapshots: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
     """Project each player's points over the fixtures in ``schedule``.
 
@@ -361,9 +469,13 @@ def compute_expected_points(
             out without it, as for seasons before the rule existed.
         teams: Optional ``element`` and ``team`` overriding a player's latest
             club, for transfers since their last gameweek.
-        window: Recent window blended into minutes and playing-time chances.
+        window: Recent window forwarded to :func:`form.compute_form_table`.
         include_breakdown: Include the 8 summed component columns
             (``BREAKDOWN_COMPONENTS``) whose sum equals ``expected_points``.
+        player_snapshots: Optional archived player snapshots used to exclude
+            confirmed pre-deadline unavailable absences from playing-time
+            estimates. Only pass this when the caller also applies current
+            availability scaling.
 
     Returns:
         One row per player in ``history`` with their ``fixtures`` count,
@@ -375,7 +487,14 @@ def compute_expected_points(
     if schedule.is_empty() or "team" not in history.columns:
         return pl.DataFrame(schema=schema)
 
-    players = _prepare_players(history, as_of_gw, window, prior, teams)
+    players = _prepare_players(
+        history,
+        as_of_gw,
+        window,
+        prior,
+        teams,
+        player_snapshots=player_snapshots,
+    )
     rated_schedule = form.fixture_factors(history, as_of_gw, schedule)
     per_fixture = _score_per_fixture(players, rated_schedule, defcon_probabilities)
     return _aggregate_expected_points(
@@ -396,6 +515,7 @@ def compute_expected_points_horizons(
     teams: pl.DataFrame | None = None,
     window: int = form.DEFAULT_WINDOW,
     form_table: pl.DataFrame | None = None,
+    player_snapshots: pl.DataFrame | None = None,
 ) -> dict[int, pl.DataFrame | None]:
     """Project expected points over multiple horizons in one shared pass.
 
@@ -418,10 +538,14 @@ def compute_expected_points_horizons(
             ``was_home``, conditional on 60+ minutes.
         teams: Optional ``element`` and ``team`` overriding a player's latest
             club.
-        window: Recent window blended into minutes and playing-time chances.
+        window: Recent window forwarded to :func:`form.compute_form_table`.
         form_table: Optional precomputed output of
             :func:`form.compute_form_table` for ``(history, as_of_gw, window,
             prior)`` to avoid recomputation.
+        player_snapshots: Optional archived player snapshots used to exclude
+            confirmed pre-deadline unavailable absences from playing-time
+            estimates. Only pass this when the caller also applies current
+            availability scaling.
 
     Returns:
         Mapping from each horizon to its projected player table, or ``None``
@@ -446,7 +570,13 @@ def compute_expected_points_horizons(
         return empty_result
 
     players = _prepare_players(
-        history, as_of_gw, window, prior, teams, form_table=form_table
+        history,
+        as_of_gw,
+        window,
+        prior,
+        teams,
+        form_table=form_table,
+        player_snapshots=player_snapshots,
     )
     rated_schedule = form.fixture_factors(history, as_of_gw, combined_schedule)
     per_fixture = _score_per_fixture(
@@ -628,8 +758,10 @@ def backtest_expected_points(
             previous season.
         fixture_snapshots: Optional archived per-gameweek fixtures.
         player_snapshots: Optional archived per-gameweek player context, which
-            supplies ``ep_next``, rules out unavailable players, and scales
-            doubtful players at 1 GW.
+            supplies ``ep_next``, excludes prior pre-deadline unavailable
+            absences from playing-time estimates for
+            ``available_expected_points``, rules out unavailable players, and
+            scales doubtful players at 1 GW.
 
     Returns:
         One row per player with ``BACKTEST_MIN_SEASON_MINUTES`` season minutes
@@ -719,6 +851,8 @@ def backtest_expected_points(
             _update_calibration_buckets(raw_probs, next_app, bin_counts, bin_hits)
 
         form_table = form.compute_form_table(history_as_of, as_of_gw, prior=prior)
+        players: pl.DataFrame | None = None
+        rated: pl.DataFrame | None = None
         if schedule.is_empty() or "team" not in history_as_of.columns:
             projected = pl.DataFrame(schema=_OUTPUT_SCHEMA)
         else:
@@ -767,6 +901,37 @@ def backtest_expected_points(
                     availability_factor().alias("availability_factor"),
                 )
             )
+            # Apply pre-deadline injury filtering only to availability-aware
+            # projections so raw expected_points never jumps for still-injured
+            # players.
+            if (
+                not context.is_empty()
+                and players is not None
+                and rated is not None
+                and player_snapshots is not None
+                and not player_snapshots.is_empty()
+            ):
+                filtered_playing_time = _playing_time(
+                    history_as_of, as_of_gw, player_snapshots=player_snapshots
+                )
+                filtered_players = players.drop(
+                    "projected_minutes", "p_appear", "p_60"
+                ).join(filtered_playing_time, on="element")
+                filtered_per_fixture = _score_per_fixture(
+                    filtered_players, rated, defcon_probs
+                )
+                filtered_projected = _aggregate_expected_points(
+                    filtered_players, filtered_per_fixture, include_breakdown=False
+                ).select(
+                    "element",
+                    pl.col("expected_points").alias("_filtered_expected_points"),
+                )
+                scored = scored.join(filtered_projected, on="element", how="left")
+                avail_base = pl.coalesce(
+                    pl.col("_filtered_expected_points"), pl.col("expected_points")
+                )
+            else:
+                avail_base = pl.col("expected_points")
             scored = scored.join(context, on="element", how="left").select(
                 "as_of_gw",
                 "element",
@@ -775,7 +940,7 @@ def backtest_expected_points(
                 (pl.col("projected_xgi") * pl.col("fixtures")).alias("projected_xgi"),
                 "expected_points",
                 pl.when(pl.col("availability_factor").is_not_null())
-                .then(pl.col("expected_points") * pl.col("availability_factor"))
+                .then(avail_base * pl.col("availability_factor"))
                 .alias("available_expected_points"),
                 "ep_next",
                 pl.col("points").fill_null(0),

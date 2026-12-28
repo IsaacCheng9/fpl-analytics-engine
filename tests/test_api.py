@@ -7446,3 +7446,403 @@ def test_player_detail_attaches_expected_points_for_live_historical_and_archived
         "expected_points_breakdown",
     ):
         assert no_history[field] is None
+
+
+def test_live_api_applies_injury_filter_with_detail_parity_and_skips_historical(
+    points_client: TestClient,
+) -> None:
+    # P1 starts GW1-3 (90 mins) and misses GW4 injured (0 mins), then returns fit.
+    live_history = _expected_points_history().with_columns(
+        pl.lit("2026-27").alias("season"),
+        pl.when(pl.col("element") == 1).then(101).otherwise(102).alias("code"),
+        pl.when((pl.col("element") == 1) & (pl.col("round") == 4))
+        .then(0)
+        .otherwise(pl.col("minutes"))
+        .alias("minutes"),
+    )
+    snapshots = pl.DataFrame(
+        {
+            "as_of_gw": [3],
+            "ep_next_gw": [4],
+            "element": [1],
+            "status": ["i"],
+            "chance_of_playing_next_round": [0],
+        },
+        schema_overrides={"chance_of_playing_next_round": pl.Int64},
+    )
+    api.app.dependency_overrides[api.get_current_season] = lambda: "2026-27"
+    api.app.dependency_overrides[api.get_history] = lambda: live_history
+    api.app.dependency_overrides[api.get_all_seasons] = lambda: live_history
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: (
+        _expected_points_fixtures(5, 6, 7, 8, 9)
+    )
+    api.app.dependency_overrides[api.get_player_snapshots] = lambda: snapshots
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame(
+        {
+            "id": [1, 2],
+            "code": [101, 102],
+            "web_name": ["P1", "P2"],
+            "element_type": [3, 3],
+            "team": [10, 20],
+            "status": ["a", "a"],
+            "chance_of_playing_next_round": [100, 100],
+        },
+        schema={
+            "id": pl.Int64,
+            "code": pl.Int64,
+            "web_name": pl.String,
+            "element_type": pl.Int64,
+            "team": pl.Int64,
+            "status": pl.String,
+            "chance_of_playing_next_round": pl.Int64,
+        },
+    )
+
+    live_form = next(
+        row
+        for row in points_client.get("/players/form", params={"window": 2}).json()
+        if row["element"] == 1
+    )
+    live_detail = points_client.get("/players/1", params={"window": 2}).json()
+    hist_form = next(
+        row
+        for row in points_client.get(
+            "/players/form", params={"window": 2, "as_of_gw": 4}
+        ).json()
+        if row["element"] == 1
+    )
+    hist_detail = points_client.get(
+        "/players/1", params={"window": 2, "as_of_gw": 4}
+    ).json()
+
+    # Exact parity between /players/form and /players/{element} in both modes.
+    for field in (
+        "expected_points_gw",
+        "expected_points",
+        "expected_points_3gw",
+        "expected_points_5gw",
+        "expected_points_breakdown",
+    ):
+        assert live_detail[field] == live_form[field]
+        assert hist_detail[field] == hist_form[field]
+
+    # Live xPts strips GW4 injured 0-min absence; historical as_of_gw=4 does not.
+    assert live_form["expected_points"] > hist_form["expected_points"]
+    assert live_form["expected_points_3gw"] > hist_form["expected_points_3gw"]
+    assert live_form["expected_points_5gw"] > hist_form["expected_points_5gw"]
+    # Form table's projected_minutes stays purely history-based across both modes.
+    assert live_form["projected_minutes"] == hist_form["projected_minutes"]
+
+
+def test_default_snapshot_cache_separates_live_and_explicit_same_gw(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    def offline_bootstrap() -> dict:
+        raise requests.ConnectionError("offline")
+
+    archive_root = _build_mid_season_archive(tmp_path, max_gw=12)
+    monkeypatch.setattr(api, "DATA_ROOT", archive_root)
+    monkeypatch.setattr(api.fpl_client, "get_fpl_bootstrap_live", offline_bootstrap)
+    _clear_all_api_caches()
+
+    try:
+        events = api._load_events()
+        _pin_api_clock(monkeypatch, _mid_season_clock(events))
+        assert not api.app.dependency_overrides
+
+        with TestClient(api.app) as default_client:
+            live_form = default_client.get("/players/form").json()
+            assert api._cached_expected_points_horizons.cache_info().misses == 1
+            hist_form = default_client.get(
+                "/players/form", params={"as_of_gw": 12}
+            ).json()
+            assert api._cached_expected_points_horizons.cache_info().misses == 2
+
+            live_by_el = {row["element"]: row for row in live_form}
+            hist_by_el = {row["element"]: row for row in hist_form}
+            # Both live and explicit as_of_gw=12 project GW13, with exact detail parity.
+            sample = next(
+                row for row in live_form if row["expected_points"] is not None
+            )
+            element = sample["element"]
+            assert live_by_el[element]["expected_points_gw"] == 13
+            assert hist_by_el[element]["expected_points_gw"] == 13
+
+            live_detail = default_client.get(f"/players/{element}").json()
+            hist_detail = default_client.get(
+                f"/players/{element}", params={"as_of_gw": 12}
+            ).json()
+            for field in (
+                "expected_points_gw",
+                "expected_points",
+                "expected_points_3gw",
+                "expected_points_5gw",
+                "expected_points_breakdown",
+            ):
+                assert live_detail[field] == live_by_el[element][field]
+                assert hist_detail[field] == hist_by_el[element][field]
+            assert api._cached_expected_points_horizons.cache_info().misses == 2
+            assert api._cached_expected_points_horizons.cache_info().hits == 2
+    finally:
+        _clear_all_api_caches()
+
+
+@pytest.mark.parametrize("missing_mode", ["absent", "null_fields"])
+def test_live_api_retains_unfiltered_xpts_without_current_availability_uncached(
+    points_client: TestClient,
+    missing_mode: str,
+) -> None:
+    # Both P1 and P2 start GW1-3 (90 mins) and miss GW4 injured (0 mins).
+    live_history = _expected_points_history().with_columns(
+        pl.lit("2026-27").alias("season"),
+        pl.when(pl.col("element") == 1).then(101).otherwise(102).alias("code"),
+        pl.when(pl.col("round") == 4)
+        .then(0)
+        .otherwise(pl.col("minutes"))
+        .alias("minutes"),
+    )
+    snapshots = pl.DataFrame(
+        {
+            "as_of_gw": [3, 3],
+            "ep_next_gw": [4, 4],
+            "element": [1, 2],
+            "status": ["i", "i"],
+            "chance_of_playing_next_round": [0, 0],
+        },
+        schema_overrides={"chance_of_playing_next_round": pl.Int64},
+    )
+    if missing_mode == "absent":
+        # Partial live bootstrap: P1 is omitted while P2 is available.
+        live_players = pl.DataFrame(
+            {
+                "id": [2],
+                "code": [102],
+                "web_name": ["P2"],
+                "element_type": [3],
+                "team": [20],
+                "status": ["a"],
+                "chance_of_playing_next_round": [100],
+            },
+            schema={
+                "id": pl.Int64,
+                "code": pl.Int64,
+                "web_name": pl.String,
+                "element_type": pl.Int64,
+                "team": pl.Int64,
+                "status": pl.String,
+                "chance_of_playing_next_round": pl.Int64,
+            },
+        )
+    else:
+        # P1 is present in bootstrap but has null status and null chance.
+        live_players = pl.DataFrame(
+            {
+                "id": [1, 2],
+                "code": [101, 102],
+                "web_name": ["P1", "P2"],
+                "element_type": [3, 3],
+                "team": [10, 20],
+                "status": [None, "a"],
+                "chance_of_playing_next_round": [None, 100],
+            },
+            schema={
+                "id": pl.Int64,
+                "code": pl.Int64,
+                "web_name": pl.String,
+                "element_type": pl.Int64,
+                "team": pl.Int64,
+                "status": pl.String,
+                "chance_of_playing_next_round": pl.Int64,
+            },
+        )
+
+    api.app.dependency_overrides[api.get_current_season] = lambda: "2026-27"
+    api.app.dependency_overrides[api.get_history] = lambda: live_history
+    api.app.dependency_overrides[api.get_all_seasons] = lambda: live_history
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: (
+        _expected_points_fixtures(5, 6, 7, 8, 9)
+    )
+    api.app.dependency_overrides[api.get_player_snapshots] = lambda: snapshots
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: live_players
+
+    live_form = {
+        row["element"]: row
+        for row in points_client.get("/players/form", params={"window": 2}).json()
+    }
+    hist_form = {
+        row["element"]: row
+        for row in points_client.get(
+            "/players/form", params={"window": 2, "as_of_gw": 4}
+        ).json()
+    }
+    live_detail_1 = points_client.get("/players/1", params={"window": 2}).json()
+    live_detail_2 = points_client.get("/players/2", params={"window": 2}).json()
+
+    fields = (
+        "expected_points_gw",
+        "expected_points",
+        "expected_points_3gw",
+        "expected_points_5gw",
+        "expected_points_breakdown",
+    )
+    for field in fields:
+        # Exact parity between /players/form and /players/{element}.
+        assert live_detail_1[field] == live_form[1][field]
+        assert live_detail_2[field] == live_form[2][field]
+        # P1 has no current availability and retains unfiltered projections.
+        assert live_form[1][field] == hist_form[1][field]
+
+    # P2 has live availability and still benefits from prior-absence filtering.
+    assert live_form[2]["expected_points"] > hist_form[2]["expected_points"]
+    assert live_form[2]["expected_points_3gw"] > hist_form[2]["expected_points_3gw"]
+    assert live_form[2]["expected_points_5gw"] > hist_form[2]["expected_points_5gw"]
+
+
+def test_default_snapshot_cache_retains_unfiltered_xpts_on_partial_bootstrap(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    def offline_bootstrap() -> dict:
+        raise requests.ConnectionError("offline")
+
+    archive_root = _build_mid_season_archive(tmp_path, max_gw=12)
+    season_dir = archive_root / "2026-27"
+
+    # Pick three players who played 60+ minutes in GW12, remained at the same
+    # club in the live snapshot, and can be given a synthetic pre-deadline
+    # unavailable 0-minute GW12 absence.
+    enriched_path = season_dir / "enriched.parquet"
+    players_path = season_dir / "players.parquet"
+    enriched = pl.read_parquet(enriched_path)
+    players = pl.read_parquet(players_path)
+    candidates = (
+        enriched.filter((pl.col("round") == 12) & (pl.col("minutes") >= 60))
+        .join(
+            players.select(
+                pl.col("id").cast(pl.Int64).alias("element"),
+                pl.col("team").cast(pl.Int64).alias("_live_team"),
+            ),
+            on="element",
+            how="inner",
+        )
+        .filter(pl.col("team") == pl.col("_live_team"))
+        .sort("element")
+        .head(3)["element"]
+        .to_list()
+    )
+    assert len(candidates) == 3
+    missing_el, null_el, avail_el = candidates
+
+    enriched.with_columns(
+        pl.when(pl.col("element").is_in(candidates) & (pl.col("round") == 12))
+        .then(0)
+        .otherwise(pl.col("minutes"))
+        .alias("minutes")
+    ).write_parquet(enriched_path)
+
+    # Clear fixture snapshots so explicit as_of_gw=12 uses the exact same GW13+
+    # schedule as live fixtures for a clean unfiltered baseline comparison.
+    (season_dir / "fixture_snapshots.parquet").unlink(missing_ok=True)
+
+    snapshots_path = season_dir / "player_snapshots.parquet"
+    existing_snaps = pl.read_parquet(snapshots_path).filter(
+        ~(pl.col("element").is_in(candidates) & (pl.col("ep_next_gw") == 12))
+    )
+    extra_snaps = pl.DataFrame(
+        {
+            "as_of_gw": [11, 11, 11],
+            "observed_at": ["2026-11-20T12:00:00Z"] * 3,
+            "ep_next_gw": [12, 12, 12],
+            "element": candidates,
+            "ep_next": [0.0, 0.0, 0.0],
+            "status": ["i", "i", "i"],
+            "chance_of_playing_next_round": [0, 0, 0],
+        },
+        schema_overrides={"chance_of_playing_next_round": pl.Int64},
+    )
+    pl.concat([existing_snaps, extra_snaps], how="diagonal_relaxed").write_parquet(
+        snapshots_path
+    )
+
+    # Build a partial live snapshot: remove missing_el, null status+chance on
+    # null_el, and mark avail_el available.
+    players.filter(pl.col("id") != missing_el).with_columns(
+        pl.when(pl.col("id") == null_el)
+        .then(None)
+        .when(pl.col("id") == avail_el)
+        .then(pl.lit("a"))
+        .otherwise(pl.col("status"))
+        .alias("status"),
+        pl.when(pl.col("id") == null_el)
+        .then(None)
+        .when(pl.col("id") == avail_el)
+        .then(pl.lit(100, dtype=pl.Int64))
+        .otherwise(pl.col("chance_of_playing_next_round"))
+        .alias("chance_of_playing_next_round"),
+    ).write_parquet(players_path)
+
+    monkeypatch.setattr(api, "DATA_ROOT", archive_root)
+    monkeypatch.setattr(api.fpl_client, "get_fpl_bootstrap_live", offline_bootstrap)
+    _clear_all_api_caches()
+
+    try:
+        events = api._load_events()
+        _pin_api_clock(monkeypatch, _mid_season_clock(events))
+        assert not api.app.dependency_overrides
+
+        with TestClient(api.app) as default_client:
+            live_form = {
+                row["element"]: row
+                for row in default_client.get("/players/form").json()
+            }
+            # Partial live snapshot populates both filtered and unfiltered
+            # cache entries.
+            assert api._cached_expected_points_horizons.cache_info().misses == 2
+            assert api._cached_expected_points_horizons.cache_info().hits == 0
+
+            live_details = {
+                el: default_client.get(f"/players/{el}").json() for el in candidates
+            }
+            # Single-player requests reuse cached entries with 0 extra misses.
+            assert api._cached_expected_points_horizons.cache_info().misses == 2
+            assert api._cached_expected_points_horizons.cache_info().hits == 3
+
+            hist_form = {
+                row["element"]: row
+                for row in default_client.get(
+                    "/players/form", params={"as_of_gw": 12}
+                ).json()
+            }
+
+            fields = (
+                "expected_points_gw",
+                "expected_points",
+                "expected_points_3gw",
+                "expected_points_5gw",
+                "expected_points_breakdown",
+            )
+            for el in candidates:
+                for field in fields:
+                    assert live_details[el][field] == live_form[el][field]
+
+            # Missing and null-availability players keep exact unfiltered xPts.
+            for el in (missing_el, null_el):
+                for field in fields:
+                    assert live_form[el][field] == hist_form[el][field]
+
+            # Available player still gets filtered (higher) xPts.
+            assert (
+                live_form[avail_el]["expected_points"]
+                > hist_form[avail_el]["expected_points"]
+            )
+            assert (
+                live_form[avail_el]["expected_points_3gw"]
+                > hist_form[avail_el]["expected_points_3gw"]
+            )
+            assert (
+                live_form[avail_el]["expected_points_5gw"]
+                > hist_form[avail_el]["expected_points_5gw"]
+            )
+    finally:
+        _clear_all_api_caches()
