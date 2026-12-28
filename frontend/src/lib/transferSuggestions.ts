@@ -4,10 +4,12 @@ import { isUnavailableStatus } from "./playerStatus";
 import {
 	hasBlankNextGw,
 	isSeasonOver,
+	MIN_FORMATION_COUNT,
 	playerName,
 	playerPosition,
 	type SquadInsightRow,
 	type SquadMetric,
+	squadMetric,
 } from "./squadInsights";
 import {
 	compareTransferScenarios,
@@ -24,6 +26,7 @@ import {
 export const DEFAULT_SUGGESTION_LIMIT = 5;
 
 const FLOAT_EPSILON = 1e-9;
+const OUTFIELD_STARTERS = 10;
 const MIN_POINTS_NET_GAIN = 0.05;
 const MIN_XGI_NET_GAIN = 0.005;
 const MAX_ONE_TRANSFER_INCOMING_PER_OUT = 20;
@@ -78,8 +81,28 @@ export type SuggestTransfersParams = {
 	sellingPriceOverrides?: SellingPriceOverrides | null;
 };
 
+type FastSquadSlot = {
+	position: PlayingPosition;
+	value: number;
+	captainEligible: boolean;
+	gw1Value: number;
+	gw1CaptainEligible: boolean;
+	remValue: number;
+	remCaptainEligible: boolean;
+	hasValidGw1: boolean;
+};
+
+type PositionScratch = {
+	values: Float64Array;
+	eligible: Uint8Array;
+	prefixSum: Float64Array;
+	prefixCap: Float64Array;
+	length: number;
+};
+
 type OutgoingCandidate = {
 	row: SquadInsightRow;
+	squadSlotIndex: number;
 	element: number;
 	name: string;
 	position: PlayingPosition;
@@ -87,8 +110,6 @@ type OutgoingCandidate = {
 	sellPrice: number;
 	sellTenths: number;
 	override: number | null;
-	projection: number;
-	gw1Projection: number;
 	isUnavailable: boolean;
 	isDoubtful: boolean;
 };
@@ -103,7 +124,7 @@ type IncomingCandidate = {
 	buyTenths: number;
 	projection: number;
 	gw1Projection: number;
-	remProjection: number;
+	slot: FastSquadSlot;
 };
 
 type PairCandidate = {
@@ -111,7 +132,7 @@ type PairCandidate = {
 	inA: IncomingCandidate;
 	outB: OutgoingCandidate;
 	inB: IncomingCandidate;
-	proxyGain: number;
+	fastDelta: number;
 	remainingBankTenths: number;
 	unavailableOutgoingCount: number;
 	doubtfulOutgoingCount: number;
@@ -330,6 +351,236 @@ function compareRankedSuggestions(
 	return left.id.localeCompare(right.id);
 }
 
+function makePositionScratch(capacity: number): PositionScratch {
+	return {
+		values: new Float64Array(capacity),
+		eligible: new Uint8Array(capacity),
+		prefixSum: new Float64Array(capacity + 1),
+		prefixCap: new Float64Array(capacity + 1),
+		length: 0,
+	};
+}
+
+// Sort a tiny per-position buffer descending by value (breaking ties within
+// FLOAT_EPSILON in favour of captain-eligible players) and compute prefix
+// sums plus running best eligible captain values.
+function sortAndPrefixPosition(scratch: PositionScratch): void {
+	const { values, eligible, prefixSum, prefixCap, length } = scratch;
+	for (let i = 1; i < length; i += 1) {
+		const val = values[i];
+		const elig = eligible[i];
+		let j = i - 1;
+		while (j >= 0) {
+			const prevVal = values[j];
+			const diff = val - prevVal;
+			if (
+				diff > FLOAT_EPSILON ||
+				(Math.abs(diff) <= FLOAT_EPSILON && elig > eligible[j])
+			) {
+				values[j + 1] = prevVal;
+				eligible[j + 1] = eligible[j];
+				j -= 1;
+			} else {
+				break;
+			}
+		}
+		values[j + 1] = val;
+		eligible[j + 1] = elig;
+	}
+
+	prefixSum[0] = 0;
+	prefixCap[0] = 0;
+	let runningSum = 0;
+	let runningCap = 0;
+	for (let i = 0; i < length; i += 1) {
+		const val = values[i];
+		runningSum += val;
+		prefixSum[i + 1] = runningSum;
+		if (eligible[i] === 1 && val > runningCap) {
+			runningCap = val;
+		}
+		prefixCap[i + 1] = runningCap;
+	}
+}
+
+// Build an allocation-light numeric squad scorer that mirrors
+// compareTransferScenarios across legal formations, captain eligibility,
+// 1-GW chips, and two-stage split multi-GW chips without double-counting GW1.
+function createFastSquadScorer(
+	baseSlots: readonly FastSquadSlot[],
+	chip: PlannerChip,
+	effectiveHorizon: PlannerHorizon,
+	canSplitBaseline: boolean,
+): (
+	idxA: number,
+	inA: FastSquadSlot,
+	idxB: number,
+	inB: FastSquadSlot,
+) => number {
+	const counts: Record<PlayingPosition, number> = {
+		GK: 0,
+		DEF: 0,
+		MID: 0,
+		FWD: 0,
+	};
+	for (const slot of baseSlots) {
+		counts[slot.position] += 1;
+	}
+	const gkScratch = makePositionScratch(counts.GK);
+	const defScratch = makePositionScratch(counts.DEF);
+	const midScratch = makePositionScratch(counts.MID);
+	const fwdScratch = makePositionScratch(counts.FWD);
+	const workingSlots = [...baseSlots];
+
+	const scoreStage = (
+		stage: "main" | "gw1" | "rem",
+		captainBonusMultiplier: number,
+		includeBench: boolean,
+	): number => {
+		if (includeBench) {
+			let total = 0;
+			let bestCap = 0;
+			for (let i = 0; i < workingSlots.length; i += 1) {
+				const slot = workingSlots[i];
+				const val =
+					stage === "gw1"
+						? slot.gw1Value
+						: stage === "rem"
+							? slot.remValue
+							: slot.value;
+				const elig =
+					stage === "gw1"
+						? slot.gw1CaptainEligible
+						: stage === "rem"
+							? slot.remCaptainEligible
+							: slot.captainEligible;
+				total += val;
+				if (elig && val > bestCap) {
+					bestCap = val;
+				}
+			}
+			return total + bestCap * captainBonusMultiplier;
+		}
+
+		gkScratch.length = 0;
+		defScratch.length = 0;
+		midScratch.length = 0;
+		fwdScratch.length = 0;
+		for (let i = 0; i < workingSlots.length; i += 1) {
+			const slot = workingSlots[i];
+			const val =
+				stage === "gw1"
+					? slot.gw1Value
+					: stage === "rem"
+						? slot.remValue
+						: slot.value;
+			const elig = (
+				stage === "gw1"
+					? slot.gw1CaptainEligible
+					: stage === "rem"
+						? slot.remCaptainEligible
+						: slot.captainEligible
+			)
+				? 1
+				: 0;
+			const scratch =
+				slot.position === "GK"
+					? gkScratch
+					: slot.position === "DEF"
+						? defScratch
+						: slot.position === "MID"
+							? midScratch
+							: fwdScratch;
+			const posIdx = scratch.length;
+			scratch.values[posIdx] = val;
+			scratch.eligible[posIdx] = elig;
+			scratch.length = posIdx + 1;
+		}
+
+		sortAndPrefixPosition(gkScratch);
+		sortAndPrefixPosition(defScratch);
+		sortAndPrefixPosition(midScratch);
+		sortAndPrefixPosition(fwdScratch);
+
+		const gk1 = gkScratch.prefixSum[1];
+		const gkCap1 = gkScratch.prefixCap[1];
+		let bestTotal = Number.NEGATIVE_INFINITY;
+		for (
+			let def = MIN_FORMATION_COUNT.DEF;
+			def <= defScratch.length;
+			def += 1
+		) {
+			const defSum = defScratch.prefixSum[def];
+			const defCap = defScratch.prefixCap[def];
+			for (
+				let mid = MIN_FORMATION_COUNT.MID;
+				mid <= midScratch.length;
+				mid += 1
+			) {
+				const fwd = OUTFIELD_STARTERS - def - mid;
+				if (fwd < MIN_FORMATION_COUNT.FWD || fwd > fwdScratch.length) {
+					continue;
+				}
+				const baseTotal =
+					gk1 + defSum + midScratch.prefixSum[mid] + fwdScratch.prefixSum[fwd];
+				let bestCap = gkCap1;
+				if (defCap > bestCap) {
+					bestCap = defCap;
+				}
+				const midCap = midScratch.prefixCap[mid];
+				if (midCap > bestCap) {
+					bestCap = midCap;
+				}
+				const fwdCap = fwdScratch.prefixCap[fwd];
+				if (fwdCap > bestCap) {
+					bestCap = fwdCap;
+				}
+				const total = baseTotal + bestCap * captainBonusMultiplier;
+				if (total > bestTotal) {
+					bestTotal = total;
+				}
+			}
+		}
+		return bestTotal;
+	};
+
+	const scoreCurrent = (useSplit: boolean): number => {
+		if (useSplit && chip === "bboost") {
+			return scoreStage("gw1", 1, true) + scoreStage("rem", 1, false);
+		}
+		if (useSplit && chip === "3xc") {
+			return scoreStage("gw1", 2, false) + scoreStage("rem", 1, false);
+		}
+		if (effectiveHorizon === 1 && chip === "bboost") {
+			return scoreStage("main", 1, true);
+		}
+		if (effectiveHorizon === 1 && chip === "3xc") {
+			return scoreStage("main", 2, false);
+		}
+		return scoreStage("main", 1, false);
+	};
+
+	const baseSplitScore = canSplitBaseline ? scoreCurrent(true) : 0;
+	const baseNonSplitScore = scoreCurrent(false);
+
+	return (
+		idxA: number,
+		inA: FastSquadSlot,
+		idxB: number,
+		inB: FastSquadSlot,
+	): number => {
+		const origA = workingSlots[idxA];
+		const origB = workingSlots[idxB];
+		workingSlots[idxA] = inA;
+		workingSlots[idxB] = inB;
+		const useSplit = canSplitBaseline && inA.hasValidGw1 && inB.hasValidGw1;
+		const score = scoreCurrent(useSplit);
+		workingSlots[idxA] = origA;
+		workingSlots[idxB] = origB;
+		return score - (useSplit ? baseSplitScore : baseNonSplitScore);
+	};
+}
+
 function toLeg(
 	outgoing: OutgoingCandidate,
 	incoming: IncomingCandidate,
@@ -407,7 +658,8 @@ export function suggestTransfers({
 	const includeGw1Candidates =
 		baselineEffectiveHorizon > 1 &&
 		baselineMetric === "points" &&
-		(chip === "3xc" || chip === "bboost");
+		(chip === "3xc" || chip === "bboost") &&
+		squadMetric(squadRows, nextGw) === "points";
 
 	const bankTenths = toTenths(bank);
 	const squadByElement = new Map(
@@ -428,37 +680,56 @@ export function suggestTransfers({
 		}
 	}
 
+	const baseSquadSlots: FastSquadSlot[] = [];
 	const outgoingCandidates: OutgoingCandidate[] = [];
-	let maxSquadProjection = 0;
-	let maxSquadGw1Projection = 0;
-	let maxSquadRemProjection = 0;
 	for (const row of squadRows) {
 		const position = playerPosition(row);
 		if (!isPlayingPosition(position)) {
 			continue;
 		}
-		const projection =
-			horizonProjection(
-				row,
-				nextGw,
-				baselineMetric,
-				baselineEffectiveHorizon,
-			) ?? 0;
-		const gw1Projection = includeGw1Candidates
-			? (horizonProjection(row, nextGw, "points", 1) ?? 0)
-			: 0;
-		const remProjection = includeGw1Candidates
-			? Math.max(0, projection - gw1Projection)
-			: 0;
-		if (projection > maxSquadProjection) {
-			maxSquadProjection = projection;
-		}
-		if (gw1Projection > maxSquadGw1Projection) {
-			maxSquadGw1Projection = gw1Projection;
-		}
-		if (remProjection > maxSquadRemProjection) {
-			maxSquadRemProjection = remProjection;
-		}
+		const rawProjection = horizonProjection(
+			row,
+			nextGw,
+			baselineMetric,
+			baselineEffectiveHorizon,
+		);
+		const status = (row.current ?? row.form)?.status ?? null;
+		const unavailableStatus = isUnavailableStatus(status);
+		const blankNextGw = hasBlankNextGw(row, nextGw);
+		const positionCaptainEligible =
+			baselineMetric === "points" || position !== "GK";
+		const rawGw1 = includeGw1Candidates
+			? horizonProjection(row, nextGw, "points", 1)
+			: null;
+		const rawRem =
+			includeGw1Candidates && rawProjection !== null && rawGw1 !== null
+				? Math.max(0, rawProjection - rawGw1)
+				: null;
+		const squadSlotIndex = baseSquadSlots.length;
+		baseSquadSlots.push({
+			position,
+			value: rawProjection ?? 0,
+			captainEligible:
+				!unavailableStatus &&
+				(baselineEffectiveHorizon > 1 || !blankNextGw) &&
+				positionCaptainEligible &&
+				rawProjection !== null &&
+				rawProjection > 0,
+			gw1Value: rawGw1 ?? 0,
+			gw1CaptainEligible:
+				includeGw1Candidates &&
+				!unavailableStatus &&
+				!blankNextGw &&
+				rawGw1 !== null &&
+				rawGw1 > 0,
+			remValue: rawRem ?? 0,
+			remCaptainEligible:
+				includeGw1Candidates &&
+				!unavailableStatus &&
+				rawRem !== null &&
+				rawRem > 0,
+			hasValidGw1: includeGw1Candidates,
+		});
 		const override = getSellingPriceOverride(
 			sellingPriceOverrides,
 			row.pick.element,
@@ -467,14 +738,14 @@ export function suggestTransfers({
 		if (sell === null) {
 			continue;
 		}
-		const status = (row.current ?? row.form)?.status ?? null;
 		const isUnavailable =
-			isUnavailableStatus(status) ||
+			unavailableStatus ||
 			row.current?.chance_of_playing_next_round === 0 ||
-			(baselineEffectiveHorizon === 1 && hasBlankNextGw(row, nextGw));
+			(baselineEffectiveHorizon === 1 && blankNextGw);
 		const isDoubtful = !isUnavailable && status === "d";
 		outgoingCandidates.push({
 			row,
+			squadSlotIndex,
 			element: row.pick.element,
 			name: playerName(row),
 			position,
@@ -482,8 +753,6 @@ export function suggestTransfers({
 			sellPrice: sell,
 			sellTenths: toTenths(sell),
 			override,
-			projection,
-			gw1Projection,
 			isUnavailable,
 			isDoubtful,
 		});
@@ -526,12 +795,22 @@ export function suggestTransfers({
 		if (projection === null || projection <= FLOAT_EPSILON) {
 			continue;
 		}
-		const gw1Projection = includeGw1Candidates
-			? (horizonProjection({ current, form }, nextGw, "points", 1) ?? 0)
-			: 0;
-		const remProjection = includeGw1Candidates
-			? Math.max(0, projection - gw1Projection)
-			: 0;
+		const blankNextGw = hasBlankNextGw({ current, form }, nextGw);
+		const rawGw1 = includeGw1Candidates
+			? horizonProjection({ current, form }, nextGw, "points", 1)
+			: null;
+		const rawRem =
+			includeGw1Candidates && rawGw1 !== null
+				? Math.max(0, projection - rawGw1)
+				: null;
+		const hasValidGw1 =
+			includeGw1Candidates &&
+			(form === undefined ||
+				(nextGw !== null &&
+					form.expected_points_gw === nextGw &&
+					typeof form.expected_points === "number" &&
+					Number.isFinite(form.expected_points)));
+		const gw1Projection = rawGw1 ?? 0;
 		eligibleByPosition[current.position].push({
 			current,
 			element: current.element,
@@ -542,7 +821,20 @@ export function suggestTransfers({
 			buyTenths: toTenths(current.price),
 			projection,
 			gw1Projection,
-			remProjection,
+			slot: {
+				position: current.position,
+				value: projection,
+				captainEligible:
+					(baselineEffectiveHorizon > 1 || !blankNextGw) &&
+					(baselineMetric === "points" || current.position !== "GK"),
+				gw1Value: gw1Projection,
+				gw1CaptainEligible:
+					includeGw1Candidates && !blankNextGw && rawGw1 !== null && rawGw1 > 0,
+				remValue: rawRem ?? 0,
+				remCaptainEligible:
+					includeGw1Candidates && rawRem !== null && rawRem > 0,
+				hasValidGw1,
+			},
 		});
 	}
 
@@ -718,6 +1010,12 @@ export function suggestTransfers({
 		return rankedSuggestions.slice(0, limit).map((entry) => entry.suggestion);
 	}
 
+	const scorePairDelta = createFastSquadScorer(
+		baseSquadSlots,
+		chip,
+		baselineEffectiveHorizon,
+		includeGw1Candidates,
+	);
 	const pairCandidates: PairCandidate[] = [];
 	const seenPairKeys = new Set<string>();
 
@@ -837,64 +1135,18 @@ export function suggestTransfers({
 					}
 					seenPairKeys.add(key);
 
-					let proxyGain: number;
-					if (includeGw1Candidates && chip === "3xc") {
-						const gw1CaptainUpside =
-							2 *
-							Math.max(
-								0,
-								Math.max(inA.gw1Projection, inB.gw1Projection) -
-									maxSquadGw1Projection,
-							);
-						const remCaptainUpside = Math.max(
-							0,
-							Math.max(inA.remProjection, inB.remProjection) -
-								maxSquadRemProjection,
-						);
-						proxyGain =
-							inA.projection -
-							outA.projection +
-							(inB.projection - outB.projection) +
-							gw1CaptainUpside +
-							remCaptainUpside;
-					} else if (includeGw1Candidates && chip === "bboost") {
-						const gw1CaptainUpside = Math.max(
-							0,
-							Math.max(inA.gw1Projection, inB.gw1Projection) -
-								maxSquadGw1Projection,
-						);
-						const remCaptainUpside = Math.max(
-							0,
-							Math.max(inA.remProjection, inB.remProjection) -
-								maxSquadRemProjection,
-						);
-						const gw1BenchUpside =
-							Math.max(0, inA.gw1Projection - outA.gw1Projection) +
-							Math.max(0, inB.gw1Projection - outB.gw1Projection);
-						proxyGain =
-							inA.projection -
-							outA.projection +
-							(inB.projection - outB.projection) +
-							gw1CaptainUpside +
-							remCaptainUpside +
-							gw1BenchUpside;
-					} else {
-						const captainUpside = Math.max(
-							0,
-							Math.max(inA.projection, inB.projection) - maxSquadProjection,
-						);
-						proxyGain =
-							inA.projection -
-							outA.projection +
-							(inB.projection - outB.projection) +
-							captainUpside;
-					}
+					const fastDelta = scorePairDelta(
+						outA.squadSlotIndex,
+						inA.slot,
+						outB.squadSlotIndex,
+						inB.slot,
+					);
 					pairCandidates.push({
 						outA,
 						inA,
 						outB,
 						inB,
-						proxyGain,
+						fastDelta,
 						remainingBankTenths: combinedBudgetTenths - spendTenths,
 						unavailableOutgoingCount,
 						doubtfulOutgoingCount,
@@ -905,7 +1157,7 @@ export function suggestTransfers({
 	}
 
 	pairCandidates.sort((left, right) => {
-		const gainDiff = right.proxyGain - left.proxyGain;
+		const gainDiff = right.fastDelta - left.fastDelta;
 		if (Math.abs(gainDiff) > FLOAT_EPSILON) {
 			return gainDiff;
 		}

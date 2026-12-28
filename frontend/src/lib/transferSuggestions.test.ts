@@ -1470,4 +1470,373 @@ describe("suggestTransfers", () => {
 			inElement: 130,
 		});
 	});
+
+	test("ranks downgrade-to-upgrade ahead of bench-fodder swaps across a full multi-position market on 2 FT and 1 FT", () => {
+		const squadRows = makeSquad({
+			1: { webName: "Raya", price: 5.5, sell: 5.5, points: 4.2 },
+			2: { webName: "Ward", price: 4.0, sell: 4.0, points: 0.0 },
+			3: { webName: "Gabriel", price: 6.0, sell: 6.0, points: 4.5 },
+			4: { webName: "Gvardiol", price: 6.0, sell: 6.0, points: 4.3 },
+			5: { webName: "Robinson", price: 4.8, sell: 4.8, points: 4.1 },
+			6: { webName: "THB", price: 4.0, sell: 4.0, points: 0.8 },
+			7: { webName: "Faes", price: 4.0, sell: 4.0, points: 0.5 },
+			8: { webName: "Salah", price: 13.0, sell: 13.0, points: 8.0 },
+			9: { webName: "Palmer", price: 10.5, sell: 10.5, points: 7.2 },
+			10: { webName: "Saka", price: 10.0, sell: 10.0, points: 4.8 },
+			11: { webName: "Rogers", price: 5.5, sell: 5.5, points: 4.2 },
+			12: { webName: "Winks", price: 4.5, sell: 4.5, points: 1.0 },
+			13: { webName: "Watkins", price: 9.0, sell: 9.0, points: 5.0 },
+			14: { webName: "Solanke", price: 7.5, sell: 7.5, points: 5.6 },
+			15: { webName: "Wood", price: 6.5, sell: 6.5, points: 4.6 },
+		});
+		const marketGks = Array.from({ length: 12 }, (_, index) =>
+			makeRow(100 + index, {
+				webName: `MarketGk${index}`,
+				position: "GK",
+				team: `GkClub ${index}`,
+				price: 4.5 + (index % 3) * 0.5,
+				points: 4.6 - index * 0.08,
+			}),
+		);
+		const marketDefs = Array.from({ length: 18 }, (_, index) =>
+			makeRow(200 + index, {
+				webName: `MarketDef${index}`,
+				position: "DEF",
+				team: `DefClub ${index}`,
+				price: 4.5 + (index % 4) * 0.5,
+				points: 4.9 - index * 0.06,
+			}),
+		);
+		const marketMids = Array.from({ length: 18 }, (_, index) =>
+			makeRow(300 + index, {
+				webName: `MarketMid${index}`,
+				position: "MID",
+				team: `MidClub ${index}`,
+				price: 6.5 + (index % 6) * 0.5,
+				points: 4.5 - index * 0.04,
+			}),
+		);
+		const marketFwds = Array.from({ length: 12 }, (_, index) =>
+			makeRow(400 + index, {
+				webName: `MarketFwd${index}`,
+				position: "FWD",
+				team: `FwdClub ${index}`,
+				price: 6.0 + (index % 5) * 0.5,
+				points: 5.4 - index * 0.08,
+			}),
+		);
+		const extras = [
+			...marketGks,
+			...marketDefs,
+			...marketMids,
+			...marketFwds,
+			makeRow(500, {
+				webName: "EnablerMid",
+				position: "MID",
+				team: "Ipswich",
+				price: 4.5,
+				points: 1.5,
+			}),
+			makeRow(501, {
+				webName: "Haaland",
+				position: "FWD",
+				team: "Man City",
+				price: 15.0,
+				points: 10.5,
+			}),
+		];
+		const market = toMarket(squadRows, extras);
+		const currentByElement = new Map(
+			market.currentPlayers.map((player) => [player.element, player]),
+		);
+		const formByElement = new Map(
+			market.formPlayers.map((player) => [player.element, player]),
+		);
+
+		for (const freeTransfers of [2, 1] as const) {
+			const expectedHit = freeTransfers === 2 ? 0 : 4;
+			const suggestions = suggestTransfers({
+				...market,
+				bank: 1.5,
+				freeTransfers,
+				nextGw: NEXT_GW,
+				transferCount: 2,
+			});
+
+			expect(suggestions.length).toBeGreaterThan(0);
+			expect(
+				suggestions[0].legs.map((leg) => [leg.outElement, leg.inElement]),
+			).toEqual([
+				[10, 500],
+				[13, 501],
+			]);
+			expect(suggestions[0].hitCost).toBe(expectedHit);
+			expect(suggestions[0].bankAfter).toBe(1.0);
+			expect(suggestions[0].grossDelta).toBeCloseTo(4.7, 9);
+			expect(suggestions[0].netDelta).toBeCloseTo(4.7 - expectedHit, 9);
+
+			const comparison = compareTransferScenarios({
+				squadRows,
+				transfers: resolveTransfers(
+					suggestions[0].drafts,
+					squadRows,
+					currentByElement,
+					formByElement,
+				),
+				bank: 1.5,
+				freeTransfers,
+				nextGw: NEXT_GW,
+			});
+			expect(suggestions[0].grossDelta).toBeCloseTo(
+				comparison.planned?.grossDelta ?? 0,
+				9,
+			);
+			expect(suggestions[0].netDelta).toBeCloseTo(
+				comparison.planned?.netDelta ?? 0,
+				9,
+			);
+			expect(suggestions[0].bankAfter).toBe(comparison.planned?.bank);
+		}
+	});
+
+	test("ranks two-starter upgrade ahead of bench-fodder swaps across a full multi-position market on 2 FT and 1 FT", () => {
+		const squadRows = makeSquad({
+			1: { webName: "StarterGk", price: 5.5, sell: 5.5, points: 4.2 },
+			2: { webName: "BenchGk", price: 4.0, sell: 4.0, points: 0.0 },
+			3: { webName: "Def1", price: 5.5, sell: 5.5, points: 4.5 },
+			4: { webName: "Def2", price: 5.5, sell: 5.5, points: 4.4 },
+			5: { webName: "Def3", price: 5.5, sell: 5.5, points: 4.3 },
+			6: { webName: "BenchDef1", price: 4.0, sell: 4.0, points: 0.5 },
+			7: { webName: "BenchDef2", price: 4.0, sell: 4.0, points: 0.7 },
+			8: { webName: "Salah", price: 13.0, sell: 13.0, points: 8.0 },
+			9: { webName: "Palmer", price: 10.5, sell: 10.5, points: 6.5 },
+			10: { webName: "Mid3", price: 8.5, sell: 8.5, points: 4.2 },
+			11: { webName: "Mid4", price: 7.0, sell: 7.0, points: 5.2 },
+			12: { webName: "BenchMid", price: 4.5, sell: 4.5, points: 0.9 },
+			13: { webName: "Fwd1", price: 7.5, sell: 7.5, points: 4.0 },
+			14: { webName: "Fwd2", price: 8.0, sell: 8.0, points: 5.5 },
+			15: { webName: "Fwd3", price: 7.0, sell: 7.0, points: 5.0 },
+		});
+		const marketGks = Array.from({ length: 12 }, (_, index) =>
+			makeRow(100 + index, {
+				webName: `MarketGk${index}`,
+				position: "GK",
+				team: `GkClub ${index}`,
+				price: 4.5 + (index % 3) * 0.5,
+				points: 4.5 - index * 0.08,
+			}),
+		);
+		const marketDefs = Array.from({ length: 18 }, (_, index) =>
+			makeRow(200 + index, {
+				webName: `MarketDef${index}`,
+				position: "DEF",
+				team: `DefClub ${index}`,
+				price: 4.5 + (index % 4) * 0.5,
+				points: 4.8 - index * 0.06,
+			}),
+		);
+		const marketMids = Array.from({ length: 18 }, (_, index) =>
+			makeRow(300 + index, {
+				webName: `MarketMid${index}`,
+				position: "MID",
+				team: `MidClub ${index}`,
+				price: 5.5 + (index % 6) * 0.5,
+				points: 5.6 - index * 0.08,
+			}),
+		);
+		const marketFwds = Array.from({ length: 12 }, (_, index) =>
+			makeRow(400 + index, {
+				webName: `MarketFwd${index}`,
+				position: "FWD",
+				team: `FwdClub ${index}`,
+				price: 5.5 + (index % 5) * 0.5,
+				points: 5.4 - index * 0.1,
+			}),
+		);
+		const extras = [
+			...marketGks,
+			...marketDefs,
+			...marketMids,
+			...marketFwds,
+			makeRow(500, {
+				webName: "TopMid",
+				position: "MID",
+				team: "Liverpool",
+				price: 9.0,
+				points: 7.2,
+			}),
+			makeRow(501, {
+				webName: "TopFwd",
+				position: "FWD",
+				team: "Newcastle",
+				price: 8.0,
+				points: 6.8,
+			}),
+		];
+		const market = toMarket(squadRows, extras);
+		const currentByElement = new Map(
+			market.currentPlayers.map((player) => [player.element, player]),
+		);
+		const formByElement = new Map(
+			market.formPlayers.map((player) => [player.element, player]),
+		);
+
+		for (const freeTransfers of [2, 1] as const) {
+			const expectedHit = freeTransfers === 2 ? 0 : 4;
+			const suggestions = suggestTransfers({
+				...market,
+				bank: 1.0,
+				freeTransfers,
+				nextGw: NEXT_GW,
+				transferCount: 2,
+			});
+
+			expect(suggestions.length).toBeGreaterThan(0);
+			expect(
+				suggestions[0].legs.map((leg) => [leg.outElement, leg.inElement]),
+			).toEqual([
+				[10, 500],
+				[13, 501],
+			]);
+			expect(suggestions[0].hitCost).toBe(expectedHit);
+			expect(suggestions[0].bankAfter).toBe(0);
+			expect(suggestions[0].grossDelta).toBeCloseTo(5.8, 9);
+			expect(suggestions[0].netDelta).toBeCloseTo(5.8 - expectedHit, 9);
+
+			const comparison = compareTransferScenarios({
+				squadRows,
+				transfers: resolveTransfers(
+					suggestions[0].drafts,
+					squadRows,
+					currentByElement,
+					formByElement,
+				),
+				bank: 1.0,
+				freeTransfers,
+				nextGw: NEXT_GW,
+			});
+			expect(suggestions[0].grossDelta).toBeCloseTo(
+				comparison.planned?.grossDelta ?? 0,
+				9,
+			);
+			expect(suggestions[0].netDelta).toBeCloseTo(
+				comparison.planned?.netDelta ?? 0,
+				9,
+			);
+			expect(suggestions[0].bankAfter).toBe(comparison.planned?.bank);
+		}
+	});
+
+	test("scores 2-transfer multi-GW Bench Boost without GW1 double-counting and finds rank #26 DGW bench targets", () => {
+		// All 11 starters project 6.0 in GW1 and 18.0 over 3 GW (12.0 in GW2-3).
+		// Four bench slots project 1.0 in GW1 and 3.0 over 3 GW.
+		const bbSquad = makeSquad(
+			{
+				2: { price: 4.5, sell: 4.5, points: 1.0, points3gw: 3.0 },
+				6: { price: 4.5, sell: 4.5, points: 1.0, points3gw: 3.0 },
+				7: { price: 4.5, sell: 4.5, points: 1.0, points3gw: 3.0 },
+				12: { price: 5.5, sell: 5.5, points: 1.0, points3gw: 3.0 },
+			},
+			{ price: 7.0, sell: 7.0, points: 6.0, points3gw: 18.0 },
+		);
+		// 25 steady MIDs outrank DgwBenchMid on 3-GW xPts (12.8-14.0 vs 9.8), but
+		// stay on the bench in GW2-3 (10.8-12.0 <= 12.0 starters) and only gain
+		// +1.0 in GW1. Under old raw all-15 double-counted scoring, these beat
+		// DgwBenchMid; exact split scoring ranks DgwBenchMid (+4.8) far ahead.
+		const steadyBenchMids = Array.from({ length: 25 }, (_, index) =>
+			makeRow(100 + index, {
+				webName: `SteadyBenchMid${index}`,
+				position: "MID",
+				team: `MidClub ${index % 15}`,
+				price: 5.5,
+				points: 2.0,
+				points3gw: 14.0 - index * 0.05,
+			}),
+		);
+		const steadyBenchDefs = Array.from({ length: 15 }, (_, index) =>
+			makeRow(200 + index, {
+				webName: `SteadyBenchDef${index}`,
+				position: "DEF",
+				team: `DefClub ${index % 15}`,
+				price: 4.5,
+				points: 2.0,
+				points3gw: 13.5 - index * 0.05,
+			}),
+		);
+		const dgwBenchMid = makeRow(300, {
+			webName: "DgwBenchMid",
+			position: "MID",
+			team: "Fulham",
+			price: 5.5,
+			points: 5.8,
+			points3gw: 9.8,
+		});
+		const dgwBenchDef = makeRow(301, {
+			webName: "DgwBenchDef",
+			position: "DEF",
+			team: "Brighton",
+			price: 5.0,
+			points: 5.2,
+			points3gw: 9.5,
+		});
+		const market = toMarket(bbSquad, [
+			...steadyBenchMids,
+			...steadyBenchDefs,
+			dgwBenchMid,
+			dgwBenchDef,
+		]);
+		const currentByElement = new Map(
+			market.currentPlayers.map((player) => [player.element, player]),
+		);
+		const formByElement = new Map(
+			market.formPlayers.map((player) => [player.element, player]),
+		);
+
+		const suggestions = suggestTransfers({
+			...market,
+			bank: 0.5,
+			freeTransfers: 2,
+			nextGw: NEXT_GW,
+			chip: "bboost",
+			horizon: 3,
+			transferCount: 2,
+		});
+
+		expect(suggestions.length).toBeGreaterThan(0);
+		expect(suggestions[0].effectiveHorizon).toBe(3);
+		expect(
+			suggestions[0].legs.map((leg) => [leg.outElement, leg.inElement]),
+		).toEqual([
+			[6, 301],
+			[12, 300],
+		]);
+		expect(suggestions[0].hitCost).toBe(0);
+		expect(suggestions[0].bankAfter).toBe(0);
+		// Baseline BB adds 4 x 1.0 = +4.0; planned BB adds (5.2 - 1.0) + (5.8 - 1.0) = +9.0 -> +13.0 vs Roll.
+		expect(suggestions[0].netDelta).toBeCloseTo(13.0, 9);
+
+		const comparison = compareTransferScenarios({
+			squadRows: bbSquad,
+			transfers: resolveTransfers(
+				suggestions[0].drafts,
+				bbSquad,
+				currentByElement,
+				formByElement,
+			),
+			bank: 0.5,
+			freeTransfers: 2,
+			nextGw: NEXT_GW,
+			chip: "bboost",
+			horizon: 3,
+		});
+		expect(suggestions[0].grossDelta).toBeCloseTo(
+			comparison.planned?.grossDelta ?? 0,
+			9,
+		);
+		expect(suggestions[0].netDelta).toBeCloseTo(
+			comparison.planned?.netDelta ?? 0,
+			9,
+		);
+		expect(suggestions[0].bankAfter).toBe(comparison.planned?.bank);
+	});
 });
