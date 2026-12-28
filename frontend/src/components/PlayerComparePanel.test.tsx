@@ -1095,6 +1095,8 @@ test("renders Expected Points and Expected Points per million rows in Projection
 						price: 5.0,
 						expected_points: 5.0,
 						expected_points_gw: 11,
+						expected_points_3gw: 19.6,
+						expected_points_5gw: 28.4,
 						expected_points_breakdown: {
 							appearance: 1.9,
 							goals: 1.8,
@@ -1111,6 +1113,8 @@ test("renders Expected Points and Expected Points per million rows in Projection
 						price: 12.5,
 						expected_points: 7.5,
 						expected_points_gw: 11,
+						expected_points_3gw: 17.2,
+						expected_points_5gw: 33.1,
 						expected_points_breakdown: {
 							appearance: 2.0,
 							goals: 2.7,
@@ -1172,4 +1176,24 @@ test("renders Expected Points and Expected Points per million rows in Projection
 	expect(xptsPerMCells[1]).toHaveTextContent("0.60");
 	expect(xptsPerMCells[0]).toHaveClass("bg-emerald-50");
 	expect(xptsPerMCells[1]).not.toHaveClass("bg-emerald-50");
+
+	const xpts3gwHeader = within(dialog).getByText("Expected Points (3 GW)");
+	expect(xpts3gwHeader).toHaveAttribute("title");
+	const xpts3gwCells = within(
+		xpts3gwHeader.closest("tr") as HTMLElement,
+	).getAllByRole("cell");
+	expect(xpts3gwCells[0]).toHaveTextContent("19.6");
+	expect(xpts3gwCells[1]).toHaveTextContent("17.2");
+	expect(xpts3gwCells[0]).toHaveClass("bg-emerald-50");
+	expect(xpts3gwCells[1]).not.toHaveClass("bg-emerald-50");
+
+	const xpts5gwHeader = within(dialog).getByText("Expected Points (5 GW)");
+	expect(xpts5gwHeader).toHaveAttribute("title");
+	const xpts5gwCells = within(
+		xpts5gwHeader.closest("tr") as HTMLElement,
+	).getAllByRole("cell");
+	expect(xpts5gwCells[0]).toHaveTextContent("28.4");
+	expect(xpts5gwCells[1]).toHaveTextContent("33.1");
+	expect(xpts5gwCells[0]).not.toHaveClass("bg-emerald-50");
+	expect(xpts5gwCells[1]).toHaveClass("bg-emerald-50");
 });

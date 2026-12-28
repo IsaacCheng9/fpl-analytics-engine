@@ -482,6 +482,17 @@ function sideExpectedPointsPerMillion(
 	return points / price;
 }
 
+function sideExpectedPointsHorizon(
+	side: CompareSide,
+	comparisonGw: number,
+	horizon: 3 | 5,
+): number | null {
+	const form = matchingForm(side, comparisonGw);
+	return comparable(
+		horizon === 3 ? form?.expected_points_3gw : form?.expected_points_5gw,
+	);
+}
+
 function sideUpcomingFixtures(
 	side: CompareSide,
 	comparisonGw: number,
@@ -844,6 +855,28 @@ export function buildCompareRows(
 			format: (value) => fmtNum(value, 2),
 			tooltip:
 				"Next-gameweek expected FPL points divided by price. Higher indicates stronger short-term value per million",
+		},
+	);
+	addNumber(
+		"Projection",
+		"Expected Points (3 GW)",
+		sideExpectedPointsHorizon(left, comparisonGw, 3),
+		sideExpectedPointsHorizon(right, comparisonGw, 3),
+		{
+			format: (value) => fmtNum(value, 1),
+			tooltip:
+				"Sum of expected FPL points across the next 3 gameweeks' scheduled fixtures; 0 when blanking across the window or ruled out on live view, and missing when no fixtures are scheduled",
+		},
+	);
+	addNumber(
+		"Projection",
+		"Expected Points (5 GW)",
+		sideExpectedPointsHorizon(left, comparisonGw, 5),
+		sideExpectedPointsHorizon(right, comparisonGw, 5),
+		{
+			format: (value) => fmtNum(value, 1),
+			tooltip:
+				"Sum of expected FPL points across the next 5 gameweeks' scheduled fixtures; 0 when blanking across the window or ruled out on live view, and missing when no fixtures are scheduled",
 		},
 	);
 	addNumber(
