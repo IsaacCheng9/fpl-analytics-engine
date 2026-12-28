@@ -1720,10 +1720,31 @@ describe("minutes overrides engine", () => {
 			horizonProjection(rotatedMid, NEXT_GW, "xgi", 1, fullNinety),
 		).toBeCloseTo(0.9, 9);
 
-		// Caps extreme scale-up on tiny cameo baselines to avoid absurd explosions.
+		// Caps extreme scale-up on tiny cameo baselines to avoid absurd explosions,
+		// including sub-1-minute cameos without a discontinuity at 1m.
 		const cameo = makeRow(10, { points: 0.5, projectedMinutes: 2 });
 		expect(
 			horizonProjection(cameo, NEXT_GW, "points", 1, new Map([[10, 90]])),
+		).toBeCloseTo(3.0, 9);
+
+		const subMinuteCameo = makeRow(15, { points: 0.5, projectedMinutes: 0.5 });
+		expect(
+			horizonProjection(
+				subMinuteCameo,
+				NEXT_GW,
+				"points",
+				1,
+				new Map([[15, 1]]),
+			),
+		).toBeCloseTo(1.0, 9);
+		expect(
+			horizonProjection(
+				subMinuteCameo,
+				NEXT_GW,
+				"points",
+				1,
+				new Map([[15, 90]]),
+			),
 		).toBeCloseTo(3.0, 9);
 
 		// Caps est_xgi90 cameo scale-up at 6x (30m effective from 5m baseline)
@@ -1855,6 +1876,25 @@ describe("minutes overrides engine", () => {
 				new Map([[9, 80]]),
 			),
 		).toBeCloseTo(6.0, 9);
+
+		// 0%-chance doubtful players report 0m effective baseline when live-discounted,
+		// and full baseline minutes on explicit snapshots.
+		const zeroChanceDoubt = makeRow(10, {
+			status: "d",
+			chance: 0,
+			projectedMinutes: 80,
+			points: 0,
+		});
+		expect(getBaselineMinutesInfo(zeroChanceDoubt)).toEqual({
+			projectedMinutes: 80,
+			effectiveMinutes: 0,
+			isDoubtfulAdjusted: true,
+		});
+		expect(getBaselineMinutesInfo(zeroChanceDoubt, false)).toEqual({
+			projectedMinutes: 80,
+			effectiveMinutes: 80,
+			isDoubtfulAdjusted: false,
+		});
 	});
 
 	test("does not divide out doubtful availability factor when isLiveAvailabilityDiscounted is false", () => {

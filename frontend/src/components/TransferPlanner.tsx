@@ -1326,7 +1326,7 @@ export function TransferPlanner({
 									inputMode="numeric"
 									min={MINUTES_OVERRIDE_MIN}
 									max={MINUTES_OVERRIDE_MAX}
-									step={5}
+									step={1}
 									className="w-16 rounded-md border border-zinc-300 bg-white px-2 py-1 text-xs text-zinc-900 tabular-nums dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
 									value={overrideDraftInput}
 									onChange={(event) =>
@@ -1400,7 +1400,7 @@ export function TransferPlanner({
 														inputMode="numeric"
 														min={MINUTES_OVERRIDE_MIN}
 														max={MINUTES_OVERRIDE_MAX}
-														step={5}
+														step={1}
 														aria-label={`xMins for ${meta.name}`}
 														className="w-16 rounded-md border border-zinc-300 bg-white px-1.5 py-0.5 text-xs text-zinc-900 tabular-nums dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
 														value={overrideRowInputs[key] ?? String(minutes)}

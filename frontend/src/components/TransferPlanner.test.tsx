@@ -2037,5 +2037,17 @@ describe("TransferPlanner xMins overrides", () => {
 		fireEvent.change(inlineInput, { target: { value: "" } });
 		fireEvent.blur(inlineInput);
 		expect(inlineInput).toHaveValue(90);
+
+		// Arbitrary integer overrides such as 47 pass HTML5 constraint validation
+		// on both draft and inline inputs (step=1) and apply cleanly.
+		fireEvent.change(draftInput, { target: { value: "47" } });
+		expect((draftInput as HTMLInputElement).checkValidity()).toBe(true);
+		fireEvent.click(applyButton);
+		expect(draftInput).toHaveValue(47);
+		expect(inlineInput).toHaveValue(47);
+		expect((inlineInput as HTMLInputElement).checkValidity()).toBe(true);
+		expect(
+			planner.getByRole("list", { name: "Active xMins overrides" }),
+		).toHaveTextContent("80m \u2192 47m");
 	});
 });

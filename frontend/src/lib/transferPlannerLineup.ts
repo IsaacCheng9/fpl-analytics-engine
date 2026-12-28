@@ -16,7 +16,6 @@ const OUTFIELD_STARTERS = 10;
 const FLOAT_EPSILON = 1e-9;
 const DEFAULT_DOUBTFUL_CHANCE = 50;
 const MAX_MINUTES_SCALE_FACTOR = 6;
-const MIN_SCALABLE_BASE_MINUTES = 1;
 
 export const MINUTES_OVERRIDE_MIN = 0;
 export const MINUTES_OVERRIDE_MAX = 90;
@@ -140,7 +139,7 @@ function scaleByMinutes(
 	baseMinutes: number,
 	overrideMinutes: number,
 ): number {
-	if (rawValue <= 0 || baseMinutes < MIN_SCALABLE_BASE_MINUTES) {
+	if (rawValue <= 0 || baseMinutes <= 0) {
 		return Math.max(0, rawValue);
 	}
 	const scale = Math.min(
@@ -168,7 +167,7 @@ export function getBaselineMinutesInfo(
 		row,
 		isLiveAvailabilityDiscounted,
 	);
-	if (availFactor < 1 && availFactor > 0) {
+	if (availFactor < 1) {
 		return {
 			projectedMinutes: raw,
 			effectiveMinutes: raw * availFactor,

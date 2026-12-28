@@ -2186,4 +2186,178 @@ describe("suggestTransfers", () => {
 			);
 		}
 	});
+
+	test("maintains exact 2-transfer split-chip parity for bboost and 3xc with minutesOverrides on doubtful and GW1-blanking players", () => {
+		const squadRows = makeSquad(
+			{
+				2: {
+					webName: "BenchGk",
+					price: 4.5,
+					sell: 4.5,
+					points: 1.0,
+					points3gw: 3.0,
+					projectedMinutes: 90,
+				},
+				6: {
+					webName: "BenchDef",
+					price: 4.5,
+					sell: 4.5,
+					points: 1.0,
+					points3gw: 3.0,
+					projectedMinutes: 90,
+				},
+				8: {
+					webName: "DoubtfulMid",
+					price: 8.5,
+					sell: 8.5,
+					status: "d",
+					chance: 50,
+					points: 3.0,
+					points3gw: 15.0,
+					projectedMinutes: 80,
+				},
+				9: {
+					webName: "BlankingMid",
+					price: 7.5,
+					sell: 7.5,
+					points: 0,
+					points3gw: 10.0,
+					projectedMinutes: 80,
+					scheduledGws: [NEXT_GW + 1, NEXT_GW + 2],
+				},
+				12: {
+					webName: "WeakMid",
+					price: 5.5,
+					sell: 5.5,
+					points: 1.0,
+					points3gw: 3.0,
+					projectedMinutes: 80,
+				},
+				13: {
+					webName: "WeakFwd",
+					price: 7.0,
+					sell: 7.0,
+					points: 2.0,
+					points3gw: 6.0,
+					projectedMinutes: 80,
+				},
+			},
+			{
+				price: 6.5,
+				sell: 6.5,
+				points: 4.0,
+				points3gw: 12.0,
+				projectedMinutes: 90,
+			},
+		);
+		const extras = [
+			makeRow(20, {
+				webName: "DoubtfulStarMid",
+				position: "MID",
+				team: "Leeds",
+				price: 7.5,
+				status: "d",
+				chance: 50,
+				points: 4.5,
+				points3gw: 16.5,
+				projectedMinutes: 80,
+			}),
+			makeRow(21, {
+				webName: "BlankingStarMid",
+				position: "MID",
+				team: "Fulham",
+				price: 7.0,
+				points: 0,
+				points3gw: 18.0,
+				projectedMinutes: 80,
+				scheduledGws: [NEXT_GW + 1, NEXT_GW + 2],
+			}),
+			makeRow(22, {
+				webName: "DgwCapFwd",
+				position: "FWD",
+				team: "Wolves",
+				price: 7.5,
+				points: 8.5,
+				points3gw: 17.5,
+				projectedMinutes: 90,
+			}),
+			makeRow(23, {
+				webName: "DgwBenchDef",
+				position: "DEF",
+				team: "Brighton",
+				price: 5.0,
+				points: 5.5,
+				points3gw: 11.5,
+				projectedMinutes: 90,
+			}),
+		];
+		const market = toMarket(squadRows, extras);
+		const currentByElement = new Map(
+			market.currentPlayers.map((player) => [player.element, player]),
+		);
+		const formByElement = new Map(
+			market.formPlayers.map((player) => [player.element, player]),
+		);
+		const overrides = new Map<number, number>([
+			[8, 80],
+			[9, 90],
+			[20, 80],
+			[21, 90],
+		]);
+
+		for (const chip of ["bboost", "3xc"] as const) {
+			const topNetByMode = new Map<boolean, number>();
+			for (const isLiveAvailabilityDiscounted of [true, false] as const) {
+				const suggestions = suggestTransfers({
+					...market,
+					bank: 1.5,
+					freeTransfers: 2,
+					nextGw: NEXT_GW,
+					chip,
+					horizon: 3,
+					transferCount: 2,
+					minutesOverrides: overrides,
+					isLiveAvailabilityDiscounted,
+				});
+				expect(suggestions.length).toBeGreaterThan(0);
+				topNetByMode.set(isLiveAvailabilityDiscounted, suggestions[0].netDelta);
+
+				for (const suggestion of suggestions) {
+					expect(suggestion.effectiveHorizon).toBe(3);
+					expect(suggestion.legs).toHaveLength(2);
+					const comparison = compareTransferScenarios({
+						squadRows,
+						transfers: resolveTransfers(
+							suggestion.drafts,
+							squadRows,
+							currentByElement,
+							formByElement,
+						),
+						bank: 1.5,
+						freeTransfers: 2,
+						nextGw: NEXT_GW,
+						chip,
+						horizon: 3,
+						minutesOverrides: overrides,
+						isLiveAvailabilityDiscounted,
+					});
+					expect(suggestion.grossDelta).toBeCloseTo(
+						comparison.planned?.grossDelta ?? 0,
+						6,
+					);
+					expect(suggestion.netDelta).toBeCloseTo(
+						comparison.planned?.netDelta ?? 0,
+						6,
+					);
+					expect(suggestion.bankAfter).toBe(comparison.planned?.bank);
+				}
+			}
+			// Live discounting recovers doubtful GW1 xPts on 80m overrides, whereas
+			// snapshot mode leaves them undiscounted, so the two modes differ.
+			expect(topNetByMode.get(true)).not.toBeCloseTo(
+				topNetByMode.get(false) ?? 0,
+				6,
+			);
+		}
+	});
 });
