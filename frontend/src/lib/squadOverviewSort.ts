@@ -208,17 +208,19 @@ export function squadRowExpectedPointsPerMillion(
 }
 
 // Compute 3-GW or 5-GW expected points shown and sorted in Squad Overview.
-// Return null once the season is over or when nextGw is unknown, gate on
-// expected_points_gw matching nextGw when present so stale cached form rows
-// never leak (while allowing null expected_points_gw when a player blanks in
-// nextGw but plays later in the window), and project 0 for unavailable players
-// whose underlying horizon field is present.
+// Return null once the season is over or when projectionGw is unknown. Gate on
+// expected_points_gw matching projectionGw when present (single-player blanks
+// still carry expected_points_gw = projectionGw with expected_points = 0), and
+// on as_of_gw + 1 === projectionGw when expected_points_gw is null (a
+// whole-round blank where no club has a fixture in projectionGw) so stale
+// cached form rows never leak. Project 0 when the underlying horizon field is
+// present and the player is unavailable or has a 0% chance of playing.
 export function squadRowHorizonExpectedPoints(
 	row: Pick<SquadOverviewRow, "form" | "current">,
-	nextGw: number | null,
+	projectionGw: number | null,
 	horizon: 3 | 5,
 ): number | null {
-	if (nextGw === null || isSeasonOver(nextGw)) {
+	if (projectionGw === null || isSeasonOver(projectionGw)) {
 		return null;
 	}
 	const rawPoints = finiteOrNull(
@@ -229,14 +231,21 @@ export function squadRowHorizonExpectedPoints(
 	if (rawPoints === null) {
 		return null;
 	}
-	if (
-		row.form?.expected_points_gw != null &&
-		row.form.expected_points_gw !== nextGw
+	if (row.form?.expected_points_gw != null) {
+		if (row.form.expected_points_gw !== projectionGw) {
+			return null;
+		}
+	} else if (
+		row.form?.as_of_gw == null ||
+		row.form.as_of_gw + 1 !== projectionGw
 	) {
 		return null;
 	}
-	const status = (row.current ?? row.form)?.status ?? null;
-	if (isUnavailableStatus(status)) {
+	const context = row.current ?? row.form;
+	if (
+		isUnavailableStatus(context?.status ?? null) ||
+		context?.chance_of_playing_next_round === 0
+	) {
 		return 0;
 	}
 	return rawPoints;

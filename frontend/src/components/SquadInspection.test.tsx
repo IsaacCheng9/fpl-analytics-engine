@@ -5117,5 +5117,188 @@ describe("SquadInspection", () => {
 			expect(cellFor("Gw1Blank", col3Idx)).toHaveTextContent("-");
 			expect(cellFor("InjuredStar", col3Idx)).toHaveTextContent("-");
 		});
+
+		test("gates null-GW horizon rows on as_of_gw and zeroes doubtful players with 0% chance", () => {
+			const edgePicks: FplTeamPick[] = [
+				makePick({
+					element: 1,
+					web_name: "WholeRoundBlank",
+					position: "MID",
+					squad_position: 1,
+					is_starting: true,
+				}),
+				makePick({
+					element: 2,
+					web_name: "StaleNullGw",
+					position: "MID",
+					squad_position: 2,
+					is_starting: true,
+				}),
+				makePick({
+					element: 3,
+					web_name: "SinglePlayerBlank",
+					position: "FWD",
+					squad_position: 3,
+					is_starting: true,
+				}),
+				makePick({
+					element: 4,
+					web_name: "DoubtfulZeroCurrent",
+					position: "MID",
+					squad_position: 4,
+					is_starting: true,
+				}),
+				makePick({
+					element: 5,
+					web_name: "DoubtfulZeroForm",
+					position: "DEF",
+					squad_position: 5,
+					is_starting: true,
+				}),
+			];
+			const edgeCurrent: CurrentPlayerContext[] = [
+				makeCurrent({
+					element: 1,
+					web_name: "WholeRoundBlank",
+					position: "MID",
+					next_fixture_gw: 7,
+					next_fixtures: [
+						{
+							gw: 7,
+							opponent_name: "Everton",
+							opponent_short_name: "EVE",
+							was_home: true,
+							fdr: 2,
+						},
+					],
+				}),
+				makeCurrent({
+					element: 2,
+					web_name: "StaleNullGw",
+					position: "MID",
+					next_fixture_gw: 6,
+					scheduled_fixture_gws: [6],
+				}),
+				makeCurrent({
+					element: 3,
+					web_name: "SinglePlayerBlank",
+					position: "FWD",
+					next_fixture_gw: 7,
+					next_fixtures: [
+						{
+							gw: 7,
+							opponent_name: "Chelsea",
+							opponent_short_name: "CHE",
+							was_home: false,
+							fdr: 3,
+						},
+					],
+				}),
+				makeCurrent({
+					element: 4,
+					web_name: "DoubtfulZeroCurrent",
+					position: "MID",
+					status: "d",
+					chance_of_playing_next_round: 0,
+					next_fixture_gw: 6,
+					scheduled_fixture_gws: [6],
+				}),
+			];
+			const edgeForm: FormPlayer[] = [
+				makeForm({
+					element: 1,
+					web_name: "WholeRoundBlank",
+					as_of_gw: 5,
+					expected_points: null,
+					expected_points_gw: null,
+					expected_points_3gw: 11.7,
+					expected_points_5gw: 17.6,
+				}),
+				makeForm({
+					element: 2,
+					web_name: "StaleNullGw",
+					as_of_gw: 4,
+					expected_points: null,
+					expected_points_gw: null,
+					expected_points_3gw: 5.9,
+					expected_points_5gw: 11.7,
+				}),
+				makeForm({
+					element: 3,
+					web_name: "SinglePlayerBlank",
+					position: "FWD",
+					as_of_gw: 5,
+					expected_points: 0,
+					expected_points_gw: 6,
+					expected_points_3gw: 12.4,
+					expected_points_5gw: 21.0,
+				}),
+				makeForm({
+					element: 4,
+					web_name: "DoubtfulZeroCurrent",
+					position: "MID",
+					as_of_gw: 5,
+					expected_points: 6.2,
+					expected_points_gw: 6,
+					expected_points_3gw: 18.0,
+					expected_points_5gw: 29.0,
+				}),
+				makeForm({
+					element: 5,
+					web_name: "DoubtfulZeroForm",
+					position: "DEF",
+					as_of_gw: 5,
+					status: "d",
+					chance_of_playing_next_round: 0,
+					expected_points: 4.8,
+					expected_points_gw: 6,
+					expected_points_3gw: 13.5,
+					expected_points_5gw: 22.5,
+				}),
+			];
+
+			render(
+				<SquadInspection
+					picks={edgePicks}
+					formPlayers={edgeForm}
+					currentPlayers={edgeCurrent}
+					defconPlayers={[]}
+					window={5}
+					asOfGw={5}
+					latestGw={5}
+					nextGw={6}
+					loading={false}
+					error={false}
+					onPlayerClick={() => {}}
+					onFindReplacement={() => {}}
+				/>,
+			);
+
+			const squadTable = screen
+				.getByRole("rowgroup", { name: "Starting XI" })
+				.closest("table") as HTMLElement;
+			const headers = within(squadTable).getAllByRole("columnheader");
+			const xptsIdx = headers.findIndex((h) => h.textContent === "xPts");
+			const col3Idx = headers.findIndex((h) => h.textContent === "3-GW xPts");
+			const col5Idx = headers.findIndex((h) => h.textContent === "5-GW xPts");
+			const cellFor = (name: string, colIdx: number) => {
+				const row = within(squadTable)
+					.getByRole("button", { name })
+					.closest("tr") as HTMLElement;
+				return within(row).getAllByRole("cell")[colIdx];
+			};
+
+			expect(cellFor("WholeRoundBlank", col3Idx)).toHaveTextContent("11.7");
+			expect(cellFor("WholeRoundBlank", col5Idx)).toHaveTextContent("17.6");
+			expect(cellFor("StaleNullGw", col3Idx)).toHaveTextContent("-");
+			expect(cellFor("StaleNullGw", col5Idx)).toHaveTextContent("-");
+			expect(cellFor("SinglePlayerBlank", xptsIdx)).toHaveTextContent("0.0");
+			expect(cellFor("SinglePlayerBlank", col3Idx)).toHaveTextContent("12.4");
+			expect(cellFor("SinglePlayerBlank", col5Idx)).toHaveTextContent("21.0");
+			expect(cellFor("DoubtfulZeroCurrent", col3Idx)).toHaveTextContent("0.0");
+			expect(cellFor("DoubtfulZeroCurrent", col5Idx)).toHaveTextContent("0.0");
+			expect(cellFor("DoubtfulZeroForm", col3Idx)).toHaveTextContent("0.0");
+			expect(cellFor("DoubtfulZeroForm", col5Idx)).toHaveTextContent("0.0");
+		});
 	});
 });
