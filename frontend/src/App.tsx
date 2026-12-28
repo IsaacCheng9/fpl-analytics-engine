@@ -16,7 +16,6 @@ import { PlayerToolbar } from "./components/PlayerToolbar";
 import { PresentDayFilterNotice } from "./components/PresentDayFilterNotice";
 import { ReplacementBanner } from "./components/ReplacementBanner";
 import { SeasonStatus } from "./components/SeasonStatus";
-import { SquadInspection } from "./components/SquadInspection";
 import { ThemeToggle } from "./components/ThemeToggle";
 import { useCompareFlow } from "./hooks/useCompareFlow";
 import { useDashboardQueries } from "./hooks/useDashboardQueries";
@@ -69,10 +68,16 @@ import {
 } from "./state";
 import { useUrlState } from "./urlState";
 
-// Load secondary views and charts on demand to keep Recharts out of the initial bundle.
+// Load secondary views and charts on demand to keep Recharts and the planner
+// out of the initial bundle.
 const ModelEvidence = lazy(() =>
 	import("./components/ModelEvidence").then((m) => ({
 		default: m.ModelEvidence,
+	})),
+);
+const SquadInspection = lazy(() =>
+	import("./components/SquadInspection").then((m) => ({
+		default: m.SquadInspection,
 	})),
 );
 
@@ -766,63 +771,77 @@ export default function App() {
 								: undefined
 						}
 					>
-						<SquadInspection
-							key={fplTeamId}
-							entryId={fplTeamId}
-							season={liveSeason}
-							picks={squadPicks}
-							formPlayers={squadFormQuery.data ?? []}
-							currentPlayers={squadCurrentContextQuery.data ?? []}
-							defconPlayers={squadDefconProbabilityQuery.data ?? []}
-							window={windowSize}
-							asOfGw={asOfGw}
-							latestGw={latestGw}
-							picksGw={planningSquad.picksGw}
-							freeHitGw={planningSquad.freeHitGw}
-							activeChip={importedTeam?.active_chip ?? null}
-							autosubsReverted={planningSquad.autosubsReverted}
-							freeTransfers={importedTeam?.free_transfers ?? null}
-							chipsRemaining={importedTeam?.chips_remaining ?? null}
-							nextGw={meta.data.next_gw}
-							importedBank={importedTeamBank}
-							bankOverride={squadBank}
-							onBankOverrideChange={setSquadBank}
-							pendingTransfer={replacement.pendingTransfer}
-							onPendingTransferHandled={
-								replacement.handlePendingTransferHandled
-							}
-							loading={
-								fplTeamQuery.isPending ||
-								squadFormQuery.isPending ||
-								squadCurrentContextQuery.isPending ||
-								squadDefconProbabilityQuery.isPending
-							}
-							error={
-								(fplTeamQuery.isError && fplTeamQuery.data === undefined) ||
-								teamImportIdentityError ||
-								(squadFormQuery.isError && squadFormQuery.data === undefined) ||
-								(squadCurrentContextQuery.isError &&
-									squadCurrentContextQuery.data === undefined) ||
-								(squadDefconProbabilityQuery.isError &&
-									squadDefconProbabilityQuery.data === undefined)
-							}
-							onRetry={() => {
-								if (fplTeamQuery.isError || teamImportIdentityError) {
-									void fplTeamQuery.refetch();
+						<ErrorBoundary
+							resetKey={`squad-${fplTeamId ?? "none"}`}
+							title="Unable to load Squad Inspection"
+						>
+							<Suspense
+								fallback={
+									<p className="text-sm text-zinc-500 dark:text-zinc-400">
+										Loading...
+									</p>
 								}
-								if (squadFormQuery.isError) {
-									void squadFormQuery.refetch();
-								}
-								if (squadCurrentContextQuery.isError) {
-									void squadCurrentContextQuery.refetch();
-								}
-								if (squadDefconProbabilityQuery.isError) {
-									void squadDefconProbabilityQuery.refetch();
-								}
-							}}
-							onPlayerClick={openPlayerDetail}
-							onFindReplacement={replacement.findReplacement}
-						/>
+							>
+								<SquadInspection
+									key={fplTeamId}
+									entryId={fplTeamId}
+									season={liveSeason}
+									picks={squadPicks}
+									formPlayers={squadFormQuery.data ?? []}
+									currentPlayers={squadCurrentContextQuery.data ?? []}
+									defconPlayers={squadDefconProbabilityQuery.data ?? []}
+									window={windowSize}
+									asOfGw={asOfGw}
+									latestGw={latestGw}
+									picksGw={planningSquad.picksGw}
+									freeHitGw={planningSquad.freeHitGw}
+									activeChip={importedTeam?.active_chip ?? null}
+									autosubsReverted={planningSquad.autosubsReverted}
+									freeTransfers={importedTeam?.free_transfers ?? null}
+									chipsRemaining={importedTeam?.chips_remaining ?? null}
+									nextGw={meta.data.next_gw}
+									importedBank={importedTeamBank}
+									bankOverride={squadBank}
+									onBankOverrideChange={setSquadBank}
+									pendingTransfer={replacement.pendingTransfer}
+									onPendingTransferHandled={
+										replacement.handlePendingTransferHandled
+									}
+									loading={
+										fplTeamQuery.isPending ||
+										squadFormQuery.isPending ||
+										squadCurrentContextQuery.isPending ||
+										squadDefconProbabilityQuery.isPending
+									}
+									error={
+										(fplTeamQuery.isError && fplTeamQuery.data === undefined) ||
+										teamImportIdentityError ||
+										(squadFormQuery.isError &&
+											squadFormQuery.data === undefined) ||
+										(squadCurrentContextQuery.isError &&
+											squadCurrentContextQuery.data === undefined) ||
+										(squadDefconProbabilityQuery.isError &&
+											squadDefconProbabilityQuery.data === undefined)
+									}
+									onRetry={() => {
+										if (fplTeamQuery.isError || teamImportIdentityError) {
+											void fplTeamQuery.refetch();
+										}
+										if (squadFormQuery.isError) {
+											void squadFormQuery.refetch();
+										}
+										if (squadCurrentContextQuery.isError) {
+											void squadCurrentContextQuery.refetch();
+										}
+										if (squadDefconProbabilityQuery.isError) {
+											void squadDefconProbabilityQuery.refetch();
+										}
+									}}
+									onPlayerClick={openPlayerDetail}
+									onFindReplacement={replacement.findReplacement}
+								/>
+							</Suspense>
+						</ErrorBoundary>
 					</div>
 				) : active?.isPending ? (
 					<p className="text-sm text-zinc-500 dark:text-zinc-400">Loading...</p>

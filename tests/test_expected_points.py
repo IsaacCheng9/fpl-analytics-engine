@@ -1,6 +1,10 @@
 """Tests for the point-in-time expected points model."""
 
+import json
 import math
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import polars as pl
@@ -668,3 +672,194 @@ def test_backtest_available_expected_points_scales_doubtful_snapshots() -> None:
     )
     # Missing snapshot row stays null in available_expected_points.
     assert gw6[23]["available_expected_points"] is None
+
+
+def test_compute_expected_points_horizons_is_bit_deterministic() -> None:
+    # Use varying non-dyadic fractional per-round xG/xA so floating-point
+    # summation order would diverge without deterministic row sorting.
+    history = (
+        _history(rounds=8)
+        .with_columns(
+            (
+                pl.when(pl.col("position").is_in(["MID", "FWD"]))
+                .then(
+                    0.1
+                    + 0.07 * pl.col("round")
+                    + 0.03 * pl.col("team")
+                    + 0.01 * (pl.col("element") % 10)
+                )
+                .otherwise(0.03 * pl.col("round") / 10)
+            ).alias("expected_goals"),
+            (
+                pl.when(pl.col("position") != "GK")
+                .then(
+                    0.05
+                    + 0.03 * pl.col("round")
+                    + 0.02 * (pl.col("element") % 10)
+                    + 0.01 * pl.col("team")
+                )
+                .otherwise(0.0)
+            ).alias("expected_assists"),
+            (0.7 + 0.13 * pl.col("round") + 0.07 * pl.col("team")).alias(
+                "expected_goals_conceded"
+            ),
+        )
+        .with_columns(
+            (pl.col("expected_goals") + pl.col("expected_assists")).alias(
+                "expected_goal_involvements"
+            )
+        )
+    )
+    fixtures_data = pl.DataFrame(
+        {
+            "event": [9, 9, 10, 11, 12, 13],
+            "team_h": [1, 2, 1, 2, 1, 2],
+            "team_a": [2, 1, 2, 1, 2, 1],
+        }
+    )
+    baseline = expected_points.compute_expected_points_horizons(
+        history, 8, fixtures_data, 9, (1, 3, 5), breakdown_horizons=(1,)
+    )
+    for seed in range(5):
+        shuffled_history = history.sample(fraction=1.0, shuffle=True, seed=seed)
+        shuffled_fixtures = fixtures_data.sample(
+            fraction=1.0, shuffle=True, seed=seed + 100
+        )
+        recomputed = expected_points.compute_expected_points_horizons(
+            shuffled_history,
+            8,
+            shuffled_fixtures,
+            9,
+            (1, 3, 5),
+            breakdown_horizons=(1,),
+        )
+        for horizon in (1, 3, 5):
+            base_frame = baseline[horizon]
+            cur_frame = recomputed[horizon]
+            assert base_frame is not None
+            assert cur_frame is not None
+            assert_frame_equal(
+                base_frame.sort("element"),
+                cur_frame.sort("element"),
+                check_exact=True,
+            )
+
+
+def test_committed_2026_27_expected_points_horizons_is_bit_deterministic() -> None:
+    """Verify cold recomputations and shuffled real 2026-27 inputs match bit-for-bit."""
+    data_dir = Path("data/2026-27")
+    history = data.load_enriched(data_dir).filter(pl.col("round") <= 12)
+    previous = data.load_enriched(Path("data/2025-26"))
+    fixtures_data = data.load_fixtures(data_dir)
+    venues = (
+        history.select("element")
+        .unique()
+        .join(pl.DataFrame({"was_home": [True, False]}), how="cross")
+    )
+
+    def run_cold(
+        hist: pl.DataFrame, prev: pl.DataFrame, fix: pl.DataFrame
+    ) -> dict[int, pl.DataFrame | None]:
+        prior = form.prior_season_rates(prev)
+        defcon_prior = defcon.prior_season_defcon(
+            prev, min_minutes=expected_points.FULL_APPEARANCE_MINUTES
+        )
+        defcon_probs = defcon.calibrated_defcon_count_probabilities(
+            hist,
+            12,
+            min_minutes=expected_points.FULL_APPEARANCE_MINUTES,
+            prior=defcon_prior,
+            include_binary=False,
+            venues=venues,
+        )
+        return expected_points.compute_expected_points_horizons(
+            hist,
+            12,
+            fix,
+            13,
+            (1, 3, 5),
+            breakdown_horizons=(1,),
+            prior=prior,
+            defcon_probabilities=defcon_probs,
+        )
+
+    baseline = run_cold(history, previous, fixtures_data)
+    for seed in range(3):
+        shuffled_hist = history.sample(fraction=1.0, shuffle=True, seed=seed)
+        shuffled_prev = previous.sample(fraction=1.0, shuffle=True, seed=seed + 50)
+        shuffled_fix = fixtures_data.sample(fraction=1.0, shuffle=True, seed=seed + 100)
+        recomputed = run_cold(shuffled_hist, shuffled_prev, shuffled_fix)
+        for horizon in (1, 3, 5):
+            base_frame = baseline[horizon]
+            cur_frame = recomputed[horizon]
+            assert base_frame is not None
+            assert cur_frame is not None
+            assert_frame_equal(
+                base_frame.sort("element"),
+                cur_frame.sort("element"),
+                check_exact=True,
+            )
+
+
+def test_committed_2026_27_expected_points_horizons_matches_across_polars_threads() -> (
+    None
+):
+    """Verify xPts horizons match bit-for-bit across Polars thread counts."""
+    probe = """
+import json
+from pathlib import Path
+import polars as pl
+from fpl_analytics_engine import data, defcon, expected_points, form
+
+data_dir = Path("data/2026-27")
+history = data.load_enriched(data_dir).filter(pl.col("round") <= 12)
+previous = data.load_enriched(Path("data/2025-26"))
+fixtures_data = data.load_fixtures(data_dir)
+venues = (
+    history.select("element")
+    .unique()
+    .join(pl.DataFrame({"was_home": [True, False]}), how="cross")
+)
+prior = form.prior_season_rates(previous)
+defcon_prior = defcon.prior_season_defcon(
+    previous, min_minutes=expected_points.FULL_APPEARANCE_MINUTES
+)
+defcon_probs = defcon.calibrated_defcon_count_probabilities(
+    history,
+    12,
+    min_minutes=expected_points.FULL_APPEARANCE_MINUTES,
+    prior=defcon_prior,
+    include_binary=False,
+    venues=venues,
+)
+horizons = expected_points.compute_expected_points_horizons(
+    history,
+    12,
+    fixtures_data,
+    13,
+    (1, 3, 5),
+    breakdown_horizons=(1,),
+    prior=prior,
+    defcon_probabilities=defcon_probs,
+)
+payload = {
+    str(h): horizons[h].sort("element").to_dicts()
+    for h in (1, 3, 5)
+    if horizons[h] is not None
+}
+print(json.dumps(payload, sort_keys=True))
+"""
+    results: dict[str, dict[str, list[dict[str, object]]]] = {}
+    for threads in ("1", "4", "8"):
+        env = {**os.environ, "POLARS_MAX_THREADS": threads}
+        completed = subprocess.run(
+            [sys.executable, "-c", probe],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        results[threads] = json.loads(completed.stdout)
+
+    assert results["1"] == results["4"]
+    assert results["1"] == results["8"]

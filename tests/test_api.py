@@ -1,10 +1,13 @@
 """Tests for the FastAPI endpoints."""
 
 import json
+import shutil
 import threading
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
+from typing import Self
 
 import polars as pl
 import pytest
@@ -2807,6 +2810,7 @@ def test_default_snapshot_caches_validation_and_prior_rates(
     api._cached_prior_rates.cache_clear()
     api._cached_prior_defcon.cache_clear()
     api._cached_defcon_probabilities.cache_clear()
+    api._cached_expected_points_horizons.cache_clear()
     api._cached_form_validation.cache_clear()
     api._cached_defcon_probability_validation.cache_clear()
     api._cached_expected_points_validation.cache_clear()
@@ -6866,6 +6870,451 @@ def test_form_expected_points_scales_doubtful_players_and_discounts_only_gw1(
     assert blank_doubt["expected_points_5gw"] == pytest.approx(
         blank_base["expected_points_5gw"]
     )
+
+    # Defenders have negative conceded penalties; doubtful scaling must scale
+    # conceded proportionally so breakdown components still sum to xPts.
+    api.app.dependency_overrides[api.get_history] = lambda: (
+        _expected_points_history().with_columns(pl.lit("DEF").alias("position"))
+    )
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: (
+        _expected_points_fixtures(5, 6, 7, 8, 9)
+    )
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame()
+    def_base = {
+        row["element"]: row
+        for row in points_client.get("/players/form", params={"window": 2}).json()
+    }[1]
+    assert def_base["expected_points_breakdown"]["conceded"] < 0
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame(
+        {
+            "id": [1],
+            "team": [10],
+            "status": ["d"],
+            "chance_of_playing_next_round": [75],
+        }
+    )
+    def_scaled = {
+        row["element"]: row
+        for row in points_client.get("/players/form", params={"window": 2}).json()
+    }[1]
+    assert def_scaled["expected_points_breakdown"]["conceded"] == pytest.approx(
+        def_base["expected_points_breakdown"]["conceded"] * 0.75
+    )
+    assert sum(def_scaled["expected_points_breakdown"].values()) == pytest.approx(
+        def_scaled["expected_points"]
+    )
+
+
+def _mid_season_clock(events: pl.DataFrame) -> datetime:
+    """Return a UTC timestamp between the last finished and next unfinished deadline."""
+    ordered = events.filter(pl.col("deadline_time").is_not_null()).sort("id")
+    unfinished = ordered.filter(~pl.col("finished"))
+    finished = ordered.filter(pl.col("finished"))
+    if not unfinished.is_empty():
+        next_deadline = datetime.fromisoformat(unfinished["deadline_time"][0])
+        if not finished.is_empty():
+            last_finished = datetime.fromisoformat(finished["deadline_time"][-1])
+            return last_finished + (next_deadline - last_finished) / 2
+        return next_deadline - timedelta(hours=1)
+    return datetime.fromisoformat(ordered["deadline_time"][-1]) - timedelta(hours=1)
+
+
+def _pin_api_clock(monkeypatch: pytest.MonkeyPatch, pinned: datetime) -> None:
+    """Pin ``api.datetime.now`` without populating FastAPI dependency overrides."""
+
+    class _FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> Self:
+            if tz is not None:
+                return cls.fromtimestamp(pinned.timestamp(), tz=tz)
+            return cls.fromtimestamp(pinned.timestamp(), tz=UTC).replace(tzinfo=None)
+
+    monkeypatch.setattr(api, "datetime", _FixedDatetime)
+
+
+def _clear_all_api_caches() -> None:
+    """Clear every cached data loader and derived model cache in ``api``."""
+    caches = (
+        api._current_season,
+        api._load_history,
+        api._load_fixtures,
+        api._load_fixture_snapshots,
+        api._load_player_snapshots,
+        api._load_season_fixture_snapshots,
+        api._load_season_player_snapshots,
+        api._load_teams,
+        api._load_season_teams,
+        api._load_events,
+        api._load_players_snapshot,
+        api._load_all_seasons,
+        api._cached_prior_rates,
+        api._cached_prior_defcon,
+        api._cached_expected_points_horizons,
+        api._cached_defcon_probabilities,
+        api._cached_form_validation,
+        api._cached_defcon_probability_validation,
+        api._cached_expected_points_validation,
+        api._cached_club_form_validation,
+    )
+    for cache in caches:
+        cache.cache_clear()
+    api._clear_live_bootstrap_cache()
+
+
+def _build_mid_season_archive(tmp_path: Path, *, max_gw: int = 12) -> Path:
+    """Copy a deterministic GW1..``max_gw`` archive under ``tmp_path``."""
+    shutil.copytree(Path("data/2025-26"), tmp_path / "2025-26")
+    season_dir = tmp_path / "2026-27"
+    shutil.copytree(Path("data/2026-27"), season_dir)
+
+    enriched_path = season_dir / "enriched.parquet"
+    pl.read_parquet(enriched_path).filter(pl.col("round") <= max_gw).write_parquet(
+        enriched_path
+    )
+
+    events_path = season_dir / "events.parquet"
+    pl.read_parquet(events_path).with_columns(
+        (pl.col("id") <= max_gw).alias("finished"),
+        (pl.col("id") == max_gw - 1).alias("is_previous"),
+        (pl.col("id") == max_gw).alias("is_current"),
+        (pl.col("id") == max_gw + 1).alias("is_next"),
+    ).write_parquet(events_path)
+
+    fixtures_path = season_dir / "fixtures.parquet"
+    completed_fixture = pl.col("event").is_not_null() & (pl.col("event") <= max_gw)
+    pl.read_parquet(fixtures_path).with_columns(
+        completed_fixture.alias("finished"),
+        completed_fixture.alias("finished_provisional"),
+        completed_fixture.alias("started"),
+    ).write_parquet(fixtures_path)
+
+    for snapshot_name in ("fixture_snapshots.parquet", "player_snapshots.parquet"):
+        snapshot_path = season_dir / snapshot_name
+        if snapshot_path.exists():
+            pl.read_parquet(snapshot_path).filter(
+                pl.col("as_of_gw") <= max_gw
+            ).write_parquet(snapshot_path)
+
+    return tmp_path
+
+
+def test_default_snapshot_caches_expected_points_horizons_with_exact_detail_parity(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    def offline_bootstrap() -> dict:
+        raise requests.ConnectionError("offline")
+
+    archive_root = _build_mid_season_archive(tmp_path, max_gw=12)
+    monkeypatch.setattr(api, "DATA_ROOT", archive_root)
+    monkeypatch.setattr(api.fpl_client, "get_fpl_bootstrap_live", offline_bootstrap)
+    _clear_all_api_caches()
+
+    try:
+        events = api._load_events()
+        _pin_api_clock(monkeypatch, _mid_season_clock(events))
+        assert not api.app.dependency_overrides
+
+        with TestClient(api.app) as default_client:
+            form_response = default_client.get("/players/form")
+            assert form_response.status_code == 200
+            form_rows = form_response.json()
+            assert api._cached_expected_points_horizons.cache_info().misses == 1
+            assert api._cached_expected_points_horizons.cache_info().hits == 0
+
+            sample = [row for row in form_rows if row["expected_points"] is not None][
+                :3
+            ]
+            assert sample
+            assert sample[0]["expected_points_gw"] == 13
+            for idx, form_row in enumerate(sample, start=1):
+                detail_response = default_client.get(f"/players/{form_row['element']}")
+                assert detail_response.status_code == 200
+                detail = detail_response.json()
+                assert detail["expected_points_gw"] == form_row["expected_points_gw"]
+                assert detail["expected_points"] == form_row["expected_points"]
+                assert detail["expected_points_3gw"] == form_row["expected_points_3gw"]
+                assert detail["expected_points_5gw"] == form_row["expected_points_5gw"]
+                assert (
+                    detail["expected_points_breakdown"]
+                    == form_row["expected_points_breakdown"]
+                )
+                assert api._cached_expected_points_horizons.cache_info().hits == idx
+                assert api._cached_expected_points_horizons.cache_info().misses == 1
+
+            # Explicit historical as_of_gw=10 also shares the cache cleanly.
+            hist_form = default_client.get(
+                "/players/form", params={"as_of_gw": 10}
+            ).json()
+            hist_row = next(
+                row for row in hist_form if row["expected_points"] is not None
+            )
+            assert hist_row["expected_points_gw"] == 11
+            misses_after_hist_form = (
+                api._cached_expected_points_horizons.cache_info().misses
+            )
+            hits_before_hist_detail = (
+                api._cached_expected_points_horizons.cache_info().hits
+            )
+            hist_detail = default_client.get(
+                f"/players/{hist_row['element']}", params={"as_of_gw": 10}
+            ).json()
+            assert hist_detail["expected_points_gw"] == hist_row["expected_points_gw"]
+            assert hist_detail["expected_points"] == hist_row["expected_points"]
+            assert hist_detail["expected_points_3gw"] == hist_row["expected_points_3gw"]
+            assert hist_detail["expected_points_5gw"] == hist_row["expected_points_5gw"]
+            assert (
+                hist_detail["expected_points_breakdown"]
+                == hist_row["expected_points_breakdown"]
+            )
+            assert (
+                api._cached_expected_points_horizons.cache_info().misses
+                == misses_after_hist_form
+            )
+            assert (
+                api._cached_expected_points_horizons.cache_info().hits
+                == hits_before_hist_detail + 1
+            )
+    finally:
+        _clear_all_api_caches()
+
+
+def test_overridden_expected_points_requests_never_touch_data_root(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    loaders = (
+        api._current_season,
+        api._load_history,
+        api._load_fixtures,
+        api._load_fixture_snapshots,
+        api._load_player_snapshots,
+        api._load_teams,
+        api._load_events,
+        api._load_players_snapshot,
+        api._load_all_seasons,
+    )
+    monkeypatch.setattr(api, "DATA_ROOT", tmp_path)
+    api._cached_expected_points_horizons.cache_clear()
+    for loader in loaders:
+        loader.cache_clear()
+
+    synthetic_history = _expected_points_history().with_columns(
+        pl.lit("2026-27").alias("season"),
+        pl.when(pl.col("element") == 1).then(101).otherwise(102).alias("code"),
+    )
+    api.app.dependency_overrides[api.get_history] = lambda: synthetic_history
+    api.app.dependency_overrides[api.get_all_seasons] = lambda: synthetic_history
+    api.app.dependency_overrides[api.get_current_season] = lambda: "2026-27"
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: (
+        _expected_points_fixtures(5, 6, 7, 8, 9)
+    )
+    api.app.dependency_overrides[api.get_fixture_snapshots] = lambda: pl.DataFrame(
+        schema=data.FIXTURE_SNAPSHOT_SCHEMA
+    )
+    api.app.dependency_overrides[api.get_teams] = _empty_teams
+    api.app.dependency_overrides[api.get_season_teams_loader] = lambda: (
+        lambda _season: _empty_teams()
+    )
+    api.app.dependency_overrides[api.get_events] = _empty_events
+    _set_clock(datetime(2026, 8, 1, tzinfo=UTC))
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame()
+
+    try:
+        with TestClient(api.app) as overridden_client:
+            for params in ({"window": 2}, {"window": 2, "as_of_gw": 4}):
+                form_resp = overridden_client.get("/players/form", params=params)
+                assert form_resp.status_code == 200
+                form_row = next(row for row in form_resp.json() if row["element"] == 1)
+                assert form_row["expected_points"] is not None
+
+                detail_resp = overridden_client.get("/players/1", params=params)
+                assert detail_resp.status_code == 200
+                detail = detail_resp.json()
+                assert detail["expected_points"] == form_row["expected_points"]
+                assert detail["expected_points_3gw"] == form_row["expected_points_3gw"]
+                assert detail["expected_points_5gw"] == form_row["expected_points_5gw"]
+                assert (
+                    detail["expected_points_breakdown"]
+                    == form_row["expected_points_breakdown"]
+                )
+
+        assert api._cached_expected_points_horizons.cache_info().currsize == 0
+    finally:
+        api.app.dependency_overrides.clear()
+        api._cached_expected_points_horizons.cache_clear()
+        for loader in loaders:
+            loader.cache_clear()
+
+
+def test_concurrent_default_snapshot_requests_coalesce_expected_points_cache(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    def offline_bootstrap() -> dict:
+        raise requests.ConnectionError("offline")
+
+    archive_root = _build_mid_season_archive(tmp_path, max_gw=12)
+    monkeypatch.setattr(api, "DATA_ROOT", archive_root)
+    monkeypatch.setattr(api.fpl_client, "get_fpl_bootstrap_live", offline_bootstrap)
+    _clear_all_api_caches()
+
+    try:
+        events = api._load_events()
+        _pin_api_clock(monkeypatch, _mid_season_clock(events))
+        assert not api.app.dependency_overrides
+
+        history = api._load_history()
+        element = int(history.filter(pl.col("minutes") > 0)["element"][0])
+        _clear_all_api_caches()
+
+        paths = [
+            "/players/form",
+            f"/players/{element}",
+            "/players/form",
+            f"/players/{element}",
+            "/players/form",
+            f"/players/{element}",
+        ]
+        barrier = threading.Barrier(len(paths))
+
+        def fetch(path: str) -> dict:
+            with TestClient(api.app) as thread_client:
+                barrier.wait(timeout=10)
+                response = thread_client.get(path)
+                assert response.status_code == 200
+                payload = response.json()
+                if path == "/players/form":
+                    return next(row for row in payload if row["element"] == element)
+                return payload
+
+        with ThreadPoolExecutor(max_workers=len(paths)) as pool:
+            results = list(pool.map(fetch, paths))
+
+        cache_info = api._cached_expected_points_horizons.cache_info()
+        assert cache_info.misses == 1
+        assert cache_info.hits >= 5
+
+        baseline = results[0]
+        assert baseline["expected_points_gw"] == 13
+        assert baseline["expected_points"] is not None
+        for row in results[1:]:
+            assert row["expected_points_gw"] == baseline["expected_points_gw"]
+            assert row["expected_points"] == baseline["expected_points"]
+            assert row["expected_points_3gw"] == baseline["expected_points_3gw"]
+            assert row["expected_points_5gw"] == baseline["expected_points_5gw"]
+            assert (
+                row["expected_points_breakdown"]
+                == baseline["expected_points_breakdown"]
+            )
+    finally:
+        _clear_all_api_caches()
+
+
+def test_single_flight_lru_cache_wakes_waiters_on_leader_exception(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    leader_entered = threading.Event()
+    waiter_blocked = threading.Event()
+    release_leader = threading.Event()
+    calls = 0
+
+    @api._single_flight_lru_cache(maxsize=4)
+    def loader(key: str) -> str:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            leader_entered.set()
+            assert release_leader.wait(timeout=5)
+            raise RuntimeError("transient loader failure")
+        return f"value:{key}"
+
+    real_wait = loader._condition.wait
+
+    def tracked_wait(timeout: float | None = None) -> bool:
+        waiter_blocked.set()
+        return real_wait(timeout=timeout)
+
+    monkeypatch.setattr(loader._condition, "wait", tracked_wait)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        leader_future = pool.submit(loader, "alpha")
+        assert leader_entered.wait(timeout=5)
+        waiter_future = pool.submit(loader, "alpha")
+        assert waiter_blocked.wait(timeout=5)
+        release_leader.set()
+
+        with pytest.raises(RuntimeError, match="transient loader failure"):
+            leader_future.result(timeout=5)
+        assert waiter_future.result(timeout=5) == "value:alpha"
+
+    assert calls == 2
+    assert loader("alpha") == "value:alpha"
+    assert calls == 2
+    info = loader.cache_info()
+    assert info.hits == 1
+    assert info.misses == 2
+    assert info.currsize == 1
+
+
+def test_single_flight_lru_cache_clear_during_in_flight_drops_stale_result() -> None:
+    leader_entered = threading.Event()
+    release_leader = threading.Event()
+    calls = 0
+
+    @api._single_flight_lru_cache(maxsize=4)
+    def loader(key: str) -> str:
+        nonlocal calls
+        calls += 1
+        attempt = calls
+        if attempt == 1:
+            leader_entered.set()
+            assert release_leader.wait(timeout=5)
+        return f"{key}:{attempt}"
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        leader_future = pool.submit(loader, "beta")
+        assert leader_entered.wait(timeout=5)
+        loader.cache_clear()
+        release_leader.set()
+        assert leader_future.result(timeout=5) == "beta:1"
+
+    cleared_info = loader.cache_info()
+    assert cleared_info.currsize == 0
+    assert cleared_info.hits == 0
+    assert cleared_info.misses == 0
+
+    assert loader("beta") == "beta:2"
+    assert loader("beta") == "beta:2"
+    final_info = loader.cache_info()
+    assert final_info.currsize == 1
+    assert final_info.misses == 1
+    assert final_info.hits == 1
+    assert calls == 2
+
+
+def test_single_flight_lru_cache_evicts_least_recently_used_entry() -> None:
+    calls: list[str] = []
+
+    @api._single_flight_lru_cache(maxsize=2)
+    def loader(key: str) -> str:
+        calls.append(key)
+        return f"{key}:{len(calls)}"
+
+    assert loader("A") == "A:1"
+    assert loader("B") == "B:2"
+    # Promote A so B becomes the least recently used entry.
+    assert loader("A") == "A:1"
+    assert loader("C") == "C:3"
+    # A and C stay cached; B was evicted and must be recomputed.
+    assert loader("A") == "A:1"
+    assert loader("C") == "C:3"
+    assert loader("B") == "B:4"
+    assert calls == ["A", "B", "C", "B"]
+    info = loader.cache_info()
+    assert info.currsize == 2
+    assert info.misses == 4
+    assert info.hits == 3
 
 
 def test_player_detail_attaches_expected_points_for_live_historical_and_archived(

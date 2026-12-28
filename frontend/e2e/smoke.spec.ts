@@ -49,7 +49,12 @@ const test = base.extend({
 test.describe("FPL Analytics Engine smoke suite", () => {
 	test("loads Attacking Form with sticky header, sorting, and theme toggle", async ({
 		page,
+		request,
 	}) => {
+		const metaResponse = await request.get("/api/");
+		expect(metaResponse.ok()).toBe(true);
+		const meta = (await metaResponse.json()) as { next_gw: number | null };
+
 		await page.goto("/");
 
 		const table = page.locator("table").first();
@@ -94,52 +99,57 @@ test.describe("FPL Analytics Engine smoke suite", () => {
 			thTop: "0px",
 		});
 
-		// Sort by xPts and confirm aria-sort and visible cell ordering update.
-		const xPtsButtonName = /^xPts(?: [v^])?$/;
-		const xPtsHeader = table.locator("thead th", {
-			has: page.getByRole("button", { name: xPtsButtonName }),
+		// Sort by xPts when an upcoming gameweek exists, falling back to
+		// Projected xGI during the post-GW38 offseason when xPts is null.
+		const hasUpcomingGw = meta.next_gw !== null;
+		const sortLabel = hasUpcomingGw ? "xPts" : "Projected xGI";
+		const sortButtonName = hasUpcomingGw
+			? /^xPts(?: [v^])?$/
+			: /^Projected xGI(?: [v^])?$/;
+		const sortHeader = table.locator("thead th", {
+			has: page.getByRole("button", { name: sortButtonName }),
 		});
-		await expect(xPtsHeader).toHaveAttribute("aria-sort", "none");
-		await xPtsHeader.getByRole("button", { name: xPtsButtonName }).click();
-		await expect(xPtsHeader).toHaveAttribute(
+		await expect(sortHeader).toHaveAttribute("aria-sort", "none");
+		await sortHeader.getByRole("button", { name: sortButtonName }).click();
+		await expect(sortHeader).toHaveAttribute(
 			"aria-sort",
 			/^(ascending|descending)$/,
 		);
-		const sortDirection = await xPtsHeader.getAttribute("aria-sort");
-		const xPtsColumnIndex = await xPtsHeader.evaluate((th) => {
+		const sortDirection = await sortHeader.getAttribute("aria-sort");
+		const sortColumnIndex = await sortHeader.evaluate((th) => {
 			const row = th.parentElement;
 			return row ? Array.from(row.children).indexOf(th) : -1;
 		});
-		expect(xPtsColumnIndex).toBeGreaterThanOrEqual(0);
+		expect(sortColumnIndex).toBeGreaterThanOrEqual(0);
 
-		const rawXPtsTexts = await rows.evaluateAll(
+		const rawMetricTexts = await rows.evaluateAll(
 			(rowEls, colIdx) =>
 				rowEls.map((rowEl) => {
 					const cell = rowEl.querySelectorAll("td").item(colIdx);
 					return cell?.textContent?.trim() ?? "";
 				}),
-			xPtsColumnIndex,
+			sortColumnIndex,
 		);
-		const numericXPts: number[] = [];
+		const numericValues: number[] = [];
 		let sawNonNumeric = false;
-		for (const text of rawXPtsTexts) {
+		for (const text of rawMetricTexts) {
 			const parsed = Number(text);
 			if (text !== "" && Number.isFinite(parsed)) {
 				expect(
 					sawNonNumeric,
-					"Non-numeric xPts cells should stay sorted last",
+					`Non-numeric ${sortLabel} cells should stay sorted last`,
 				).toBe(false);
-				numericXPts.push(parsed);
+				numericValues.push(parsed);
 			} else {
 				sawNonNumeric = true;
 			}
 		}
-		expect(new Set(numericXPts).size).toBeGreaterThanOrEqual(2);
-		for (let i = 1; i < numericXPts.length; i++) {
+		expect(new Set(numericValues).size).toBeGreaterThanOrEqual(2);
+		for (let i = 1; i < numericValues.length; i++) {
 			if (sortDirection === "descending") {
-				expect(numericXPts[i]).toBeLessThanOrEqual(numericXPts[i - 1]);
+				expect(numericValues[i]).toBeLessThanOrEqual(numericValues[i - 1]);
 			} else {
-				expect(numericXPts[i]).toBeGreaterThanOrEqual(numericXPts[i - 1]);
+				expect(numericValues[i]).toBeGreaterThanOrEqual(numericValues[i - 1]);
 			}
 		}
 

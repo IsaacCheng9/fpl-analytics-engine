@@ -156,6 +156,7 @@ def refresh_events(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
             {
                 **_history_row(event["id"], 12),
                 "was_home": eid < 20,
+                "opponent_team": 20 if eid < 20 else 10,
                 "starts": 1,
                 "red_cards": 0,
             }

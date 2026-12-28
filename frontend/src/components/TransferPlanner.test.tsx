@@ -1594,7 +1594,7 @@ describe("TransferPlanner suggested transfers", () => {
 		expect(planner.getByText("Ranked by 3-GW Net xPts")).toBeInTheDocument();
 		expect(
 			planner.getByText(
-				"No budget-valid transfer improves net xPts over this horizon.",
+				"No improving transfer found among the options checked for net xPts over this horizon.",
 			),
 		).toBeInTheDocument();
 	});

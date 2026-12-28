@@ -126,9 +126,15 @@ def prior_season_rates(history: pl.DataFrame) -> pl.DataFrame:
     """
     if history.is_empty() or "code" not in history.columns:
         return pl.DataFrame(schema={"code": pl.Int64})
+    sort_cols = [
+        column
+        for column in ("code", "round", "kickoff_time", "fixture")
+        if column in history.columns
+    ]
+    ordered = history.sort(sort_cols) if sort_cols else history
     return (
-        history.group_by("code")
-        .agg(*_expected_aggregates("prior", _covered(history)))
+        ordered.group_by("code", maintain_order=True)
+        .agg(*_expected_aggregates("prior", _covered(ordered)))
         .select(
             "code",
             *(
@@ -174,10 +180,14 @@ def fixture_factors(
         columns are neutral (1.0 and null) when no club xG is available.
     """
     required = {"fixture", "team", "was_home", "expected_goals"}
+    match_order = ["fixture", "team", "was_home"]
+    if "element" in history.columns:
+        match_order.append("element")
     matches = (
         history.filter(pl.col("round") <= as_of_gw)
         .drop_nulls(["fixture", "team", "was_home"])
-        .group_by("fixture", "team", "was_home")
+        .sort(match_order)
+        .group_by("fixture", "team", "was_home", maintain_order=True)
         .agg(pl.col("expected_goals").sum().alias("xg"))
         if required.issubset(history.columns)
         else pl.DataFrame()
@@ -192,13 +202,14 @@ def fixture_factors(
     conceded = matches.select("fixture", ~pl.col("was_home"), pl.col("xg").alias("xgc"))
     clubs = (
         matches.join(conceded, on=["fixture", "was_home"])
-        .group_by("team")
+        .sort("fixture", "team", "was_home")
+        .group_by("team", maintain_order=True)
         .agg(
             _shrunk_ratio("xg", mean, CLUB_PRIOR_MATCHES).alias("attack"),
             _shrunk_ratio("xgc", mean, CLUB_PRIOR_MATCHES).alias("defence"),
         )
     )
-    venue_attack = matches.group_by("was_home").agg(
+    venue_attack = matches.group_by("was_home", maintain_order=True).agg(
         _shrunk_ratio("xg", mean, VENUE_PRIOR_MATCHES).alias("venue")
     )
     return (
@@ -311,6 +322,13 @@ def compute_form_table(
         )
 
     point_in_time = history.filter(pl.col("round") <= as_of_gw)
+    sort_cols = [
+        column
+        for column in ("element", "round", "kickoff_time", "fixture")
+        if column in point_in_time.columns
+    ]
+    if sort_cols:
+        point_in_time = point_in_time.sort(sort_cols)
     recent = point_in_time.filter(pl.col("round") > as_of_gw - window)
     covered = _covered(history)
     has_code = "code" in history.columns
@@ -324,7 +342,7 @@ def compute_form_table(
         )
 
     appeared = pl.col("minutes") > 0
-    window_agg = recent.group_by("element").agg(
+    window_agg = recent.group_by("element", maintain_order=True).agg(
         pl.len().alias("window_games"),
         pl.col("minutes").sum().alias("window_minutes"),
         *_expected_aggregates("window", covered),
@@ -341,25 +359,21 @@ def compute_form_table(
         # the player runs to the threshold, regardless of whether they clear it.
         pl.col("defensive_contribution").filter(appeared).mean().alias("window_defcon"),
     )
-    season_agg = point_in_time.group_by("element").agg(
+    season_agg = point_in_time.group_by("element", maintain_order=True).agg(
         pl.col("minutes").sum().alias("season_minutes"),
         *_expected_aggregates("season", covered),
         pl.col("total_points").sum().alias("season_points"),
         pl.len().alias("_season_games"),
     )
     # Static metadata plus point-in-time price (the value at the latest game).
-    meta = (
-        point_in_time.sort("round", "kickoff_time")
-        .group_by("element")
-        .agg(
-            pl.col("web_name").last(),
-            pl.col("position").last(),
-            pl.col("team_name").last(),
-            (pl.col("value").last() / 10).alias("price"),
-            (pl.col("code") if has_code else pl.lit(None, dtype=pl.Int64))
-            .last()
-            .alias("code"),
-        )
+    meta = point_in_time.group_by("element", maintain_order=True).agg(
+        pl.col("web_name").last(),
+        pl.col("position").last(),
+        pl.col("team_name").last(),
+        (pl.col("value").last() / 10).alias("price"),
+        (pl.col("code") if has_code else pl.lit(None, dtype=pl.Int64))
+        .last()
+        .alias("code"),
     )
     return (
         meta.join(window_agg, on="element", how="left")

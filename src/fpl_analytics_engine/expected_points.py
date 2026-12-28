@@ -5,6 +5,8 @@ goals, assists, minutes, clean sheets, goals conceded, DefCon, bonus and saves,
 then summed. A blank therefore scores zero and a double counts both matches.
 """
 
+from functools import reduce
+from operator import add
 from typing import cast
 
 import polars as pl
@@ -278,7 +280,12 @@ def _score_per_fixture(
         "saves": pl.col("saves90") / SAVES_PER_POINT * nineties,
     }
     leading = ["element", "event"] if include_event else ["element"]
-    return per_fixture.select(
+    sort_cols = (
+        ["element", "event", "opponent", "was_home"]
+        if include_event
+        else ["element", "opponent", "was_home"]
+    )
+    return per_fixture.sort(sort_cols).select(
         *leading,
         *(expr.fill_null(0.0).alias(name) for name, expr in components.items()),
     )
@@ -292,13 +299,15 @@ def _aggregate_expected_points(
 ) -> pl.DataFrame:
     """Sum per-fixture components by player and zero-fill blanking clubs."""
     totals = (
-        per_fixture.group_by("element")
+        per_fixture.group_by("element", maintain_order=True)
         .agg(
             pl.len().alias("fixtures"),
             *(pl.col(name).sum() for name in BREAKDOWN_COMPONENTS),
         )
         .with_columns(
-            pl.sum_horizontal(BREAKDOWN_COMPONENTS).alias("expected_points"),
+            reduce(add, (pl.col(name) for name in BREAKDOWN_COMPONENTS)).alias(
+                "expected_points"
+            ),
         )
     )
     columns = (
