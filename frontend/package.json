@@ -7,10 +7,11 @@
 		"dev": "vite",
 		"build": "tsc -b && vite build",
 		"preview": "vite preview",
-		"lint": "biome check .",
-		"format": "biome format --write .",
-		"test": "vitest run",
-		"test:watch": "vitest"
+		"lint": "biome check --vcs-root=.. .",
+		"format": "biome format --vcs-root=.. --write .",
+		"test": "vitest run --exclude 'e2e/**'",
+		"test:watch": "vitest --exclude 'e2e/**'",
+		"test:e2e": "playwright test"
 	},
 	"dependencies": {
 		"@tanstack/react-query": "^5.100.14",
@@ -22,6 +23,7 @@
 	},
 	"devDependencies": {
 		"@biomejs/biome": "^2.4.15",
+		"@playwright/test": "^1.66.1",
 		"@tailwindcss/vite": "^4.3.0",
 		"@testing-library/dom": "^10.4.1",
 		"@testing-library/jest-dom": "^6.9.1",
