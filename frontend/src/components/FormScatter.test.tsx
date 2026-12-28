@@ -15,14 +15,18 @@ import {
 	ScatterTooltip,
 } from "./FormScatterPlot";
 
-const scatterPlotFailure = vi.hoisted(() => ({ enabled: false }));
+const scatterPlotState = vi.hoisted(() => ({
+	failureEnabled: false,
+	lastProps: null as FormScatterPlotProps | null,
+}));
 
 vi.mock("./FormScatterPlot", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("./FormScatterPlot")>();
 	return {
 		...actual,
 		FormScatterPlot: (props: FormScatterPlotProps) => {
-			if (scatterPlotFailure.enabled) {
+			scatterPlotState.lastProps = props;
+			if (scatterPlotState.failureEnabled) {
 				throw new Error("Simulated chart failure");
 			}
 			return <actual.FormScatterPlot {...props} />;
@@ -71,6 +75,9 @@ function makePlayer(overrides: Partial<FormPlayer> = {}): FormPlayer {
 		est_xgi90: 0.74,
 		projected_minutes: 84,
 		projected_xgi: 0.69,
+		expected_points: 6.0,
+		expected_points_3gw: 17.8,
+		expected_points_5gw: 29.0,
 		window_xg90_per_million: 0.04,
 		window_xa90_per_million: 0.03,
 		window_xgi90_per_million: 0.08,
@@ -109,6 +116,9 @@ const samplePlayers: FormPlayer[] = [
 		projected_minutes: 90,
 		window_xgi90: 0.01,
 		season_xgi90: 0.02,
+		expected_points: 4.4,
+		expected_points_3gw: 12.6,
+		expected_points_5gw: 20.5,
 	}),
 	makePlayer({
 		element: 2,
@@ -121,6 +131,9 @@ const samplePlayers: FormPlayer[] = [
 		projected_minutes: 86,
 		window_xgi90: 0.22,
 		season_xgi90: 0.17,
+		expected_points: 5.2,
+		expected_points_3gw: 15.4,
+		expected_points_5gw: 25.0,
 	}),
 	makePlayer({
 		element: 3,
@@ -133,6 +146,9 @@ const samplePlayers: FormPlayer[] = [
 		projected_minutes: 84,
 		window_xgi90: 0.8,
 		season_xgi90: 0.7,
+		expected_points: 6.0,
+		expected_points_3gw: 17.8,
+		expected_points_5gw: 29.0,
 	}),
 	makePlayer({
 		element: 4,
@@ -145,6 +161,9 @@ const samplePlayers: FormPlayer[] = [
 		projected_minutes: 86,
 		window_xgi90: 1.05,
 		season_xgi90: 0.95,
+		expected_points: 7.4,
+		expected_points_3gw: 21.6,
+		expected_points_5gw: 34.5,
 	}),
 ];
 
@@ -173,6 +192,8 @@ function mockLocalStorage(overrides?: Partial<Storage>) {
 
 beforeEach(() => {
 	mockLocalStorage();
+	scatterPlotState.failureEnabled = false;
+	scatterPlotState.lastProps = null;
 });
 
 afterEach(() => {
@@ -228,7 +249,7 @@ test("skips chart computation until the chart is expanded", async () => {
 test("contains a chart failure and recovers when the mode changes", async () => {
 	window.localStorage.setItem("fpl-form-scatter-collapsed", "false");
 	const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
-	scatterPlotFailure.enabled = true;
+	scatterPlotState.failureEnabled = true;
 	try {
 		render(<FormScatter players={samplePlayers} />);
 
@@ -236,30 +257,45 @@ test("contains a chart failure and recovers when the mode changes", async () => 
 			"Unable to load Attacking Form Chart",
 		);
 
-		scatterPlotFailure.enabled = false;
+		scatterPlotState.failureEnabled = false;
 		fireEvent.click(
 			screen.getByRole("button", { name: "Est. xGI/90 vs Projected Minutes" }),
 		);
 		expect(await screen.findByText("Projected Minutes")).toBeInTheDocument();
 		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 	} finally {
-		scatterPlotFailure.enabled = false;
+		scatterPlotState.failureEnabled = false;
 		consoleError.mockRestore();
 	}
 });
 
-test("switches across all three modes and persists mode selection", async () => {
+test("switches across all four modes and persists mode selection", async () => {
 	window.localStorage.setItem("fpl-form-scatter-collapsed", "false");
 	const firstRender = render(<FormScatter players={samplePlayers} />);
 
 	expect(
 		screen.getByRole("heading", { name: "Projected xGI vs Price" }),
 	).toBeInTheDocument();
+	expect(
+		screen.queryByRole("group", { name: "Horizon" }),
+	).not.toBeInTheDocument();
 	await waitFor(() => {
 		expect(screen.getByText("Projected xGI")).toBeInTheDocument();
 	});
 	expect(screen.getByText("Price (\u00a3m)")).toBeInTheDocument();
 	expect(screen.getByText(/Median \(/)).toBeInTheDocument();
+
+	fireEvent.click(screen.getByRole("button", { name: "xPts vs Price" }));
+	expect(
+		screen.getByRole("heading", { name: "xPts vs Price" }),
+	).toBeInTheDocument();
+	expect(
+		screen.getByText(/all positions, including clean sheets and DefCon/i),
+	).toBeInTheDocument();
+	expect(screen.getByRole("group", { name: "Horizon" })).toBeInTheDocument();
+	expect(screen.getByText("Expected Points (1 GW)")).toBeInTheDocument();
+	expect(screen.getByText("Median (\u00a38.2m, 5.6 xPts)")).toBeInTheDocument();
+	expect(window.localStorage.getItem("fpl-form-scatter-mode")).toBe("xpts");
 
 	fireEvent.click(
 		screen.getByRole("button", { name: "Est. xGI/90 vs Projected Minutes" }),
@@ -267,6 +303,9 @@ test("switches across all three modes and persists mode selection", async () => 
 	expect(
 		screen.getByRole("heading", { name: "Est. xGI/90 vs Projected Minutes" }),
 	).toBeInTheDocument();
+	expect(
+		screen.queryByRole("group", { name: "Horizon" }),
+	).not.toBeInTheDocument();
 	expect(screen.getByText("Projected Minutes")).toBeInTheDocument();
 	expect(screen.getByText("Est. xGI/90")).toBeInTheDocument();
 	expect(screen.getByText(/60 Mins & Median \(/)).toBeInTheDocument();
@@ -293,14 +332,207 @@ test("switches across all three modes and persists mode selection", async () => 
 	).toHaveAttribute("aria-pressed", "true");
 });
 
+test("switches xPts horizons (1 GW / 3 GW / 5 GW), updates metrics, domain, and persists selection", async () => {
+	window.localStorage.setItem("fpl-form-scatter-collapsed", "false");
+	const firstRender = render(<FormScatter players={samplePlayers} />);
+
+	fireEvent.click(screen.getByRole("button", { name: "xPts vs Price" }));
+	await waitFor(() => {
+		expect(screen.getByText("Expected Points (1 GW)")).toBeInTheDocument();
+	});
+
+	const horizonGroup = within(screen.getByRole("group", { name: "Horizon" }));
+	expect(horizonGroup.getByRole("button", { name: "1 GW" })).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	expect(horizonGroup.getByRole("button", { name: "3 GW" })).toHaveAttribute(
+		"aria-pressed",
+		"false",
+	);
+	expect(horizonGroup.getByRole("button", { name: "5 GW" })).toHaveAttribute(
+		"aria-pressed",
+		"false",
+	);
+	expect(screen.getByText("Median (\u00a38.2m, 5.6 xPts)")).toBeInTheDocument();
+	expect(scatterPlotState.lastProps?.yDomain).toEqual([0, 8]);
+	expect(scatterPlotState.lastProps?.xptsHorizon).toBe(1);
+	const points1Gw =
+		scatterPlotState.lastProps?.series.flatMap((s) => s.points) ?? [];
+	expect(points1Gw).toHaveLength(4);
+	const raya1Gw = points1Gw.find((p) => p.name === "Raya");
+	expect(raya1Gw?.y).toBe(4.4);
+	expect(raya1Gw?.xptsPerMillion).toBeCloseTo(4.4 / 5.5, 5);
+	// Y-axis ticks in xPts mode use clean integer or 1-decimal formatting, not 2 decimals.
+	expect(screen.queryByText("8.00")).not.toBeInTheDocument();
+	expect(screen.getByText("8")).toBeInTheDocument();
+
+	fireEvent.click(horizonGroup.getByRole("button", { name: "3 GW" }));
+	expect(horizonGroup.getByRole("button", { name: "3 GW" })).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	expect(screen.getByText("Expected Points (3 GW)")).toBeInTheDocument();
+	expect(
+		screen.getByText("Median (\u00a38.2m, 16.6 xPts)"),
+	).toBeInTheDocument();
+	expect(window.localStorage.getItem("fpl-form-scatter-xpts-horizon")).toBe(
+		"3",
+	);
+	expect(scatterPlotState.lastProps?.yDomain).toEqual([0, 23]);
+	expect(scatterPlotState.lastProps?.xptsHorizon).toBe(3);
+	const raya3Gw = scatterPlotState.lastProps?.series
+		.flatMap((s) => s.points)
+		.find((p) => p.name === "Raya");
+	expect(raya3Gw?.y).toBe(12.6);
+	expect(raya3Gw?.xptsPerMillion).toBeCloseTo(12.6 / 5.5, 5);
+
+	fireEvent.click(horizonGroup.getByRole("button", { name: "5 GW" }));
+	expect(horizonGroup.getByRole("button", { name: "5 GW" })).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	expect(screen.getByText("Expected Points (5 GW)")).toBeInTheDocument();
+	expect(
+		screen.getByText("Median (\u00a38.2m, 27.0 xPts)"),
+	).toBeInTheDocument();
+	expect(window.localStorage.getItem("fpl-form-scatter-xpts-horizon")).toBe(
+		"5",
+	);
+	expect(scatterPlotState.lastProps?.yDomain).toEqual([0, 37]);
+	expect(scatterPlotState.lastProps?.xptsHorizon).toBe(5);
+	const haaland5Gw = scatterPlotState.lastProps?.series
+		.flatMap((s) => s.points)
+		.find((p) => p.name === "Haaland");
+	expect(haaland5Gw?.y).toBe(34.5);
+	expect(haaland5Gw?.xptsPerMillion).toBeCloseTo(34.5 / 15.0, 5);
+
+	firstRender.unmount();
+	render(<FormScatter players={samplePlayers} />);
+	expect(
+		screen.getByRole("heading", { name: "xPts vs Price" }),
+	).toBeInTheDocument();
+	const restoredHorizons = within(
+		screen.getByRole("group", { name: "Horizon" }),
+	);
+	expect(
+		restoredHorizons.getByRole("button", { name: "5 GW" }),
+	).toHaveAttribute("aria-pressed", "true");
+	expect(screen.getByText("Expected Points (5 GW)")).toBeInTheDocument();
+});
+
+test("shows helpful empty state when an xPts horizon is unavailable and lets users switch horizons", async () => {
+	window.localStorage.setItem("fpl-form-scatter-collapsed", "false");
+	window.localStorage.setItem("fpl-form-scatter-mode", "xpts");
+	const oneGwOnlyPlayers: FormPlayer[] = [
+		makePlayer({
+			element: 1,
+			web_name: "Raya",
+			position: "GK",
+			price: 5.5,
+			expected_points: 4.5,
+			expected_points_3gw: null,
+			expected_points_5gw: undefined,
+		}),
+		makePlayer({
+			element: 2,
+			web_name: "Gabriel",
+			position: "DEF",
+			price: 6.2,
+			expected_points: 5.1,
+			expected_points_3gw: null,
+			expected_points_5gw: null,
+		}),
+	];
+
+	const { container } = render(<FormScatter players={oneGwOnlyPlayers} />);
+	await waitFor(() => {
+		expect(container.querySelectorAll(".recharts-scatter-symbol")).toHaveLength(
+			2,
+		);
+	});
+
+	const horizonGroup = within(screen.getByRole("group", { name: "Horizon" }));
+	fireEvent.click(horizonGroup.getByRole("button", { name: "3 GW" }));
+	expect(
+		screen.getByText(
+			"Expected points for 3 GW are unavailable for the current filter.",
+		),
+	).toBeInTheDocument();
+	expect(container.querySelectorAll(".recharts-scatter-symbol")).toHaveLength(
+		0,
+	);
+
+	fireEvent.click(horizonGroup.getByRole("button", { name: "5 GW" }));
+	expect(
+		screen.getByText(
+			"Expected points for 5 GW are unavailable for the current filter.",
+		),
+	).toBeInTheDocument();
+
+	// Horizon toggle stays visible in the empty state so the user can return to 1 GW.
+	fireEvent.click(horizonGroup.getByRole("button", { name: "1 GW" }));
+	await waitFor(() => {
+		expect(container.querySelectorAll(".recharts-scatter-symbol")).toHaveLength(
+			2,
+		);
+	});
+});
+
+test("handles single-point, zero-xPts, and non-positive price edge cases in xPts mode", async () => {
+	window.localStorage.setItem("fpl-form-scatter-collapsed", "false");
+	window.localStorage.setItem("fpl-form-scatter-mode", "xpts");
+
+	const { rerender } = render(
+		<FormScatter
+			players={[
+				makePlayer({
+					element: 50,
+					web_name: "Solo",
+					price: 6.5,
+					expected_points: 4.8,
+				}),
+			]}
+		/>,
+	);
+	await waitFor(() => {
+		expect(screen.getByText("Expected Points (1 GW)")).toBeInTheDocument();
+	});
+	expect(screen.queryByText(/Median/)).not.toBeInTheDocument();
+	expect(scatterPlotState.lastProps?.yDomain).toEqual([0, 6]);
+
+	rerender(
+		<FormScatter
+			players={[
+				makePlayer({
+					element: 51,
+					web_name: "BlankGw",
+					price: 0,
+					expected_points: 0,
+				}),
+			]}
+		/>,
+	);
+	expect(scatterPlotState.lastProps?.yDomain).toEqual([0, 1]);
+	const zeroPricePoint = scatterPlotState.lastProps?.series[0]?.points[0];
+	expect(zeroPricePoint?.xptsPerMillion).toBeNull();
+});
+
 test("falls back safely when localStorage is invalid or throws", () => {
 	window.localStorage.setItem("fpl-form-scatter-collapsed", "false");
 	window.localStorage.setItem("fpl-form-scatter-mode", "unknown-mode");
+	window.localStorage.setItem("fpl-form-scatter-xpts-horizon", "99");
 
 	const { unmount } = render(<FormScatter players={samplePlayers} />);
 	expect(
 		screen.getByRole("heading", { name: "Projected xGI vs Price" }),
 	).toBeInTheDocument();
+	fireEvent.click(screen.getByRole("button", { name: "xPts vs Price" }));
+	expect(
+		within(screen.getByRole("group", { name: "Horizon" })).getByRole("button", {
+			name: "1 GW",
+		}),
+	).toHaveAttribute("aria-pressed", "true");
 	unmount();
 
 	mockLocalStorage({
@@ -314,6 +546,17 @@ test("falls back safely when localStorage is invalid or throws", () => {
 
 	render(<FormScatter players={samplePlayers} />);
 	fireEvent.click(screen.getByRole("button", { name: "Show Chart" }));
+	fireEvent.click(screen.getByRole("button", { name: "xPts vs Price" }));
+	fireEvent.click(
+		within(screen.getByRole("group", { name: "Horizon" })).getByRole("button", {
+			name: "3 GW",
+		}),
+	);
+	expect(
+		within(screen.getByRole("group", { name: "Horizon" })).getByRole("button", {
+			name: "3 GW",
+		}),
+	).toHaveAttribute("aria-pressed", "true");
 	fireEvent.click(
 		screen.getByRole("button", { name: "Est. xGI/90 vs Projected Minutes" }),
 	);
@@ -330,6 +573,7 @@ test("filters out players with null or non-finite values for the active mode", a
 			web_name: "MissingProjected",
 			position: "MID",
 			projected_xgi: null,
+			expected_points: 5.5,
 			est_xgi90: 0.5,
 			season_xgi90: 0.4,
 			window_xgi90: 0.5,
@@ -339,6 +583,7 @@ test("filters out players with null or non-finite values for the active mode", a
 			web_name: "MissingEst",
 			position: "FWD",
 			projected_xgi: 0.6,
+			expected_points: null,
 			est_xgi90: null,
 			season_xgi90: 0.4,
 			window_xgi90: 0.5,
@@ -348,6 +593,7 @@ test("filters out players with null or non-finite values for the active mode", a
 			web_name: "MissingSwing",
 			position: "DEF",
 			projected_xgi: 0.2,
+			expected_points: 4.9,
 			est_xgi90: 0.22,
 			season_xgi90: null,
 			window_xgi90: 0.25,
@@ -358,6 +604,7 @@ test("filters out players with null or non-finite values for the active mode", a
 			position: "GK",
 			price: Number.NaN,
 			projected_xgi: Number.POSITIVE_INFINITY,
+			expected_points: Number.POSITIVE_INFINITY,
 			est_xgi90: Number.NaN,
 			projected_minutes: Number.POSITIVE_INFINITY,
 			season_xgi90: Number.NaN,
@@ -377,6 +624,16 @@ test("filters out players with null or non-finite values for the active mode", a
 	expect(screen.queryByText("MID")).not.toBeInTheDocument();
 	expect(screen.getByText("DEF")).toBeInTheDocument();
 	expect(screen.getByText("FWD")).toBeInTheDocument();
+
+	// xPts mode excludes MissingEst (null xPts) and NonFinite -> 2 dots plotted (DEF, MID).
+	fireEvent.click(screen.getByRole("button", { name: "xPts vs Price" }));
+	expect(container.querySelectorAll(".recharts-scatter-symbol")).toHaveLength(
+		2,
+	);
+	expect(screen.getByText("MID")).toBeInTheDocument();
+	expect(screen.getByText("DEF")).toBeInTheDocument();
+	expect(screen.queryByText("GK")).not.toBeInTheDocument();
+	expect(screen.queryByText("FWD")).not.toBeInTheDocument();
 
 	// Role mode excludes MissingEst and NonFinite -> 2 dots plotted (DEF, MID).
 	fireEvent.click(
@@ -630,15 +887,19 @@ test("renders rich tooltip metrics across all modes and handles inactive state",
 		name: "Saka",
 		team: "Arsenal",
 		position: "MID",
-		price: 10.2,
+		price: 10.0,
 		projectedXgi: 0.69,
 		estXgi90: 0.74,
 		projectedMinutes: 84,
 		windowXgi90: 0.8,
 		seasonXgi90: 0.7,
+		expectedPoints: 6.2,
+		expectedPoints3gw: 17.5,
+		expectedPoints5gw: 28.4,
+		xptsPerMillion: 0.62,
 		isOwned: true,
 		isShortlisted: true,
-		x: 10.2,
+		x: 10.0,
 		y: 0.69,
 	};
 
@@ -655,7 +916,7 @@ test("renders rich tooltip metrics across all modes and handles inactive state",
 	expect(tooltip.getByText("Saka")).toBeInTheDocument();
 	expect(tooltip.getByText("In Picks")).toBeInTheDocument();
 	expect(tooltip.getByText("Shortlisted")).toBeInTheDocument();
-	expect(tooltip.getByText("Arsenal / MID / \u00a310.2m")).toBeInTheDocument();
+	expect(tooltip.getByText("Arsenal / MID / \u00a310.0m")).toBeInTheDocument();
 	expect(tooltip.getByText("Projected xGI")).toBeInTheDocument();
 	expect(tooltip.getByText("0.69")).toBeInTheDocument();
 	expect(tooltip.getByText("Est. xGI/90")).toBeInTheDocument();
@@ -665,6 +926,70 @@ test("renders rich tooltip metrics across all modes and handles inactive state",
 	expect(
 		tooltip.getByText("Click dot to open player details"),
 	).toBeInTheDocument();
+
+	rerender(
+		<ScatterTooltip
+			active
+			payload={[{ payload: { ...point, y: 6.2 } }]}
+			mode="xpts"
+			xptsHorizon={1}
+			clickable
+		/>,
+	);
+	expect(tooltip.getByText("xPts (1 GW)")).toBeInTheDocument();
+	expect(tooltip.getByText("6.2")).toBeInTheDocument();
+	expect(tooltip.getByText("xPts/\u00a3m")).toBeInTheDocument();
+	expect(tooltip.getByText("0.62")).toBeInTheDocument();
+	expect(tooltip.getByText("Price")).toBeInTheDocument();
+	expect(tooltip.getByText("\u00a310.0m")).toBeInTheDocument();
+	expect(tooltip.getByText("Projected Mins")).toBeInTheDocument();
+	expect(tooltip.getByText("84")).toBeInTheDocument();
+	expect(tooltip.getByText("Est. xGI/90")).toBeInTheDocument();
+	expect(tooltip.getByText("0.74")).toBeInTheDocument();
+
+	rerender(
+		<ScatterTooltip
+			active
+			payload={[{ payload: { ...point, y: 17.5, xptsPerMillion: 1.75 } }]}
+			mode="xpts"
+			xptsHorizon={3}
+		/>,
+	);
+	expect(tooltip.getByText("xPts (3 GW)")).toBeInTheDocument();
+	expect(tooltip.getByText("17.5")).toBeInTheDocument();
+	expect(tooltip.getByText("1.75")).toBeInTheDocument();
+
+	rerender(
+		<ScatterTooltip
+			active
+			payload={[{ payload: { ...point, y: 28.4, xptsPerMillion: 2.84 } }]}
+			mode="xpts"
+			xptsHorizon={5}
+		/>,
+	);
+	expect(tooltip.getByText("xPts (5 GW)")).toBeInTheDocument();
+	expect(tooltip.getByText("28.4")).toBeInTheDocument();
+	expect(tooltip.getByText("2.84")).toBeInTheDocument();
+
+	rerender(
+		<ScatterTooltip
+			active
+			payload={[
+				{
+					payload: {
+						...point,
+						price: 0,
+						y: 6.2,
+						xptsPerMillion: null,
+					},
+				},
+			]}
+			mode="xpts"
+			xptsHorizon={1}
+		/>,
+	);
+	expect(tooltip.getByText("xPts/\u00a3m")).toBeInTheDocument();
+	expect(tooltip.getByText("-")).toBeInTheDocument();
 
 	rerender(
 		<ScatterTooltip

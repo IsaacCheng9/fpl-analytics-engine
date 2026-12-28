@@ -13,7 +13,8 @@ import {
 } from "recharts";
 import { fmtNum, fmtPrice } from "../lib/format";
 
-export type ScatterMode = "value" | "role" | "swing";
+export type ScatterMode = "xpts" | "value" | "role" | "swing";
+export type ScatterXptsHorizon = 1 | 3 | 5;
 export type ScatterColourBy = "position" | "squad";
 
 export interface ScatterPoint {
@@ -27,6 +28,10 @@ export interface ScatterPoint {
 	projectedMinutes: number;
 	windowXgi90: number | null;
 	seasonXgi90: number | null;
+	expectedPoints: number | null;
+	expectedPoints3gw: number | null;
+	expectedPoints5gw: number | null;
+	xptsPerMillion: number | null;
 	isOwned: boolean;
 	isShortlisted: boolean;
 	x: number;
@@ -49,6 +54,7 @@ export interface ScatterReferenceLines {
 
 export interface FormScatterPlotProps {
 	mode: ScatterMode;
+	xptsHorizon?: ScatterXptsHorizon;
 	series: ScatterSeries[];
 	xDomain: [number, number];
 	yDomain: [number, number];
@@ -65,25 +71,66 @@ function formatAxisTick(
 	axis: "x" | "y",
 	value: number,
 ): string {
-	if (axis === "x" && mode === "value") {
+	if (axis === "x" && (mode === "value" || mode === "xpts")) {
 		const rounded = Number.isInteger(value) ? String(value) : value.toFixed(1);
 		return `\u00a3${rounded}m`;
 	}
 	if (axis === "x" && mode === "role") {
 		return String(Math.round(value));
 	}
+	if (axis === "y" && mode === "xpts") {
+		return Number.isInteger(value) ? String(value) : value.toFixed(1);
+	}
 	return value.toFixed(2);
+}
+
+function activeHorizonExpectedPoints(
+	point: ScatterPoint,
+	xptsHorizon: ScatterXptsHorizon,
+): number | null {
+	if (xptsHorizon === 1) {
+		return point.expectedPoints;
+	}
+	if (xptsHorizon === 3) {
+		return point.expectedPoints3gw;
+	}
+	return point.expectedPoints5gw;
 }
 
 function tooltipMetrics(
 	mode: ScatterMode,
 	point: ScatterPoint,
+	xptsHorizon: ScatterXptsHorizon,
 ): Array<{ label: string; value: string; primary?: boolean }> {
 	const projectedXgi = fmtNum(point.projectedXgi, 2);
 	const estXgi90 = fmtNum(point.estXgi90, 2);
 	const projectedMins = `${Math.round(point.projectedMinutes)}`;
 	const price = fmtPrice(point.price);
 
+	if (mode === "xpts") {
+		const activeXpts = activeHorizonExpectedPoints(point, xptsHorizon);
+		const xptsPerMillion =
+			activeXpts !== null && activeXpts === point.y
+				? point.xptsPerMillion
+				: activeXpts !== null && point.price > 0
+					? activeXpts / point.price
+					: point.xptsPerMillion;
+		return [
+			{
+				label: `xPts (${xptsHorizon} GW)`,
+				value: fmtNum(activeXpts, 1),
+				primary: true,
+			},
+			{
+				label: "xPts/\u00a3m",
+				value: fmtNum(xptsPerMillion, 2),
+				primary: true,
+			},
+			{ label: "Price", value: price, primary: true },
+			{ label: "Projected Mins", value: projectedMins },
+			{ label: "Est. xGI/90", value: estXgi90 },
+		];
+	}
 	if (mode === "value") {
 		return [
 			{ label: "Projected xGI", value: projectedXgi, primary: true },
@@ -122,11 +169,13 @@ export function ScatterTooltip({
 	active,
 	payload,
 	mode,
+	xptsHorizon = 1,
 	clickable = false,
 }: {
 	active?: boolean;
 	payload?: Array<{ payload: ScatterPoint }>;
 	mode: ScatterMode;
+	xptsHorizon?: ScatterXptsHorizon;
 	clickable?: boolean;
 }) {
 	if (!active || !payload || payload.length === 0) {
@@ -139,7 +188,7 @@ export function ScatterTooltip({
 	const subtitle = [point.team, point.position, fmtPrice(point.price)]
 		.filter(Boolean)
 		.join(" / ");
-	const metrics = tooltipMetrics(mode, point);
+	const metrics = tooltipMetrics(mode, point, xptsHorizon);
 
 	return (
 		<div className="min-w-[180px] rounded-md border border-zinc-200 bg-white px-2.5 py-2 text-xs shadow-md dark:border-zinc-700 dark:bg-zinc-900">
@@ -233,6 +282,7 @@ function renderScatterDot(
 
 export function FormScatterPlot({
 	mode,
+	xptsHorizon = 1,
 	series,
 	xDomain,
 	yDomain,
@@ -333,7 +383,13 @@ export function FormScatterPlot({
 					/>
 				) : null}
 				<Tooltip
-					content={<ScatterTooltip mode={mode} clickable={isClickable} />}
+					content={
+						<ScatterTooltip
+							mode={mode}
+							xptsHorizon={xptsHorizon}
+							clickable={isClickable}
+						/>
+					}
 					cursor={{ stroke: "var(--chart-ref)", strokeDasharray: "3 3" }}
 					wrapperStyle={{ pointerEvents: "none" }}
 				/>
