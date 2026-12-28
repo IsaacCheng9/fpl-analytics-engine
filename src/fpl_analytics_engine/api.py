@@ -40,6 +40,7 @@ from fpl_analytics_engine.schemas import (
     DefconPlayer,
     DefconProbabilityPlayer,
     DefconProbabilityValidation,
+    ExpectedPointsBreakdown,
     ExpectedPointsSignalValidation,
     ExpectedPointsValidation,
     FormPlayer,
@@ -879,7 +880,9 @@ def _previous_season_history(
 def _prior_rates(all_seasons: pl.DataFrame, season: str) -> pl.DataFrame | None:
     """Return the season before ``season`` as per-player per-90 rates."""
     previous = _previous_season_history(all_seasons, season)
-    if previous is None:
+    if previous is None or not set(form.EXPECTED_STATS.values()).issubset(
+        previous.columns
+    ):
         return None
     return form.prior_season_rates(previous)
 
@@ -2241,12 +2244,7 @@ def _attach_expected_points(
                 .otherwise(None)
                 .alias("expected_points_breakdown"),
             )
-            .with_columns(
-                pl.when(pl.col("expected_points").is_not_null() & (pl.col("price") > 0))
-                .then(pl.col("expected_points") / pl.col("price"))
-                .otherwise(None)
-                .alias("expected_points_per_million"),
-            )
+            .with_columns(per_million)
             .drop(list(breakdown_renames.values()))
         )
 
@@ -3094,6 +3092,8 @@ def player_detail(
     fixture_snapshots: Annotated[pl.DataFrame, Depends(get_fixture_snapshots)],
     teams: Annotated[pl.DataFrame, Depends(get_teams)],
     load_season_teams: Annotated[SeasonTeamsLoader, Depends(get_season_teams_loader)],
+    events: Annotated[pl.DataFrame, Depends(get_events)],
+    now: Annotated[datetime, Depends(get_current_time)],
     window: int = Query(player.DEFAULT_ROLLING_WINDOW, ge=1, le=20),
     season: str | None = None,
     as_of_gw: int | None = Query(None, ge=1, description=AS_OF_GW_DESCRIPTION),
@@ -3271,6 +3271,69 @@ def player_detail(
         if is_current_season
         else None
     )
+    ep_value: float | None = None
+    ep_gw: int | None = None
+    ep_3gw: float | None = None
+    ep_5gw: float | None = None
+    ep_breakdown: ExpectedPointsBreakdown | None = None
+    if (
+        is_current_season
+        and not season_history.is_empty()
+        and {"team", *form.EXPECTED_STATS.values()}.issubset(history.columns)
+        and not history.filter(
+            (pl.col("element") == element) & (pl.col("round") <= gw)
+        ).is_empty()
+    ):
+        is_live = as_of_gw is None
+        planning_gw = _resolve_planning_start_gw(events, now) if is_live else None
+        ep_fixtures = (
+            fixtures_data
+            if is_live
+            else _resolve_fixtures_as_of(fixtures_data, fixture_snapshots, gw)
+        )
+        ep_target_gw = max(gw + 1, planning_gw or 0) if is_live else gw + 1
+        if not expected_points.horizon_schedule(
+            ep_fixtures, ep_target_gw, 5
+        ).is_empty():
+            ep_row = _attach_expected_points(
+                pl.DataFrame(
+                    {
+                        "element": [element],
+                        "status": [cast(str | None, live_status["status"])],
+                        "chance_of_playing_next_round": [
+                            cast(
+                                int | None,
+                                live_status["chance_of_playing_next_round"],
+                            )
+                        ],
+                    },
+                    schema={
+                        "element": pl.Int64,
+                        "status": pl.String,
+                        "chance_of_playing_next_round": pl.Int64,
+                    },
+                ),
+                history,
+                all_seasons,
+                current_season,
+                _resolve_prior_rates(all_seasons, current_season),
+                ep_fixtures,
+                gw,
+                ep_target_gw,
+                window,
+                live_players=players if is_live else None,
+                element_codes=_element_codes_from_history(history, gw),
+            ).row(0, named=True)
+            ep_value = cast(float | None, ep_row["expected_points"])
+            ep_gw = cast(int | None, ep_row["expected_points_gw"])
+            ep_3gw = cast(float | None, ep_row["expected_points_3gw"])
+            ep_5gw = cast(float | None, ep_row["expected_points_5gw"])
+            raw_breakdown = cast(
+                dict[str, float] | None, ep_row["expected_points_breakdown"]
+            )
+            if raw_breakdown is not None:
+                ep_breakdown = ExpectedPointsBreakdown(**raw_breakdown)
+
     return PlayerDetail(
         element=element,
         code=code,
@@ -3294,4 +3357,9 @@ def player_detail(
         penalties_order=cast(int | None, live_status["penalties_order"]),
         corners_order=cast(int | None, live_status["corners_order"]),
         direct_freekicks_order=cast(int | None, live_status["direct_freekicks_order"]),
+        expected_points=ep_value,
+        expected_points_gw=ep_gw,
+        expected_points_3gw=ep_3gw,
+        expected_points_5gw=ep_5gw,
+        expected_points_breakdown=ep_breakdown,
     )
