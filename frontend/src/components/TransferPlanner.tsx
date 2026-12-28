@@ -466,18 +466,28 @@ export function TransferPlanner({
 
 	const hasActivePlan = !isDefaultTransferPlan(drafts, chip, horizon);
 	const displayedNotes = planned === null ? roll.notes : planned.notes;
+	const activeOverridesByElement = new Map<number, number>();
+	for (const draft of drafts) {
+		const override = normaliseSellingPriceOverride(draft.sellingPriceOverride);
+		if (draft.outElement !== null && override !== null) {
+			activeOverridesByElement.set(draft.outElement, override);
+		}
+	}
+	const sellingPriceOverridesKey = Array.from(activeOverridesByElement)
+		.sort(([left], [right]) => left - right)
+		.map(([element, override]) => `${element}:${override}`)
+		.join(",");
 	const sellingPriceOverrides = useMemo(() => {
 		const map = new Map<number, number>();
-		for (const draft of drafts) {
-			const override = normaliseSellingPriceOverride(
-				draft.sellingPriceOverride,
-			);
-			if (draft.outElement !== null && override !== null) {
-				map.set(draft.outElement, override);
-			}
+		if (sellingPriceOverridesKey === "") {
+			return map;
+		}
+		for (const entry of sellingPriceOverridesKey.split(",")) {
+			const [elementText, overrideText] = entry.split(":");
+			map.set(Number(elementText), Number(overrideText));
 		}
 		return map;
-	}, [drafts]);
+	}, [sellingPriceOverridesKey]);
 
 	function loadSuggestion(suggestion: TransferSuggestion) {
 		setDrafts((current) => {
@@ -928,8 +938,6 @@ export function TransferPlanner({
 				nextGw={nextGw}
 				chip={chip}
 				horizon={horizon}
-				metric={metric}
-				effectiveHorizon={effectiveHorizon}
 				sellingPriceOverrides={sellingPriceOverrides}
 				onLoadSuggestion={loadSuggestion}
 			/>

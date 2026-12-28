@@ -6,10 +6,13 @@ import { formatChipLabel } from "../lib/fplChip";
 import {
 	isSeasonOver,
 	type SquadInsightRow,
-	type SquadMetric,
 	squadMetric,
 } from "../lib/squadInsights";
-import type { PlannerChip, PlannerHorizon } from "../lib/transferPlanner";
+import {
+	compareTransferScenarios,
+	type PlannerChip,
+	type PlannerHorizon,
+} from "../lib/transferPlanner";
 import {
 	type SellingPriceOverrides,
 	suggestTransfers,
@@ -27,8 +30,6 @@ export type TransferSuggestionsProps = {
 	nextGw: number | null;
 	chip: PlannerChip;
 	horizon: PlannerHorizon;
-	metric?: SquadMetric;
-	effectiveHorizon?: PlannerHorizon;
 	sellingPriceOverrides?: SellingPriceOverrides | null;
 	onLoadSuggestion: (suggestion: TransferSuggestion) => void;
 };
@@ -62,8 +63,6 @@ export function TransferSuggestions({
 	nextGw,
 	chip,
 	horizon,
-	metric,
-	effectiveHorizon,
 	sellingPriceOverrides = null,
 	onLoadSuggestion,
 }: TransferSuggestionsProps) {
@@ -73,6 +72,30 @@ export function TransferSuggestions({
 		useState<TransferSuggestionCount>(1);
 
 	const isDisabled = squadRows.length === 0 || isSeasonOver(nextGw);
+
+	const baseline = useMemo(() => {
+		if (!isOpen || isDisabled) {
+			return null;
+		}
+		return compareTransferScenarios({
+			squadRows,
+			transfers: [],
+			bank,
+			freeTransfers,
+			nextGw,
+			chip,
+			horizon,
+		});
+	}, [
+		isOpen,
+		isDisabled,
+		squadRows,
+		bank,
+		freeTransfers,
+		nextGw,
+		chip,
+		horizon,
+	]);
 
 	const suggestions = useMemo(() => {
 		if (!isOpen || isDisabled) {
@@ -110,10 +133,12 @@ export function TransferSuggestions({
 	}
 
 	const activeMetric =
-		suggestions[0]?.metric ?? metric ?? squadMetric(squadRows, nextGw);
+		suggestions[0]?.metric ??
+		baseline?.metric ??
+		squadMetric(squadRows, nextGw);
 	const activeEffectiveHorizon: PlannerHorizon =
 		suggestions[0]?.effectiveHorizon ??
-		effectiveHorizon ??
+		baseline?.effectiveHorizon ??
 		(chip === "freehit" || (nextGw !== null && nextGw >= MAX_GAMEWEEK)
 			? 1
 			: horizon);

@@ -222,8 +222,6 @@ describe("TransferSuggestions", () => {
 				nextGw={NEXT_GW}
 				chip="wildcard"
 				horizon={3}
-				effectiveHorizon={3}
-				metric="points"
 				onLoadSuggestion={vi.fn()}
 			/>,
 		);
@@ -294,6 +292,42 @@ describe("TransferSuggestions", () => {
 		expect(
 			screen.getByText(
 				"No budget-valid 2-transfer move improves net xGI over this horizon.",
+			),
+		).toBeInTheDocument();
+	});
+
+	test("derives empty-state horizon and metric labels from squadRows when multi-GW points are missing", () => {
+		const squadRows = POSITIONS.map((position, index) =>
+			makeRow({
+				element: index + 1,
+				position,
+				points: 9.0,
+			}),
+		);
+
+		render(
+			<TransferSuggestions
+				squadRows={squadRows}
+				currentPlayers={squadRows.flatMap((row) =>
+					row.current ? [row.current] : [],
+				)}
+				formPlayers={squadRows.flatMap((row) => (row.form ? [row.form] : []))}
+				bank={1.0}
+				freeTransfers={1}
+				nextGw={NEXT_GW}
+				chip="none"
+				horizon={3}
+				onLoadSuggestion={vi.fn()}
+			/>,
+		);
+
+		fireEvent.click(screen.getByRole("button", { name: "Suggest Transfers" }));
+
+		expect(screen.getByText("Ranked by 1-GW Net xPts")).toBeInTheDocument();
+		expect(screen.queryByText(/3-GW/)).not.toBeInTheDocument();
+		expect(
+			screen.getByText(
+				"No budget-valid transfer improves net xPts over this horizon.",
 			),
 		).toBeInTheDocument();
 	});

@@ -8,6 +8,7 @@ import type {
 } from "../api";
 import type { SquadInsightRow } from "../lib/squadInsights";
 import { loadTransferPlan, saveTransferPlan } from "../lib/transferPlanner";
+import * as transferSuggestionsModule from "../lib/transferSuggestions";
 import {
 	type PendingTransferRequest,
 	TransferPlanner,
@@ -1507,5 +1508,94 @@ describe("TransferPlanner suggested transfers", () => {
 			"\u00a31.0m",
 			"\u00a30.2m",
 		]);
+	});
+
+	test("does not recompute suggestions on draft edits that leave selling-price overrides unchanged", () => {
+		const spy = vi.spyOn(transferSuggestionsModule, "suggestTransfers");
+		const { planner } = renderPlanner({
+			squadOverrides: { 8: { price: 7.5, sell: null, points: 2.0 } },
+			bank: 1.0,
+			freeTransfers: 2,
+		});
+
+		fireEvent.click(planner.getByRole("button", { name: "Suggest Transfers" }));
+		expect(spy).toHaveBeenCalledTimes(1);
+
+		// Draft interactions without active selling-price overrides must not
+		// trigger redundant suggestTransfers recomputations.
+		choose(planner, "Out 1", /^Player 8 /);
+		choose(planner, "In 1", /^Star /);
+		fireEvent.click(planner.getByRole("button", { name: "Add Transfer" }));
+		expect(spy).toHaveBeenCalledTimes(1);
+
+		// Changing an active selling-price override must recompute suggestions.
+		const sellInput = planner.getByLabelText(
+			/Sell \u00a3 price for transfer 1/,
+		);
+		fireEvent.change(sellInput, { target: { value: "7.2" } });
+		expect(spy).toHaveBeenCalledTimes(2);
+	});
+
+	test("keeps empty-state suggestion ranking label aligned with squadRows when a manual draft lacks multi-GW points", () => {
+		const squadRows = POSITIONS.map((position, index) =>
+			makeRow({
+				element: index + 1,
+				position,
+				price: 7.5,
+				sell: 7.5,
+				points: 9.0,
+				points3gw: 27.0,
+				points5gw: 45.0,
+			}),
+		);
+		const missingMultiGwTarget = makeRow({
+			element: 30,
+			webName: "NoMultiGwMid",
+			position: "MID",
+			team: "Leeds",
+			price: 7.5,
+			points: 4.0,
+		});
+		const market = [...squadRows, missingMultiGwTarget];
+
+		render(
+			<TransferPlanner
+				squadRows={squadRows}
+				currentPlayers={market.flatMap((row) =>
+					row.current ? [row.current] : [],
+				)}
+				formPlayers={market.flatMap((row) => (row.form ? [row.form] : []))}
+				bank={1.0}
+				freeTransfers={1}
+				nextGw={NEXT_GW}
+			/>,
+		);
+		const planner = within(
+			screen.getByRole("region", { name: "Transfer Planner" }),
+		);
+
+		fireEvent.click(
+			within(planner.getByRole("group", { name: "Horizon" })).getByRole(
+				"button",
+				{ name: "3 GW" },
+			),
+		);
+		// Draft an incoming player missing expected_points_3gw so the planner table
+		// falls back to 1-GW while suggestTransfers evaluates squadRows over 3 GW.
+		choose(planner, "Out 1", /^Player 8 /);
+		choose(planner, "In 1", /^NoMultiGwMid /);
+		expect(
+			planner.getByText(
+				"3-GW expected points are unavailable for this squad, so showing 1-GW xPts.",
+			),
+		).toBeInTheDocument();
+
+		fireEvent.click(planner.getByRole("button", { name: "Suggest Transfers" }));
+		expect(planner.getByText("Ranked by 3-GW Net xPts")).toBeInTheDocument();
+		expect(
+			planner.getByText(
+				"No budget-valid transfer improves net xPts over this horizon.",
+			),
+		).toBeInTheDocument();
 	});
 });

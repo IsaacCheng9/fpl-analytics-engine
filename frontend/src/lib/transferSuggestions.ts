@@ -27,7 +27,9 @@ const FLOAT_EPSILON = 1e-9;
 const MIN_POINTS_NET_GAIN = 0.05;
 const MIN_XGI_NET_GAIN = 0.005;
 const MAX_ONE_TRANSFER_INCOMING_PER_OUT = 20;
+const MAX_ONE_TRANSFER_GW1_INCOMING_PER_OUT = 10;
 const MAX_TWO_TRANSFER_INCOMING_PRIMARY = 8;
+const MAX_TWO_TRANSFER_INCOMING_GW1 = 4;
 const MAX_TWO_TRANSFER_INCOMING_ENABLERS = 2;
 const MAX_TWO_TRANSFER_EVALUATIONS = 500;
 
@@ -86,6 +88,7 @@ type OutgoingCandidate = {
 	sellTenths: number;
 	override: number | null;
 	projection: number;
+	gw1Projection: number;
 	isUnavailable: boolean;
 	isDoubtful: boolean;
 };
@@ -99,6 +102,8 @@ type IncomingCandidate = {
 	buyPrice: number;
 	buyTenths: number;
 	projection: number;
+	gw1Projection: number;
+	remProjection: number;
 };
 
 type PairCandidate = {
@@ -177,14 +182,16 @@ function isSingleLegClubLegal(
 	return countAfterOuts + 1 <= MAX_PLAYERS_PER_CLUB;
 }
 
-// Gather up to 10 incoming candidates for one leg of a 2-transfer pair:
-// top affordable options plus budget enablers that can fund the top option
-// on the paired leg.
+// Gather incoming candidates for one leg of a 2-transfer pair: top affordable
+// horizon options, optional top 1-GW options for multi-GW single-GW chips, and
+// budget enablers that can fund the top option on the paired leg.
 function selectIncomingForPairLeg(
 	eligible: readonly IncomingCandidate[],
 	combinedBudgetTenths: number,
 	pairedMinPriceTenths: number,
 	pairedTopPriceTenths: number | null,
+	eligibleGw1?: readonly IncomingCandidate[] | null,
+	pairedTopGw1PriceTenths?: number | null,
 ): IncomingCandidate[] {
 	const maxBuyTenths = combinedBudgetTenths - pairedMinPriceTenths;
 	const chosen: IncomingCandidate[] = [];
@@ -200,8 +207,28 @@ function selectIncomingForPairLeg(
 		}
 	}
 
-	if (pairedTopPriceTenths !== null) {
-		const enablerMaxBuyTenths = combinedBudgetTenths - pairedTopPriceTenths;
+	if (eligibleGw1 != null) {
+		let addedGw1 = 0;
+		for (const candidate of eligibleGw1) {
+			if (addedGw1 >= MAX_TWO_TRANSFER_INCOMING_GW1) {
+				break;
+			}
+			if (
+				candidate.buyTenths <= maxBuyTenths &&
+				!chosenIds.has(candidate.element)
+			) {
+				chosen.push(candidate);
+				chosenIds.add(candidate.element);
+				addedGw1 += 1;
+			}
+		}
+	}
+
+	const addEnablers = (topPriceTenths: number | null | undefined) => {
+		if (topPriceTenths == null) {
+			return;
+		}
+		const enablerMaxBuyTenths = combinedBudgetTenths - topPriceTenths;
 		let addedEnablers = 0;
 		for (const candidate of eligible) {
 			if (addedEnablers >= MAX_TWO_TRANSFER_INCOMING_ENABLERS) {
@@ -216,6 +243,15 @@ function selectIncomingForPairLeg(
 				addedEnablers += 1;
 			}
 		}
+	};
+
+	addEnablers(pairedTopPriceTenths);
+	if (
+		pairedTopGw1PriceTenths != null &&
+		(pairedTopPriceTenths === null ||
+			pairedTopGw1PriceTenths > pairedTopPriceTenths)
+	) {
+		addEnablers(pairedTopGw1PriceTenths);
 	}
 
 	return chosen;
@@ -368,6 +404,10 @@ export function suggestTransfers({
 	const baselineChipNet = baseline.planned?.netDelta ?? 0;
 	const minNetGain =
 		baselineMetric === "points" ? MIN_POINTS_NET_GAIN : MIN_XGI_NET_GAIN;
+	const includeGw1Candidates =
+		baselineEffectiveHorizon > 1 &&
+		baselineMetric === "points" &&
+		(chip === "3xc" || chip === "bboost");
 
 	const bankTenths = toTenths(bank);
 	const squadByElement = new Map(
@@ -390,6 +430,8 @@ export function suggestTransfers({
 
 	const outgoingCandidates: OutgoingCandidate[] = [];
 	let maxSquadProjection = 0;
+	let maxSquadGw1Projection = 0;
+	let maxSquadRemProjection = 0;
 	for (const row of squadRows) {
 		const position = playerPosition(row);
 		if (!isPlayingPosition(position)) {
@@ -402,8 +444,20 @@ export function suggestTransfers({
 				baselineMetric,
 				baselineEffectiveHorizon,
 			) ?? 0;
+		const gw1Projection = includeGw1Candidates
+			? (horizonProjection(row, nextGw, "points", 1) ?? 0)
+			: 0;
+		const remProjection = includeGw1Candidates
+			? Math.max(0, projection - gw1Projection)
+			: 0;
 		if (projection > maxSquadProjection) {
 			maxSquadProjection = projection;
+		}
+		if (gw1Projection > maxSquadGw1Projection) {
+			maxSquadGw1Projection = gw1Projection;
+		}
+		if (remProjection > maxSquadRemProjection) {
+			maxSquadRemProjection = remProjection;
 		}
 		const override = getSellingPriceOverride(
 			sellingPriceOverrides,
@@ -429,6 +483,7 @@ export function suggestTransfers({
 			sellTenths: toTenths(sell),
 			override,
 			projection,
+			gw1Projection,
 			isUnavailable,
 			isDoubtful,
 		});
@@ -471,6 +526,12 @@ export function suggestTransfers({
 		if (projection === null || projection <= FLOAT_EPSILON) {
 			continue;
 		}
+		const gw1Projection = includeGw1Candidates
+			? (horizonProjection({ current, form }, nextGw, "points", 1) ?? 0)
+			: 0;
+		const remProjection = includeGw1Candidates
+			? Math.max(0, projection - gw1Projection)
+			: 0;
 		eligibleByPosition[current.position].push({
 			current,
 			element: current.element,
@@ -480,6 +541,8 @@ export function suggestTransfers({
 			buyPrice: current.price,
 			buyTenths: toTenths(current.price),
 			projection,
+			gw1Projection,
+			remProjection,
 		});
 	}
 
@@ -494,6 +557,33 @@ export function suggestTransfers({
 			}
 			return left.element - right.element;
 		});
+	}
+
+	const eligibleByPositionByGw1: Record<
+		PlayingPosition,
+		IncomingCandidate[]
+	> | null = includeGw1Candidates
+		? { GK: [], DEF: [], MID: [], FWD: [] }
+		: null;
+	if (eligibleByPositionByGw1 !== null) {
+		for (const position of ["GK", "DEF", "MID", "FWD"] as const) {
+			eligibleByPositionByGw1[position] = eligibleByPosition[position]
+				.filter((candidate) => candidate.gw1Projection > FLOAT_EPSILON)
+				.sort((left, right) => {
+					const gw1Diff = right.gw1Projection - left.gw1Projection;
+					if (Math.abs(gw1Diff) > FLOAT_EPSILON) {
+						return gw1Diff;
+					}
+					const projDiff = right.projection - left.projection;
+					if (Math.abs(projDiff) > FLOAT_EPSILON) {
+						return projDiff;
+					}
+					if (left.buyTenths !== right.buyTenths) {
+						return left.buyTenths - right.buyTenths;
+					}
+					return left.element - right.element;
+				});
+		}
 	}
 
 	const evaluateMove = (
@@ -577,27 +667,50 @@ export function suggestTransfers({
 	if (transferCount === 1) {
 		for (const outCandidate of outgoingCandidates) {
 			const maxBuyTenths = bankTenths + outCandidate.sellTenths;
-			const eligible = eligibleByPosition[outCandidate.position];
+			const isLegalOneTransfer = (inCandidate: IncomingCandidate): boolean =>
+				inCandidate.buyTenths <= maxBuyTenths &&
+				(inCandidate.team === null ||
+					(clubCounts.get(inCandidate.team) ?? 0) +
+						(outCandidate.team === inCandidate.team ? 0 : 1) <=
+						MAX_PLAYERS_PER_CLUB);
+
+			const evaluatedIds = new Set<number>();
 			let evaluated = 0;
-			for (const inCandidate of eligible) {
+			for (const inCandidate of eligibleByPosition[outCandidate.position]) {
 				if (evaluated >= MAX_ONE_TRANSFER_INCOMING_PER_OUT) {
 					break;
 				}
-				if (inCandidate.buyTenths > maxBuyTenths) {
-					continue;
-				}
-				if (
-					inCandidate.team !== null &&
-					(clubCounts.get(inCandidate.team) ?? 0) +
-						(outCandidate.team === inCandidate.team ? 0 : 1) >
-						MAX_PLAYERS_PER_CLUB
-				) {
+				if (!isLegalOneTransfer(inCandidate)) {
 					continue;
 				}
 				evaluated += 1;
+				evaluatedIds.add(inCandidate.element);
 				const ranked = evaluateMove([[outCandidate, inCandidate]]);
 				if (ranked !== null) {
 					rankedSuggestions.push(ranked);
+				}
+			}
+
+			if (eligibleByPositionByGw1 !== null) {
+				let gw1Evaluated = 0;
+				for (const inCandidate of eligibleByPositionByGw1[
+					outCandidate.position
+				]) {
+					if (gw1Evaluated >= MAX_ONE_TRANSFER_GW1_INCOMING_PER_OUT) {
+						break;
+					}
+					if (
+						evaluatedIds.has(inCandidate.element) ||
+						!isLegalOneTransfer(inCandidate)
+					) {
+						continue;
+					}
+					gw1Evaluated += 1;
+					evaluatedIds.add(inCandidate.element);
+					const ranked = evaluateMove([[outCandidate, inCandidate]]);
+					if (ranked !== null) {
+						rankedSuggestions.push(ranked);
+					}
 				}
 			}
 		}
@@ -656,17 +769,46 @@ export function suggestTransfers({
 						candidate.buyTenths <= combinedBudgetTenths - minPriceA,
 				) ?? null;
 
+			const eligibleGw1A =
+				eligibleByPositionByGw1 !== null
+					? eligibleByPositionByGw1[outA.position].filter((candidate) =>
+							isSingleLegClubLegal(clubCounts, outA, outB, candidate.team),
+						)
+					: null;
+			const eligibleGw1B =
+				eligibleByPositionByGw1 !== null
+					? samePosition
+						? eligibleGw1A
+						: eligibleByPositionByGw1[outB.position].filter((candidate) =>
+								isSingleLegClubLegal(clubCounts, outA, outB, candidate.team),
+							)
+					: null;
+			const topAffordableGw1A =
+				eligibleGw1A?.find(
+					(candidate) =>
+						candidate.buyTenths <= combinedBudgetTenths - minPriceB,
+				) ?? null;
+			const topAffordableGw1B =
+				eligibleGw1B?.find(
+					(candidate) =>
+						candidate.buyTenths <= combinedBudgetTenths - minPriceA,
+				) ?? null;
+
 			const poolA = selectIncomingForPairLeg(
 				eligibleA,
 				combinedBudgetTenths,
 				minPriceB,
 				topAffordableB?.buyTenths ?? null,
+				eligibleGw1A,
+				topAffordableGw1B?.buyTenths ?? null,
 			);
 			const poolB = selectIncomingForPairLeg(
 				eligibleB,
 				combinedBudgetTenths,
 				minPriceA,
 				topAffordableA?.buyTenths ?? null,
+				eligibleGw1B,
+				topAffordableGw1A?.buyTenths ?? null,
 			);
 
 			const unavailableOutgoingCount =
@@ -695,15 +837,58 @@ export function suggestTransfers({
 					}
 					seenPairKeys.add(key);
 
-					const captainUpside = Math.max(
-						0,
-						Math.max(inA.projection, inB.projection) - maxSquadProjection,
-					);
-					const proxyGain =
-						inA.projection -
-						outA.projection +
-						(inB.projection - outB.projection) +
-						captainUpside;
+					let proxyGain: number;
+					if (includeGw1Candidates && chip === "3xc") {
+						const gw1CaptainUpside =
+							2 *
+							Math.max(
+								0,
+								Math.max(inA.gw1Projection, inB.gw1Projection) -
+									maxSquadGw1Projection,
+							);
+						const remCaptainUpside = Math.max(
+							0,
+							Math.max(inA.remProjection, inB.remProjection) -
+								maxSquadRemProjection,
+						);
+						proxyGain =
+							inA.projection -
+							outA.projection +
+							(inB.projection - outB.projection) +
+							gw1CaptainUpside +
+							remCaptainUpside;
+					} else if (includeGw1Candidates && chip === "bboost") {
+						const gw1CaptainUpside = Math.max(
+							0,
+							Math.max(inA.gw1Projection, inB.gw1Projection) -
+								maxSquadGw1Projection,
+						);
+						const remCaptainUpside = Math.max(
+							0,
+							Math.max(inA.remProjection, inB.remProjection) -
+								maxSquadRemProjection,
+						);
+						const gw1BenchUpside =
+							Math.max(0, inA.gw1Projection - outA.gw1Projection) +
+							Math.max(0, inB.gw1Projection - outB.gw1Projection);
+						proxyGain =
+							inA.projection -
+							outA.projection +
+							(inB.projection - outB.projection) +
+							gw1CaptainUpside +
+							remCaptainUpside +
+							gw1BenchUpside;
+					} else {
+						const captainUpside = Math.max(
+							0,
+							Math.max(inA.projection, inB.projection) - maxSquadProjection,
+						);
+						proxyGain =
+							inA.projection -
+							outA.projection +
+							(inB.projection - outB.projection) +
+							captainUpside;
+					}
 					pairCandidates.push({
 						outA,
 						inA,

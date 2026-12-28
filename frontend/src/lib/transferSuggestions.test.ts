@@ -1358,4 +1358,116 @@ describe("suggestTransfers", () => {
 			expect(suggestions[0].legs[0].inElement).toBe(20);
 		}
 	});
+
+	test("merges top 1-GW candidates on multi-GW Triple Captain and Bench Boost so DGW rank #26 target is found", () => {
+		const squadRows = makeSquad(
+			{
+				8: { price: 7.5, sell: 7.5, points: 3.0, points3gw: 9.0 },
+				13: { price: 8.5, sell: 8.5, points: 5.0, points3gw: 15.0 },
+			},
+			{ price: 7.0, sell: 7.0, points: 3.0, points3gw: 9.0 },
+		);
+		// 25 midfielders rank ahead on 3-GW xPts (18.0-20.4) with modest 1-GW xPts (5.0).
+		const steadyMids = Array.from({ length: 25 }, (_, index) =>
+			makeRow(30 + index, {
+				webName: `SteadyMid${index}`,
+				position: "MID",
+				team: `Team ${index % 15}`,
+				price: 7.5,
+				points: 5.0,
+				points3gw: 20.4 - index * 0.1,
+			}),
+		);
+		// Rank #26 by 3-GW xPts (16.5), but #1 by 1-GW xPts (14.5) due to a GW1 DGW.
+		const dgwCaptain = makeRow(60, {
+			webName: "DgwTripleCap",
+			position: "MID",
+			team: "Brighton",
+			price: 7.5,
+			points: 14.5,
+			points3gw: 16.5,
+		});
+		const goodFwd = makeRow(61, {
+			webName: "SteadyFwd",
+			position: "FWD",
+			team: "Wolves",
+			price: 7.0,
+			points: 4.5,
+			points3gw: 15.5,
+		});
+		const market = toMarket(squadRows, [...steadyMids, dgwCaptain, goodFwd]);
+
+		const oneTransferTc = suggestTransfers({
+			...market,
+			bank: 1.0,
+			freeTransfers: 1,
+			nextGw: NEXT_GW,
+			chip: "3xc",
+			horizon: 3,
+			transferCount: 1,
+		});
+		expect(oneTransferTc.length).toBeGreaterThan(0);
+		expect(oneTransferTc[0].effectiveHorizon).toBe(3);
+		expect(oneTransferTc[0].legs[0].inElement).toBe(60);
+
+		const twoTransferTc = suggestTransfers({
+			...market,
+			bank: 1.0,
+			freeTransfers: 2,
+			nextGw: NEXT_GW,
+			chip: "3xc",
+			horizon: 3,
+			transferCount: 2,
+		});
+		expect(twoTransferTc.length).toBeGreaterThan(0);
+		expect(twoTransferTc[0].effectiveHorizon).toBe(3);
+		expect(twoTransferTc[0].legs.some((leg) => leg.inElement === 60)).toBe(
+			true,
+		);
+
+		// Bench Boost on 3 GW also evaluates a rank #26 3-GW bench player with a
+		// massive GW1 DGW projection.
+		const bbSquad = makeSquad(
+			{
+				2: { price: 4.5, sell: 4.5, points: 1.0, points3gw: 3.0 },
+				6: { price: 4.5, sell: 4.5, points: 1.0, points3gw: 3.0 },
+				7: { price: 4.5, sell: 4.5, points: 1.0, points3gw: 3.0 },
+				12: { price: 5.5, sell: 5.5, points: 1.0, points3gw: 3.0 },
+			},
+			{ price: 7.0, sell: 7.0, points: 6.0, points3gw: 18.0 },
+		);
+		const steadyBenchMids = Array.from({ length: 25 }, (_, index) =>
+			makeRow(100 + index, {
+				webName: `BenchMid${index}`,
+				position: "MID",
+				team: `Team ${index % 15}`,
+				price: 5.5,
+				points: 2.0,
+				points3gw: 13.5 - index * 0.1,
+			}),
+		);
+		const dgwBenchMid = makeRow(130, {
+			webName: "DgwBenchMid",
+			position: "MID",
+			team: "Fulham",
+			price: 5.5,
+			points: 5.8,
+			points3gw: 10.0,
+		});
+		const bbThreeGw = suggestTransfers({
+			...toMarket(bbSquad, [...steadyBenchMids, dgwBenchMid]),
+			bank: 0.0,
+			freeTransfers: 1,
+			nextGw: NEXT_GW,
+			chip: "bboost",
+			horizon: 3,
+			transferCount: 1,
+		});
+		expect(bbThreeGw.length).toBeGreaterThan(0);
+		expect(bbThreeGw[0].effectiveHorizon).toBe(3);
+		expect(bbThreeGw[0].legs[0]).toMatchObject({
+			outElement: 12,
+			inElement: 130,
+		});
+	});
 });
