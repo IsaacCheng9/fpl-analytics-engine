@@ -314,6 +314,11 @@ export interface PlayerDetail {
 	penalties_order: number | null;
 	corners_order: number | null;
 	direct_freekicks_order: number | null;
+	expected_points?: number | null;
+	expected_points_gw?: number | null;
+	expected_points_3gw?: number | null;
+	expected_points_5gw?: number | null;
+	expected_points_breakdown?: ExpectedPointsBreakdown | null;
 }
 
 export interface FplTeamPick {

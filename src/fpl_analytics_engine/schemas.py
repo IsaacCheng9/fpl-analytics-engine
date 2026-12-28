@@ -172,8 +172,10 @@ class FormPlayer(PlayerContext):
         default=None,
         description=(
             "Expected FPL points summed over the player's fixtures in "
-            "expected_points_gw, or 0 for a blank. Players ruled out by live "
-            "availability score 0 unless as_of_gw is set."
+            "expected_points_gw, or 0 for a blank. Unless as_of_gw is set, "
+            "players ruled out by live availability score 0 and doubtful "
+            "players ('d') are scaled by chance_of_playing_next_round / 100 "
+            "(defaulting to 50% when null)."
         ),
     )
     expected_points_gw: int | None = Field(
@@ -187,7 +189,8 @@ class FormPlayer(PlayerContext):
         default=None,
         description=(
             "Per-component breakdown of expected_points for "
-            "expected_points_gw, summing to expected_points."
+            "expected_points_gw, summing to expected_points (scaled by live "
+            "availability unless as_of_gw is set)."
         ),
     )
     expected_points_per_million: float | None = Field(
@@ -202,7 +205,9 @@ class FormPlayer(PlayerContext):
         description=(
             "Expected FPL points summed over fixtures in the next three "
             "gameweeks starting at the next planning gameweek (or "
-            "as_of_gw + 1), or null when no fixtures exist in that window."
+            "as_of_gw + 1), or null when no fixtures exist in that window. "
+            "Unless as_of_gw is set, ruled-out players score 0 and doubtful "
+            "players discount only the first gameweek."
         ),
     )
     expected_points_5gw: float | None = Field(
@@ -210,7 +215,9 @@ class FormPlayer(PlayerContext):
         description=(
             "Expected FPL points summed over fixtures in the next five "
             "gameweeks starting at the next planning gameweek (or "
-            "as_of_gw + 1), or null when no fixtures exist in that window."
+            "as_of_gw + 1), or null when no fixtures exist in that window. "
+            "Unless as_of_gw is set, ruled-out players score 0 and doubtful "
+            "players discount only the first gameweek."
         ),
     )
     window_xg90_per_million: float | None
@@ -496,6 +503,54 @@ class PlayerDetail(BaseModel):
         description=(
             "Live club direct free-kicks order (1 = primary taker). Present-day "
             "live snapshot for the current season; null for historical seasons."
+        ),
+    )
+    expected_points: float | None = Field(
+        default=None,
+        description=(
+            "Expected FPL points summed over the player's fixtures in "
+            "expected_points_gw for the live season, or null for historical "
+            "seasons, unknown fixtures, or players without history by "
+            "as_of_gw. Unless as_of_gw is set, ruled-out players score 0 and "
+            "doubtful players ('d') are scaled by "
+            "chance_of_playing_next_round / 100 (defaulting to 50% when null)."
+        ),
+    )
+    expected_points_gw: int | None = Field(
+        default=None,
+        description=(
+            "Gameweek that expected_points covers for the live season, or null "
+            "for historical seasons, unknown fixtures, or players without "
+            "history by as_of_gw."
+        ),
+    )
+    expected_points_3gw: float | None = Field(
+        default=None,
+        description=(
+            "Expected FPL points summed over fixtures in the next three "
+            "gameweeks for the live season, or null for historical seasons, "
+            "unknown fixtures, or players without history by as_of_gw. Unless "
+            "as_of_gw is set, ruled-out players score 0 and doubtful players "
+            "discount only the first gameweek."
+        ),
+    )
+    expected_points_5gw: float | None = Field(
+        default=None,
+        description=(
+            "Expected FPL points summed over fixtures in the next five "
+            "gameweeks for the live season, or null for historical seasons, "
+            "unknown fixtures, or players without history by as_of_gw. Unless "
+            "as_of_gw is set, ruled-out players score 0 and doubtful players "
+            "discount only the first gameweek."
+        ),
+    )
+    expected_points_breakdown: ExpectedPointsBreakdown | None = Field(
+        default=None,
+        description=(
+            "Per-component breakdown of expected_points for "
+            "expected_points_gw on the live season, summing to "
+            "expected_points (scaled by live availability unless as_of_gw is "
+            "set)."
         ),
     )
 
