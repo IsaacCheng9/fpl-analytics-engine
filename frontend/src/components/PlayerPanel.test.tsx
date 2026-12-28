@@ -5,6 +5,7 @@ import {
 } from "@tanstack/react-query";
 import {
 	act,
+	cleanup,
 	fireEvent,
 	render,
 	screen,
@@ -13,7 +14,15 @@ import {
 } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { PlayerDetail } from "../api";
+import type {
+	ExpectedPointsBreakdown,
+	PlayerDetail,
+	PlayerGameweek,
+} from "../api";
+import {
+	NEGLIGIBLE_EXPECTED_POINTS_BREAKDOWN,
+	NO_PROJECTED_RETURNS_BREAKDOWN,
+} from "../lib/xptsBreakdown";
 import { createQueryClient, LIVE_OVERLAY_STALE_TIME_MS } from "../queryClient";
 import { PlayerPanel } from "./PlayerPanel";
 
@@ -98,10 +107,11 @@ function renderPanel(
 	client = new QueryClient({
 		defaultOptions: { queries: { retry: false } },
 	}),
+	asOfGw: number | null = 2,
 ) {
 	render(
 		<QueryClientProvider client={client}>
-			<Panel initialSeason={initialSeason} />
+			<Panel initialSeason={initialSeason} asOfGw={asOfGw} />
 		</QueryClientProvider>,
 	);
 	return client;
@@ -1020,4 +1030,376 @@ test("refetches archived detail after a season rollover but not after a gameweek
 	expect(archivedFetches).toBe(2);
 
 	client.clear();
+});
+
+function makeGameweek(overrides: Partial<PlayerGameweek> = {}): PlayerGameweek {
+	return {
+		round: 1,
+		kickoff_time: "2026-08-15T15:00:00Z",
+		opponent_name: "Bournemouth",
+		opponent_short_name: "BOU",
+		was_home: true,
+		minutes: 90,
+		total_points: 6,
+		goals_scored: 0,
+		assists: 0,
+		bonus: 0,
+		price: 6.0,
+		expected_goals: 0.1,
+		expected_assists: 0.1,
+		expected_goal_involvements: 0.2,
+		defensive_contribution: 8,
+		defcon_hit: false,
+		rolling_xg90: 0.1,
+		rolling_xa90: 0.1,
+		rolling_xgi90: 0.2,
+		rolling_defcon: 8,
+		...overrides,
+	};
+}
+
+function makeBreakdown(
+	overrides: Partial<ExpectedPointsBreakdown> = {},
+): ExpectedPointsBreakdown {
+	return {
+		appearance: 0,
+		goals: 0,
+		assists: 0,
+		clean_sheet: 0,
+		conceded: 0,
+		defcon: 0,
+		bonus: 0,
+		saves: 0,
+		...overrides,
+	};
+}
+
+function mockDetailOverride(overrides: Partial<PlayerDetail>) {
+	vi.mocked(fetch).mockImplementation(async (input) => {
+		const response = await mockApiFetch(input);
+		if (new URL(String(input), "http://test").pathname === "/api/") {
+			return response;
+		}
+		const detail = (await response.json()) as PlayerDetail;
+		return new Response(JSON.stringify({ ...detail, ...overrides }), {
+			status: 200,
+			headers: { "Content-Type": "application/json" },
+		});
+	});
+}
+
+function tileValue(card: HTMLElement, label: string): string | null {
+	const term = within(card).getByText(label);
+	return term.parentElement?.querySelector("dd")?.textContent ?? null;
+}
+
+test("renders Expected Points card with horizon tiles, xPts per million, and proportional breakdown bars", async () => {
+	mockDetailOverride({
+		position: "DEF",
+		gameweeks: [
+			makeGameweek({ round: 1, price: 5.5 }),
+			makeGameweek({ round: 2, price: 6.0 }),
+		],
+		expected_points: 5.4,
+		expected_points_gw: 3,
+		expected_points_3gw: 14.8,
+		expected_points_5gw: 24.5,
+		expected_points_breakdown: makeBreakdown({
+			appearance: 2.0,
+			goals: 0.6,
+			assists: 0.4,
+			clean_sheet: 1.8,
+			conceded: -0.44,
+			defcon: 0.7,
+			bonus: 0.34,
+			saves: 0,
+		}),
+	});
+
+	renderPanel();
+
+	const card = await screen.findByRole("region", { name: "Expected Points" });
+	expect(tileValue(card, "GW3")).toBe("5.4");
+	expect(tileValue(card, "3 GW")).toBe("14.8");
+	expect(tileValue(card, "5 GW")).toBe("24.5");
+	expect(tileValue(card, "xPts/\u00a3m")).toBe("0.90");
+
+	const items = within(card).getAllByRole("listitem");
+	expect(items.map((item) => item.textContent)).toEqual([
+		"Appearance+2.0",
+		"Goals+0.6",
+		"Assists+0.4",
+		"Clean Sheet+1.8",
+		"Conceded-0.4",
+		"DefCon+0.7",
+		"Bonus+0.3",
+	]);
+	expect(within(card).queryByText("Saves")).not.toBeInTheDocument();
+
+	const appearanceBar = card.querySelector<HTMLElement>(
+		'[data-component="appearance"]',
+	);
+	const concededBar = card.querySelector<HTMLElement>(
+		'[data-component="conceded"]',
+	);
+	expect(appearanceBar).toHaveAttribute("data-sign", "positive");
+	expect(appearanceBar?.style.width).toBe("100%");
+	expect(concededBar).toHaveAttribute("data-sign", "negative");
+	expect(concededBar?.style.width).toBe("22%");
+	expect(
+		within(card).queryByText(/Next-GW expected points/),
+	).not.toBeInTheDocument();
+});
+
+test("omits negligible components and distinguishes tiny non-zero projections from all-zero returns", async () => {
+	mockDetailOverride({
+		position: "GK",
+		expected_points: 3.7,
+		expected_points_gw: 3,
+		expected_points_breakdown: makeBreakdown({
+			appearance: 2.0,
+			clean_sheet: 1.2,
+			conceded: -0.04,
+			saves: 0.5,
+			goals: 0.03,
+			assists: 0.01,
+		}),
+	});
+
+	renderPanel();
+	const card = await screen.findByRole("region", { name: "Expected Points" });
+	const items = within(card).getAllByRole("listitem");
+	expect(items.map((item) => item.textContent)).toEqual([
+		"Appearance+2.0",
+		"Clean Sheet+1.2",
+		"Saves+0.5",
+	]);
+	expect(within(card).queryByText("Conceded")).not.toBeInTheDocument();
+	expect(within(card).queryByText("Goals")).not.toBeInTheDocument();
+	expect(within(card).queryByText("Assists")).not.toBeInTheDocument();
+	cleanup();
+
+	// Fit player with tiny positive components must render negligible copy and
+	// never claim the player is ruled out.
+	mockDetailOverride({
+		status: "a",
+		chance_of_playing_next_round: null,
+		expected_points: 0.04,
+		expected_points_gw: 3,
+		expected_points_breakdown: makeBreakdown({
+			appearance: 0.03,
+			saves: 0.0099,
+		}),
+	});
+
+	renderPanel();
+	const tinyCard = await screen.findByRole("region", {
+		name: "Expected Points",
+	});
+	expect(
+		within(tinyCard).getByText(NEGLIGIBLE_EXPECTED_POINTS_BREAKDOWN),
+	).toBeInTheDocument();
+	expect(within(tinyCard).queryByText(/ruled out/i)).not.toBeInTheDocument();
+	expect(
+		within(tinyCard).queryByText(/unavailability/i),
+	).not.toBeInTheDocument();
+	cleanup();
+
+	mockDetailOverride({
+		status: "a",
+		chance_of_playing_next_round: null,
+		expected_points: 0,
+		expected_points_gw: 3,
+		expected_points_breakdown: makeBreakdown(),
+	});
+
+	renderPanel();
+	const zeroCard = await screen.findByRole("region", {
+		name: "Expected Points",
+	});
+	expect(
+		within(zeroCard).getByText(NO_PROJECTED_RETURNS_BREAKDOWN),
+	).toBeInTheDocument();
+	expect(within(zeroCard).queryByText(/ruled out/i)).not.toBeInTheDocument();
+});
+
+test("shows availability scaling note for doubtful players with explicit and default chance", async () => {
+	mockDetailOverride({
+		status: "d",
+		chance_of_playing_next_round: 75,
+		expected_points: 3.6,
+		expected_points_gw: 3,
+		expected_points_3gw: 13.2,
+		expected_points_5gw: 22.8,
+		expected_points_breakdown: makeBreakdown({
+			appearance: 1.5,
+			goals: 1.4,
+			assists: 0.7,
+		}),
+	});
+
+	renderPanel(null, undefined, null);
+	const card = await screen.findByRole("region", { name: "Expected Points" });
+	expect(
+		within(card).getByText(
+			"Next-GW expected points are scaled by 75% chance of playing (only GW1 is discounted in 3-GW and 5-GW totals).",
+		),
+	).toBeInTheDocument();
+	cleanup();
+
+	mockDetailOverride({
+		status: "d",
+		chance_of_playing_next_round: null,
+		expected_points: 2.4,
+		expected_points_gw: 3,
+		expected_points_3gw: 12.0,
+		expected_points_5gw: 21.6,
+	});
+
+	renderPanel(null, undefined, null);
+	const defaultChanceCard = await screen.findByRole("region", {
+		name: "Expected Points",
+	});
+	expect(
+		within(defaultChanceCard).getByText(
+			"Next-GW expected points are scaled by 50% chance of playing (only GW1 is discounted in 3-GW and 5-GW totals).",
+		),
+	).toBeInTheDocument();
+});
+
+test("shows unavailable zeroing note for injured players and doubtful players at 0% chance", async () => {
+	mockDetailOverride({
+		status: "i",
+		chance_of_playing_next_round: 0,
+		expected_points: 0,
+		expected_points_gw: 3,
+		expected_points_3gw: 0,
+		expected_points_5gw: 0,
+		expected_points_breakdown: makeBreakdown(),
+	});
+
+	renderPanel(null, undefined, null);
+	const injuredCard = await screen.findByRole("region", {
+		name: "Expected Points",
+	});
+	expect(
+		within(injuredCard).getByText(
+			"Next-GW expected points are zeroed due to current unavailability.",
+		),
+	).toBeInTheDocument();
+	cleanup();
+
+	mockDetailOverride({
+		status: "d",
+		chance_of_playing_next_round: 0,
+		expected_points: 0,
+		expected_points_gw: 3,
+		expected_points_3gw: 0,
+		expected_points_5gw: 0,
+		expected_points_breakdown: makeBreakdown(),
+	});
+
+	renderPanel(null, undefined, null);
+	const zeroChanceCard = await screen.findByRole("region", {
+		name: "Expected Points",
+	});
+	expect(
+		within(zeroChanceCard).getByText(
+			"Next-GW expected points are zeroed due to current unavailability.",
+		),
+	).toBeInTheDocument();
+	expect(
+		within(zeroChanceCard).queryByText(/scaled by/),
+	).not.toBeInTheDocument();
+});
+
+test("omits live availability scaling note on point-in-time asOfGw cutoffs", async () => {
+	mockDetailOverride({
+		status: "i",
+		chance_of_playing_next_round: 0,
+		expected_points: 5.4,
+		expected_points_gw: 3,
+		expected_points_3gw: 14.8,
+		expected_points_5gw: 24.5,
+		expected_points_breakdown: makeBreakdown({ appearance: 2.0, goals: 3.4 }),
+	});
+
+	renderPanel(null, undefined, 2);
+	const card = await screen.findByRole("region", { name: "Expected Points" });
+	expect(tileValue(card, "GW3")).toBe("5.4");
+	expect(
+		within(card).queryByText(/Next-GW expected points/),
+	).not.toBeInTheDocument();
+});
+
+test("hides Expected Points card when projections are missing or on archived seasons", async () => {
+	// Default mockApiFetch omits expected-points fields.
+	renderPanel();
+	await screen.findByRole("heading", { name: `${currentSeason} by Gameweek` });
+	expect(
+		screen.queryByRole("region", { name: "Expected Points" }),
+	).not.toBeInTheDocument();
+	cleanup();
+
+	mockDetailOverride({
+		expected_points: 5.5,
+		expected_points_gw: 3,
+		expected_points_3gw: 15.2,
+		expected_points_5gw: 25.0,
+		expected_points_breakdown: makeBreakdown({ appearance: 2.0, goals: 3.5 }),
+	});
+
+	renderPanel();
+	expect(
+		await screen.findByRole("region", { name: "Expected Points" }),
+	).toBeInTheDocument();
+
+	fireEvent.change(screen.getByLabelText("Season"), {
+		target: { value: previousSeason },
+	});
+	await screen.findByRole("heading", { name: `${previousSeason} by Gameweek` });
+	expect(
+		screen.queryByRole("region", { name: "Expected Points" }),
+	).not.toBeInTheDocument();
+});
+
+test("handles partial projection availability and zero price cleanly", async () => {
+	mockDetailOverride({
+		gameweeks: [makeGameweek({ round: 1, price: 0 })],
+		expected_points: null,
+		expected_points_gw: null,
+		expected_points_3gw: 10.4,
+		expected_points_5gw: 18.2,
+		expected_points_breakdown: null,
+	});
+
+	renderPanel();
+	const partialCard = await screen.findByRole("region", {
+		name: "Expected Points",
+	});
+	expect(tileValue(partialCard, "1 GW")).toBe("-");
+	expect(tileValue(partialCard, "3 GW")).toBe("10.4");
+	expect(tileValue(partialCard, "5 GW")).toBe("18.2");
+	expect(tileValue(partialCard, "xPts/\u00a3m")).toBe("-");
+	expect(within(partialCard).queryByText(/Breakdown/)).not.toBeInTheDocument();
+	cleanup();
+
+	mockDetailOverride({
+		gameweeks: [makeGameweek({ round: 1, price: 0 })],
+		expected_points: 6.2,
+		expected_points_gw: null,
+		expected_points_3gw: 16.0,
+		expected_points_5gw: null,
+		expected_points_breakdown: makeBreakdown({ appearance: 2.0, goals: 4.2 }),
+	});
+
+	renderPanel();
+	const zeroPriceCard = await screen.findByRole("region", {
+		name: "Expected Points",
+	});
+	expect(tileValue(zeroPriceCard, "1 GW")).toBe("6.2");
+	expect(tileValue(zeroPriceCard, "3 GW")).toBe("16.0");
+	expect(tileValue(zeroPriceCard, "5 GW")).toBe("-");
+	expect(tileValue(zeroPriceCard, "xPts/\u00a3m")).toBe("-");
+	expect(within(zeroPriceCard).getByText("1-GW Breakdown")).toBeInTheDocument();
 });

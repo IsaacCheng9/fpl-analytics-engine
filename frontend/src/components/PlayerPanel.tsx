@@ -10,9 +10,20 @@ import {
 	XAxis,
 	YAxis,
 } from "recharts";
-import { fetchMeta, type PlayerGameweek } from "../api";
+import {
+	type ExpectedPointsBreakdown,
+	fetchMeta,
+	type PlayerDetail,
+	type PlayerGameweek,
+} from "../api";
 import { useModalDialog } from "../hooks/useModalDialog";
-import { fmtNum, fmtPct, fmtPctPoints, fmtPrice } from "../lib/format";
+import {
+	fmtDelta,
+	fmtNum,
+	fmtPct,
+	fmtPctPoints,
+	fmtPrice,
+} from "../lib/format";
 import { playerDetailQuery } from "../lib/playerDetailQuery";
 import {
 	isCardRisk,
@@ -24,6 +35,10 @@ import {
 	meanDefensiveContribution,
 	rollingChartRows,
 } from "../lib/playerTrends";
+import {
+	NEGLIGIBLE_EXPECTED_POINTS_BREAKDOWN,
+	NO_PROJECTED_RETURNS_BREAKDOWN,
+} from "../lib/xptsBreakdown";
 import { clampPlayerWindow, PLAYER_WINDOW_MIN, WINDOW_MAX } from "../state";
 import { FixtureStrip } from "./FixtureStrip";
 import { PlayerStatusBadges } from "./PlayerStatusBadges";
@@ -36,6 +51,254 @@ const WINDOWS = Array.from(
 // Expected stats only cover GW16-38 in the 2022-23 archive, so its attacking
 // rates are scoped to that window rather than the full season.
 const PARTIAL_SEASON = "2022-23";
+
+const BREAKDOWN_COMPONENT_THRESHOLD = 0.05;
+const BREAKDOWN_NON_ZERO_EPSILON = 1e-9;
+
+const EXPECTED_POINTS_COMPONENTS: readonly {
+	key: keyof ExpectedPointsBreakdown;
+	label: string;
+}[] = [
+	{ key: "appearance", label: "Appearance" },
+	{ key: "goals", label: "Goals" },
+	{ key: "assists", label: "Assists" },
+	{ key: "clean_sheet", label: "Clean Sheet" },
+	{ key: "conceded", label: "Conceded" },
+	{ key: "defcon", label: "DefCon" },
+	{ key: "bonus", label: "Bonus" },
+	{ key: "saves", label: "Saves" },
+];
+
+function isFiniteNumber(value: number | null | undefined): value is number {
+	return typeof value === "number" && Number.isFinite(value);
+}
+
+function hasFiniteBreakdown(
+	breakdown: ExpectedPointsBreakdown | null | undefined,
+): breakdown is ExpectedPointsBreakdown {
+	if (breakdown == null) {
+		return false;
+	}
+	return EXPECTED_POINTS_COMPONENTS.some(({ key }) =>
+		isFiniteNumber(breakdown[key]),
+	);
+}
+
+function hasExpectedPointsProjection(detail: PlayerDetail): boolean {
+	return (
+		isFiniteNumber(detail.expected_points) ||
+		isFiniteNumber(detail.expected_points_3gw) ||
+		isFiniteNumber(detail.expected_points_5gw) ||
+		hasFiniteBreakdown(detail.expected_points_breakdown)
+	);
+}
+
+// Gameweeks arrive sorted chronologically, so scan from the end to find the
+// player's most recent recorded price.
+function latestPlayerPrice(gameweeks: PlayerGameweek[]): number | null {
+	for (let index = gameweeks.length - 1; index >= 0; index -= 1) {
+		const price = gameweeks[index].price;
+		if (isFiniteNumber(price)) {
+			return price;
+		}
+	}
+	return null;
+}
+
+function expectedPointsAvailabilityNote(detail: PlayerDetail): string | null {
+	if (
+		isUnavailableStatus(detail.status) ||
+		detail.chance_of_playing_next_round === 0
+	) {
+		return "Next-GW expected points are zeroed due to current unavailability.";
+	}
+	if (detail.status === "d") {
+		const chance = isFiniteNumber(detail.chance_of_playing_next_round)
+			? detail.chance_of_playing_next_round
+			: 50;
+		return `Next-GW expected points are scaled by ${chance}% chance of playing (only GW1 is discounted in 3-GW and 5-GW totals).`;
+	}
+	return null;
+}
+
+function ExpectedPointsCard({
+	detail,
+	applyLiveAvailabilityNote,
+}: {
+	detail: PlayerDetail;
+	applyLiveAvailabilityNote: boolean;
+}) {
+	const hasGw = isFiniteNumber(detail.expected_points_gw);
+	const oneGwLabel = hasGw ? `GW${detail.expected_points_gw}` : "1 GW";
+	const latestPrice = latestPlayerPrice(detail.gameweeks);
+	const perMillion =
+		isFiniteNumber(detail.expected_points) &&
+		latestPrice !== null &&
+		latestPrice > 0
+			? detail.expected_points / latestPrice
+			: null;
+
+	const tiles: { label: string; value: string; title?: string }[] = [
+		{
+			label: oneGwLabel,
+			value: isFiniteNumber(detail.expected_points)
+				? fmtNum(detail.expected_points, 1)
+				: "-",
+		},
+		{
+			label: "3 GW",
+			value: isFiniteNumber(detail.expected_points_3gw)
+				? fmtNum(detail.expected_points_3gw, 1)
+				: "-",
+		},
+		{
+			label: "5 GW",
+			value: isFiniteNumber(detail.expected_points_5gw)
+				? fmtNum(detail.expected_points_5gw, 1)
+				: "-",
+		},
+		{
+			label: "xPts/\u00a3m",
+			value: perMillion === null ? "-" : fmtNum(perMillion, 2),
+			title: "Next-gameweek expected points divided by latest price",
+		},
+	];
+
+	const breakdown = hasFiniteBreakdown(detail.expected_points_breakdown)
+		? detail.expected_points_breakdown
+		: null;
+	const breakdownRows: {
+		key: keyof ExpectedPointsBreakdown;
+		label: string;
+		value: number;
+	}[] = [];
+	let hasNonZeroComponent = false;
+	if (breakdown !== null) {
+		for (const { key, label } of EXPECTED_POINTS_COMPONENTS) {
+			const value = breakdown[key];
+			if (!isFiniteNumber(value)) {
+				continue;
+			}
+			if (Math.abs(value) >= BREAKDOWN_NON_ZERO_EPSILON) {
+				hasNonZeroComponent = true;
+			}
+			if (Math.abs(value) < BREAKDOWN_COMPONENT_THRESHOLD) {
+				continue;
+			}
+			breakdownRows.push({ key, label, value });
+		}
+	}
+	const maxMagnitude =
+		breakdownRows.length > 0
+			? Math.max(...breakdownRows.map((row) => Math.abs(row.value)))
+			: 0;
+	const availabilityNote = applyLiveAvailabilityNote
+		? expectedPointsAvailabilityNote(detail)
+		: null;
+
+	return (
+		<section
+			aria-labelledby="player-panel-xpts-heading"
+			className="mb-5 rounded-md border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-800/40"
+		>
+			<h3
+				id="player-panel-xpts-heading"
+				className="mb-2.5 font-medium text-sm text-zinc-700 dark:text-zinc-200"
+			>
+				Expected Points
+			</h3>
+
+			<dl className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+				{tiles.map((tile) => (
+					<div
+						key={tile.label}
+						title={tile.title}
+						className="rounded-md border border-zinc-200 bg-white px-3 py-2 dark:border-zinc-700/80 dark:bg-zinc-900/80"
+					>
+						<dt className="font-medium text-xs text-zinc-500 dark:text-zinc-400">
+							{tile.label}
+						</dt>
+						<dd className="mt-0.5 font-semibold text-lg tabular-nums text-zinc-900 dark:text-zinc-100">
+							{tile.value}
+						</dd>
+					</div>
+				))}
+			</dl>
+
+			{breakdown !== null ? (
+				<div className="mt-3.5">
+					<h4 className="mb-2 font-medium text-xs text-zinc-600 dark:text-zinc-300">
+						{hasGw
+							? `GW${detail.expected_points_gw} Breakdown`
+							: "1-GW Breakdown"}
+					</h4>
+					{breakdownRows.length > 0 ? (
+						<ul className="space-y-1.5">
+							{breakdownRows.map((row) => {
+								const isNegative = row.value < 0;
+								const widthPct =
+									maxMagnitude > 0
+										? Math.min(
+												100,
+												Math.round(
+													(Math.abs(row.value) / maxMagnitude) * 1000,
+												) / 10,
+											)
+										: 0;
+								return (
+									<li
+										key={row.key}
+										className="grid grid-cols-[6.5rem_1fr_3rem] items-center gap-2.5 text-xs"
+									>
+										<span className="text-zinc-600 dark:text-zinc-300">
+											{row.label}
+										</span>
+										<div
+											aria-hidden="true"
+											className="h-2 overflow-hidden rounded-full bg-zinc-200/80 dark:bg-zinc-800"
+										>
+											<div
+												data-component={row.key}
+												data-sign={isNegative ? "negative" : "positive"}
+												className={`h-full rounded-full ${
+													isNegative
+														? "bg-rose-500/80 dark:bg-rose-400/80"
+														: "bg-emerald-500 dark:bg-emerald-400"
+												}`}
+												style={{ width: `${widthPct}%` }}
+											/>
+										</div>
+										<span
+											className={`text-right font-medium tabular-nums ${
+												isNegative
+													? "text-rose-700 dark:text-rose-400"
+													: "text-zinc-800 dark:text-zinc-200"
+											}`}
+										>
+											{fmtDelta(row.value, 1)}
+										</span>
+									</li>
+								);
+							})}
+						</ul>
+					) : (
+						<p className="text-xs text-zinc-500 dark:text-zinc-400">
+							{hasNonZeroComponent
+								? NEGLIGIBLE_EXPECTED_POINTS_BREAKDOWN
+								: NO_PROJECTED_RETURNS_BREAKDOWN}
+						</p>
+					)}
+				</div>
+			) : null}
+
+			{availabilityNote ? (
+				<p className="mt-3 text-xs text-zinc-500 dark:text-zinc-400">
+					{availabilityNote}
+				</p>
+			) : null}
+		</section>
+	);
+}
 
 function formatMatchOpponent(gameweek: PlayerGameweek): {
 	text: string;
@@ -392,6 +655,13 @@ export function PlayerPanel({
 									startGw={detail.as_of_gw + 1}
 								/>
 							</div>
+						) : null}
+
+						{liveDetail && hasExpectedPointsProjection(liveDetail) ? (
+							<ExpectedPointsCard
+								detail={liveDetail}
+								applyLiveAvailabilityNote={requestAsOfGw === null}
+							/>
 						) : null}
 
 						<div className="mb-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
