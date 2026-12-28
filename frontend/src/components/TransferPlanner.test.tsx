@@ -1201,7 +1201,7 @@ describe("TransferPlanner multi-GW horizon toggle", () => {
 		]);
 		expect(
 			planner.getByText(
-				"Triple Captain adds FixtureRunner (+4.0 xPts) for GW18 only (single-GW chip).",
+				"Triple Captain adds FixtureRunner (+4.0 xPts) in GW18 only (single-GW chip).",
 			),
 		).toBeInTheDocument();
 
@@ -1261,6 +1261,73 @@ describe("TransferPlanner multi-GW horizon toggle", () => {
 		expect(gw38Planner.queryByText(/\(5 GW\)/)).not.toBeInTheDocument();
 		expect(
 			gw38Planner.getByRole("rowheader", { name: "Best XI xPts" }),
+		).toBeInTheDocument();
+	});
+
+	test("displays both GW1 and remaining-GW captains when split single-GW chips pick different captains", () => {
+		const squadRows = POSITIONS.map((position, index) => {
+			const element = index + 1;
+			if (element === 8) {
+				return makeRow({
+					element,
+					position,
+					points: 9,
+					points3gw: 15,
+					points5gw: 25,
+				});
+			}
+			if (element === 13) {
+				return makeRow({
+					element,
+					position,
+					points: 5,
+					points3gw: 18,
+					points5gw: 30,
+				});
+			}
+			return makeRow({
+				element,
+				position,
+				points: 2,
+				points3gw: 6,
+				points5gw: 10,
+			});
+		});
+		render(
+			<TransferPlanner
+				squadRows={squadRows}
+				currentPlayers={squadRows.flatMap((row) =>
+					row.current ? [row.current] : [],
+				)}
+				formPlayers={squadRows.flatMap((row) => (row.form ? [row.form] : []))}
+				bank={2}
+				freeTransfers={1}
+				nextGw={NEXT_GW}
+			/>,
+		);
+		const planner = within(
+			screen.getByRole("region", { name: "Transfer Planner" }),
+		);
+		fireEvent.click(
+			within(planner.getByRole("group", { name: "Horizon" })).getByRole(
+				"button",
+				{ name: "3 GW" },
+			),
+		);
+		fireEvent.click(planner.getByRole("button", { name: "Triple Captain" }));
+
+		expect(comparisonRow(planner, "Best XI xPts (3 GW)")).toEqual([
+			"109.0",
+			"118.0",
+		]);
+		expect(comparisonRow(planner, "Optimal Captain")).toEqual([
+			"Player 8 (9.0) / Player 13 (13.0)",
+			"Player 8 (9.0 x3) / Player 13 (13.0)",
+		]);
+		expect(
+			planner.getByText(
+				"Triple Captain adds Player 8 (+9.0 xPts) in GW18 only (single-GW chip). Remaining gameweeks captain Player 13.",
+			),
 		).toBeInTheDocument();
 	});
 });

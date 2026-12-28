@@ -137,6 +137,14 @@ function formatCaptainCell(
 	digits: number,
 	effectiveHorizon: PlannerHorizon,
 ): string {
+	if (scenario.remainingCaptain != null) {
+		const gw1Part =
+			scenario.captain === null
+				? "-"
+				: `${scenario.captain.webName} (${fmtNum(scenario.captain.projection, digits)}${scenario.chip === "3xc" ? " x3" : ""})`;
+		const remPart = `${scenario.remainingCaptain.webName} (${fmtNum(scenario.remainingCaptain.projection, digits)})`;
+		return `${gw1Part} / ${remPart}`;
+	}
 	if (scenario.captain === null) {
 		return "-";
 	}

@@ -1108,7 +1108,7 @@ describe("Attacking Form xPts and xPts per million columns", () => {
 		);
 		expect(within(xptsCellFor("Blanking")).getByText("0.0")).toHaveAttribute(
 			"title",
-			"0.0 xPts (blank or ruled out)",
+			"xPts breakdown: 0.0 (no projected returns)",
 		);
 		expect(
 			within(xptsCellFor("NoBreakdown")).getByText("4.1"),

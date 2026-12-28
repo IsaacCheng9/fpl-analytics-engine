@@ -651,7 +651,9 @@ describe("buildCompareRows", () => {
 		expect(xptsRow?.leftTitle).toBe(
 			"xPts breakdown: App 1.9, Goals 2.4, Assists 1.1, CS 0.4, Conceded -0.3, DefCon 0.5, Bonus 0.7",
 		);
-		expect(xptsRow?.rightTitle).toBe("0.0 xPts (blank or ruled out)");
+		expect(xptsRow?.rightTitle).toBe(
+			"xPts breakdown: 0.0 (no projected returns)",
+		);
 
 		// Stale comparisonGw must not leak breakdown tooltips.
 		const staleRows = buildCompareRows(left, right, 5, 9, 10);

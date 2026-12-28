@@ -1189,17 +1189,33 @@ describe("multi-GW horizon projections and chip semantics", () => {
 		);
 	});
 
-	test("adds only 1-GW bench points for Bench Boost on multi-GW horizons", () => {
-		const squad = makeMultiGwSquad({
-			2: { points: 4.5, points3gw: 5 },
-			7: { points: 3.5, points3gw: 5 },
-			12: { points: 3.0, points3gw: 5 },
-			15: { points: 5.0, points3gw: 5 },
-		});
+	test("decomposes Bench Boost into all 15 in GW1 plus best XI over remaining gameweeks", () => {
+		// Probe: GK1 is stronger in GW1 (4 vs 2) while GK2 is stronger over the
+		// remaining 2 GWs (6 vs 5), so remaining GWs must rotate to GK2.
+		const squad = makeMultiGwSquad(
+			Object.fromEntries(
+				Array.from({ length: 15 }, (_, index) => {
+					const id = index + 1;
+					if (id === 1) {
+						return [id, { points: 4, points3gw: 9 }];
+					}
+					if (id === 2) {
+						return [id, { points: 2, points3gw: 8 }];
+					}
+					if (id === 8) {
+						return [id, { points: 4, points3gw: 12 }];
+					}
+					return [id, { points: 3, points3gw: 9 }];
+				}),
+			),
+		);
 
-		// All 11 starters have 3-GW = 6 (roll = 11 x 6 + 6 = 72).
-		// The 4 benched players (2, 7, 12, 15) each have 3-GW = 5 (sum 20)
-		// and 1-GW = 4.5 + 3.5 + 3.0 + 5.0 = 16.0.
+		// Roll GW1: GK1 (4) + 9 x 3 + MID8 (4) + cap GK1 (4) = 39.
+		// Roll Remaining: GK2 (6) + 9 x 6 + MID8 (8) + cap MID8 (8) = 76.
+		// Roll Total: 39 + 76 = 115.
+		// Planned (BB) GW1: GK1 (4) + GK2 (2) + 12 x 3 + MID8 (4) + cap GK1 (4) = 50.
+		// Planned (BB) Remaining: 76.
+		// Planned Total: 50 + 76 = 126 -> grossDelta = +11 (exact GW1 bench: 2 + 3 + 3 + 3).
 		const result = compareTransferScenarios({
 			...base,
 			squadRows: squad,
@@ -1209,24 +1225,48 @@ describe("multi-GW horizon projections and chip semantics", () => {
 		});
 
 		expect(result.effectiveHorizon).toBe(3);
-		expect(result.roll.projectedTotal).toBe(72);
-		expect(result.planned?.projectedTotal).toBe(88);
-		expect(result.planned?.grossDelta).toBe(16);
+		expect(result.roll.projectedTotal).toBe(115);
+		expect(result.roll.captain).toEqual({
+			element: 1,
+			webName: "Player 1",
+			projection: 4,
+		});
+		expect(result.roll.remainingCaptain).toEqual({
+			element: 8,
+			webName: "Player 8",
+			projection: 8,
+		});
+		expect(result.planned?.projectedTotal).toBe(126);
+		expect(result.planned?.grossDelta).toBe(11);
+		expect(result.planned?.captain).toEqual({
+			element: 1,
+			webName: "Player 1",
+			projection: 4,
+		});
+		expect(result.planned?.remainingCaptain).toEqual({
+			element: 8,
+			webName: "Player 8",
+			projection: 8,
+		});
 		expect(result.planned?.notes).toContain(
-			"Bench Boost adds next-GW bench points only (single-GW chip).",
+			"Bench Boost scores all 15 players in GW18 only (single-GW chip); remaining gameweeks use the best XI.",
 		);
 	});
 
-	test("adds only 1x next-GW optimal captain bonus for Triple Captain on multi-GW horizons", () => {
+	test("decomposes Triple Captain into GW1 3x captain plus remaining-GW 2x captain without duplicating GW1 captaincy", () => {
 		const squad = makeMultiGwSquad({
-			// Best 1-GW captain (9.0) but weaker over 3 GWs (15.0).
+			// Best 1-GW captain (9.0), remaining 2 GWs = 6.0.
 			8: { points: 9.0, points3gw: 15.0 },
-			// Best 3-GW captain (18.0) but weaker in 1 GW (5.0).
+			// Best remaining-GW captain (13.0), weaker in GW1 (5.0).
 			13: { points: 5.0, points3gw: 18.0 },
 		});
 
-		// 3-GW Roll: 9 x 6 + 15 + 18 + 18 (3-GW captain) = 105.
-		// 3-GW Triple Captain: 105 + 9.0 (1x optimal 1-GW captain Player 8) = 114.
+		// Roll GW1: 9 x 2 + 9 + 5 + 9 (Player 8) = 41.
+		// Roll Remaining: 9 x 4 + 6 + 13 + 13 (Player 13) = 68.
+		// Roll Total: 41 + 68 = 109.
+		// Planned (TC) GW1: 9 x 2 + 9 + 5 + 2 x 9 (Player 8) = 50.
+		// Planned (TC) Remaining: 68.
+		// Planned Total: 50 + 68 = 118 -> grossDelta = +9.
 		const result = compareTransferScenarios({
 			...base,
 			squadRows: squad,
@@ -1236,31 +1276,52 @@ describe("multi-GW horizon projections and chip semantics", () => {
 		});
 
 		expect(result.effectiveHorizon).toBe(3);
-		expect(result.roll.projectedTotal).toBe(105);
-		expect(result.planned?.projectedTotal).toBe(114);
-		expect(result.planned?.grossDelta).toBe(9);
-		expect(result.planned?.captain).toEqual({
+		expect(result.roll.projectedTotal).toBe(109);
+		expect(result.roll.captain).toEqual({
+			element: 8,
+			webName: "Player 8",
+			projection: 9,
+		});
+		expect(result.roll.remainingCaptain).toEqual({
 			element: 13,
 			webName: "Player 13",
-			projection: 18,
+			projection: 13,
+		});
+		expect(result.planned?.projectedTotal).toBe(118);
+		expect(result.planned?.grossDelta).toBe(9);
+		expect(result.planned?.captain).toEqual({
+			element: 8,
+			webName: "Player 8",
+			projection: 9,
+		});
+		expect(result.planned?.remainingCaptain).toEqual({
+			element: 13,
+			webName: "Player 13",
+			projection: 13,
 		});
 		expect(result.planned?.notes).toContain(
-			"Triple Captain adds Player 8 (+9.0 xPts) for GW18 only (single-GW chip).",
+			"Triple Captain adds Player 8 (+9.0 xPts) in GW18 only (single-GW chip). Remaining gameweeks captain Player 13.",
 		);
 	});
 
-	test("names the next-GW Triple Captain explicitly when the multi-GW captain blanks next GW", () => {
+	test("benches a next-GW blanker in GW1 and captains them in remaining gameweeks under Triple Captain", () => {
 		const squad = makeMultiGwSquad({
-			// Player A (element 13): blanks next GW (0), best over 3 GWs (18).
+			// Player 13: blanks in GW1 (0), best over remaining 2 GWs (18).
 			13: {
 				points: 0,
 				points3gw: 18,
 				scheduledGws: [NEXT_GW + 1, NEXT_GW + 2],
 			},
-			// Player B (element 8): best next GW (9), weaker over 3 GWs (15).
+			// Player 8: best in GW1 (9), remaining 2 GWs = 6.
 			8: { points: 9, points3gw: 15 },
 		});
 
+		// Roll GW1: 10 x 2 + 9 + 9 (Player 8) = 38 (Player 13 benched on blank).
+		// Roll Remaining: 9 x 4 + 6 + 18 + 18 (Player 13) = 78.
+		// Roll Total: 38 + 78 = 116.
+		// Planned (TC) GW1: 10 x 2 + 9 + 2 x 9 (Player 8) = 47.
+		// Planned (TC) Remaining: 78.
+		// Planned Total: 47 + 78 = 125 -> grossDelta = +9.
 		const result = compareTransferScenarios({
 			...base,
 			squadRows: squad,
@@ -1270,14 +1331,42 @@ describe("multi-GW horizon projections and chip semantics", () => {
 		});
 
 		expect(result.effectiveHorizon).toBe(3);
+		expect(result.roll.projectedTotal).toBe(116);
+		expect(result.planned?.projectedTotal).toBe(125);
+		expect(result.planned?.grossDelta).toBe(9);
 		expect(result.planned?.captain).toEqual({
+			element: 8,
+			webName: "Player 8",
+			projection: 9,
+		});
+		expect(result.planned?.remainingCaptain).toEqual({
 			element: 13,
 			webName: "Player 13",
 			projection: 18,
 		});
 		expect(result.planned?.notes).toContain(
-			"Triple Captain adds Player 8 (+9.0 xPts) for GW18 only (single-GW chip).",
+			"Triple Captain adds Player 8 (+9.0 xPts) in GW18 only (single-GW chip). Remaining gameweeks captain Player 13.",
 		);
+	});
+
+	test("clamps negative synthetic remaining-GW deltas to zero in split chip scoring", () => {
+		const squad = makeMultiGwSquad({
+			8: { points: 6, points3gw: 5 },
+		});
+		// Player 8 has gw1 = 6, remaining = max(0, 5 - 6) = 0 (benched in remaining GWs).
+		// Roll GW1: 10 x 2 + 6 + 6 = 32. Roll Rem: 11 x 4 + 4 = 48. Total = 80.
+		// TC GW1: 10 x 2 + 6 + 12 = 38. TC Rem: 48. Total = 86 (+6).
+		const result = compareTransferScenarios({
+			...base,
+			squadRows: squad,
+			transfers: [],
+			chip: "3xc",
+			horizon: 3,
+		});
+
+		expect(result.roll.projectedTotal).toBe(80);
+		expect(result.planned?.projectedTotal).toBe(86);
+		expect(result.planned?.grossDelta).toBe(6);
 	});
 
 	test("falls back to 1-GW xPts or xGI with an explanatory note when multi-GW data is missing", () => {

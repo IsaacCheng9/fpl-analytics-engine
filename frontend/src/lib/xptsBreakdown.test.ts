@@ -2,7 +2,8 @@ import { describe, expect, test } from "vitest";
 import type { ExpectedPointsBreakdown } from "../api";
 import {
 	formatExpectedPointsBreakdown,
-	ZERO_EXPECTED_POINTS_BREAKDOWN,
+	NEGLIGIBLE_EXPECTED_POINTS_BREAKDOWN,
+	NO_PROJECTED_RETURNS_BREAKDOWN,
 } from "./xptsBreakdown";
 
 function makeBreakdown(
@@ -68,15 +69,22 @@ describe("formatExpectedPointsBreakdown", () => {
 		);
 	});
 
-	test("returns the blank or ruled-out message when every component rounds to 0.0", () => {
+	test("distinguishes all-zero returns from negligible sub-threshold projections", () => {
 		expect(formatExpectedPointsBreakdown(makeBreakdown())).toBe(
-			ZERO_EXPECTED_POINTS_BREAKDOWN,
+			NO_PROJECTED_RETURNS_BREAKDOWN,
 		);
 		expect(
 			formatExpectedPointsBreakdown(
 				makeBreakdown({ appearance: 0.04, conceded: -0.04 }),
 			),
-		).toBe("0.0 xPts (blank or ruled out)");
+		).toBe(NEGLIGIBLE_EXPECTED_POINTS_BREAKDOWN);
+		// Available player with tiny positive components (total 0.0399 xPts) must
+		// not be mislabelled as blank or ruled out.
+		expect(
+			formatExpectedPointsBreakdown(
+				makeBreakdown({ appearance: 0.03, saves: 0.0099 }),
+			),
+		).toBe("xPts breakdown: negligible (< 0.05 per component)");
 	});
 
 	test("ignores non-finite component values", () => {
