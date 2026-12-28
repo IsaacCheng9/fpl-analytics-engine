@@ -137,7 +137,7 @@ def filter_injured_absences(
     player_snapshots: pl.DataFrame | None,
     as_of_gw: int,
 ) -> pl.DataFrame:
-    """Drop historically injured zero-minute matches strictly point-in-time.
+    """Drop historically unavailable zero-minute matches strictly point-in-time.
 
     A row ``(element, round)`` with ``round <= as_of_gw`` and ``minutes == 0``
     is dropped only when the latest pre-deadline snapshot strictly preceding
@@ -157,7 +157,7 @@ def filter_injured_absences(
 
     Returns:
         ``history`` restricted to ``round <= as_of_gw`` with confirmed
-        pre-deadline injury absences (``minutes == 0``) removed.
+        pre-deadline unavailable absences (``minutes == 0``) removed.
     """
     if history.is_empty():
         return history
@@ -233,7 +233,7 @@ def _playing_time(
     Reuses :func:`form.compute_playing_time_blend` so ``projected_minutes``,
     ``p_appear``, and ``p_60`` share the exact same season-anchored recency
     blend and deterministic match ordering. When ``player_snapshots`` is
-    provided, confirmed pre-deadline injury absences are excluded from the
+    provided, confirmed pre-deadline unavailable absences are excluded from the
     playing-time series, falling back to the unfiltered estimate if all of a
     player's rows were filtered out.
     """
@@ -473,9 +473,9 @@ def compute_expected_points(
         include_breakdown: Include the 8 summed component columns
             (``BREAKDOWN_COMPONENTS``) whose sum equals ``expected_points``.
         player_snapshots: Optional archived player snapshots used to exclude
-            confirmed pre-deadline injury absences from playing-time estimates.
-            Only pass this when the caller also applies current availability
-            scaling.
+            confirmed pre-deadline unavailable absences from playing-time
+            estimates. Only pass this when the caller also applies current
+            availability scaling.
 
     Returns:
         One row per player in ``history`` with their ``fixtures`` count,
@@ -543,9 +543,9 @@ def compute_expected_points_horizons(
             :func:`form.compute_form_table` for ``(history, as_of_gw, window,
             prior)`` to avoid recomputation.
         player_snapshots: Optional archived player snapshots used to exclude
-            confirmed pre-deadline injury absences from playing-time estimates.
-            Only pass this when the caller also applies current availability
-            scaling.
+            confirmed pre-deadline unavailable absences from playing-time
+            estimates. Only pass this when the caller also applies current
+            availability scaling.
 
     Returns:
         Mapping from each horizon to its projected player table, or ``None``
@@ -758,8 +758,10 @@ def backtest_expected_points(
             previous season.
         fixture_snapshots: Optional archived per-gameweek fixtures.
         player_snapshots: Optional archived per-gameweek player context, which
-            supplies ``ep_next``, rules out unavailable players, and scales
-            doubtful players at 1 GW.
+            supplies ``ep_next``, excludes prior pre-deadline unavailable
+            absences from playing-time estimates for
+            ``available_expected_points``, rules out unavailable players, and
+            scales doubtful players at 1 GW.
 
     Returns:
         One row per player with ``BACKTEST_MIN_SEASON_MINUTES`` season minutes

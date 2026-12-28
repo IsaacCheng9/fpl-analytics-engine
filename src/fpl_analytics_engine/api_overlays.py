@@ -758,7 +758,7 @@ def _attach_expected_points(
 
     Pass ``live_players`` only for the live view. It moves transferred players
     to their current club unless both sides carry positive ``code`` values that
-    disagree, excludes confirmed prior pre-deadline injury absences from
+    disagree, excludes confirmed prior pre-deadline unavailable absences from
     playing-time estimates when ``player_snapshots`` is non-empty and the row
     carries usable current availability (retaining unfiltered playing time for
     players lacking current availability), rules out unavailable players to

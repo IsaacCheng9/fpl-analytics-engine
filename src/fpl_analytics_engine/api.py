@@ -914,7 +914,7 @@ def players_form(
     the next one managers can still plan for by default, so it skips a
     gameweek already in progress, or the one straight after an explicit
     ``as_of_gw``. Live availability rules out unavailable players, scales
-    doubtful ones, and excludes prior pre-deadline injury absences from
+    doubtful ones, and excludes prior pre-deadline unavailable absences from
     playing-time estimates only when ``as_of_gw`` is omitted.
     """
     _require_current_history(history)

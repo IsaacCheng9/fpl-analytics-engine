@@ -213,7 +213,7 @@ twice and blanks score zero. The API exposes `xPts/£m` and the eight-component
 Venue and club factors compare past xG with the league mean and shrink towards
 1.0 on small samples. Cards, own goals, and penalties saved or missed are left
 out. The live view covers the next gameweek managers can still plan for,
-excludes confirmed prior pre-deadline injury absences from playing-time
+excludes confirmed prior pre-deadline unavailable absences from playing-time
 estimates, zeroes unavailable players across all horizons, and scales doubtful
 players in the first gameweek of the horizon by `chance_of_playing_next_round`
 (defaulting to 50% when null).
@@ -257,10 +257,10 @@ seasons:
 
 The 2026-27 archive also holds FPL's own `ep_next` forecast. This comparison
 covers as-of GW6–15, the gameweeks where it was captured before the deadline.
-`ep_next` already reflects injury news, so the fair rival is xPts with
-confirmed prior pre-deadline injury absences filtered from playing-time
-estimates, unavailable players zeroed, and doubtful players scaled by their
-chance of playing from the same snapshot:
+`ep_next` already reflects injury and availability news, so the fair rival is
+xPts with confirmed prior pre-deadline unavailable absences filtered from
+playing-time estimates, unavailable players zeroed, and doubtful players scaled
+by their chance of playing from the same snapshot:
 
 | Signal | Rank Correlation | Top 11 Points | Defender-Attacker Pairs |
 | --- | ---: | ---: | ---: |
@@ -273,14 +273,14 @@ chance of playing from the same snapshot:
   interval +0.18 to +1.63), 0.077 in rank correlation (+0.046 to +0.112), and
   2.9 percentage points in defender-attacker pair accuracy (+1.6 to +4.2 pp,
   pooled across gameweeks), though ten gameweeks is a small sample
-- **Availability and injury filtering matter** – even without live availability,
-  the recency blend lifts raw xPts ahead of `ep_next` (0.320 vs 0.285), while
-  combining current availability scaling with pre-deadline injury-filtered
-  playing time lifts rank correlation further to 0.362 and pair accuracy to
-  65.7%
+- **Availability and absence filtering matter** – even without live
+  availability, the recency blend lifts raw xPts ahead of `ep_next` (0.320 vs
+  0.285), while combining current availability scaling with pre-deadline
+  unavailable-absence filtering on playing time lifts rank correlation further
+  to 0.362 and pair accuracy to 65.7%
 - **Venue and opponent add a little** – they raise projected xGI's rank
-  correlation with next-gameweek xGI by 0.008–0.010 in every season, and with
-  next-four-gameweek xGI by 0.001–0.004
+  correlation with next-gameweek xGI by 0.008–0.010 in all three complete
+  seasons, and with next-four-gameweek xGI by 0.001–0.004
 
 ### Defensive Contribution (DefCon)
 
@@ -321,7 +321,7 @@ error (ECE) measures whether a predicted 40% happens around 40% of the time.
 
 Cross-season priors helped early in 2026-27. Over GW1–10 (1,529 scored
 appearances), they lowered the calibrated Brier score from 0.1301 to 0.1279
-(-1.7%) and ECE from 0.0195 to 0.0189. That Brier score is 4.1% better than the
+(-1.7%) and ECE from 0.0195 to 0.0189. That Brier score is 4.2% better than the
 binary model's 0.1334.
 
 The venue adjustment sharpens the raw count model in both seasons, but most of
@@ -455,7 +455,7 @@ non-commercial use.
 | FDR and fixture strips in analytical views | That gameweek's snapshot, or the latest fixtures for seasons without snapshots | Yes, gaps in a snapshot archive show no FDR or fixtures |
 | Club and fixtures in player detail before a player's first archived gameweek | Live FPL data by default, or left blank when `as_of_gw` is set | Yes |
 | Prices and value ratios in player tables | Live FPL data by default, or the archived price when `as_of_gw` is set | Yes |
-| Expected points (`expected_points`, `expected_points_3gw`, `expected_points_5gw`, `expected_points_breakdown`) in player form and player detail | Archived stats for the next unlocked gameweek with live club and availability by default, or `as_of_gw + 1` from its fixture snapshot when set | Yes – live availability filters prior pre-deadline injury absences from playing-time estimates, zeroes unavailable players across all horizons, and scales doubtful players in the first gameweek of the horizon only when `as_of_gw` is omitted |
+| Expected points (`expected_points`, `expected_points_3gw`, `expected_points_5gw`, `expected_points_breakdown`) in player form and player detail | Archived stats for the next unlocked gameweek with live club and availability by default, or `as_of_gw + 1` from its fixture snapshot when set | Yes – live availability filters prior pre-deadline unavailable absences from playing-time estimates, zeroes unavailable players across all horizons, and scales doubtful players in the first gameweek of the horizon only when `as_of_gw` is omitted |
 | Ownership, availability, news, yellow cards, and set-piece duties | Live FPL data | No – always present-day |
 | Next gameweek and deadline | Live FPL data | No – always present-day |
 | Squad Inspection fixtures and club match counts | Latest archived fixtures | No |

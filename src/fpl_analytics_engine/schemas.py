@@ -173,7 +173,7 @@ class FormPlayer(PlayerContext):
         description=(
             "Expected FPL points summed over the player's fixtures in "
             "expected_points_gw, or 0 for a blank. Unless as_of_gw is set, "
-            "playing-time estimates exclude prior pre-deadline injury "
+            "playing-time estimates exclude prior pre-deadline unavailable "
             "absences, players ruled out by live availability score 0, and "
             "doubtful players ('d') are scaled by "
             "chance_of_playing_next_round / 100 (defaulting to 50% when null)."
@@ -513,8 +513,8 @@ class PlayerDetail(BaseModel):
             "expected_points_gw for the live season, or null for historical "
             "seasons, unknown fixtures, or players without history by "
             "as_of_gw. Unless as_of_gw is set, playing-time estimates exclude "
-            "prior pre-deadline injury absences, ruled-out players score 0, "
-            "and doubtful players ('d') are scaled by "
+            "prior pre-deadline unavailable absences, ruled-out players score "
+            "0, and doubtful players ('d') are scaled by "
             "chance_of_playing_next_round / 100 (defaulting to 50% when null)."
         ),
     )

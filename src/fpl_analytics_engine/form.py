@@ -798,7 +798,7 @@ def backtest_form_signals(
                 .alias("future_mpg"),
                 pl.col("future_points").fill_null(0),
                 # The projection without recent minutes, so the backtest shows
-                # what blending in the window's minutes adds.
+                # what the recency minutes blend adds.
                 (pl.col("est_xgi90") * pl.col("season_mpg") / 90).alias(
                     "projected_xgi_season_minutes"
                 ),
