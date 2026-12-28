@@ -7446,3 +7446,143 @@ def test_player_detail_attaches_expected_points_for_live_historical_and_archived
         "expected_points_breakdown",
     ):
         assert no_history[field] is None
+
+
+def test_live_api_applies_injury_filter_with_detail_parity_and_skips_historical(
+    points_client: TestClient,
+) -> None:
+    # P1 starts GW1-3 (90 mins) and misses GW4 injured (0 mins), then returns fit.
+    live_history = _expected_points_history().with_columns(
+        pl.lit("2026-27").alias("season"),
+        pl.when(pl.col("element") == 1).then(101).otherwise(102).alias("code"),
+        pl.when((pl.col("element") == 1) & (pl.col("round") == 4))
+        .then(0)
+        .otherwise(pl.col("minutes"))
+        .alias("minutes"),
+    )
+    snapshots = pl.DataFrame(
+        {
+            "as_of_gw": [3],
+            "ep_next_gw": [4],
+            "element": [1],
+            "status": ["i"],
+            "chance_of_playing_next_round": [0],
+        },
+        schema_overrides={"chance_of_playing_next_round": pl.Int64},
+    )
+    api.app.dependency_overrides[api.get_current_season] = lambda: "2026-27"
+    api.app.dependency_overrides[api.get_history] = lambda: live_history
+    api.app.dependency_overrides[api.get_all_seasons] = lambda: live_history
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: (
+        _expected_points_fixtures(5, 6, 7, 8, 9)
+    )
+    api.app.dependency_overrides[api.get_player_snapshots] = lambda: snapshots
+    api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame(
+        {
+            "id": [1, 2],
+            "code": [101, 102],
+            "web_name": ["P1", "P2"],
+            "element_type": [3, 3],
+            "team": [10, 20],
+            "status": ["a", "a"],
+            "chance_of_playing_next_round": [100, 100],
+        },
+        schema={
+            "id": pl.Int64,
+            "code": pl.Int64,
+            "web_name": pl.String,
+            "element_type": pl.Int64,
+            "team": pl.Int64,
+            "status": pl.String,
+            "chance_of_playing_next_round": pl.Int64,
+        },
+    )
+
+    live_form = next(
+        row
+        for row in points_client.get("/players/form", params={"window": 2}).json()
+        if row["element"] == 1
+    )
+    live_detail = points_client.get("/players/1", params={"window": 2}).json()
+    hist_form = next(
+        row
+        for row in points_client.get(
+            "/players/form", params={"window": 2, "as_of_gw": 4}
+        ).json()
+        if row["element"] == 1
+    )
+    hist_detail = points_client.get(
+        "/players/1", params={"window": 2, "as_of_gw": 4}
+    ).json()
+
+    # Exact parity between /players/form and /players/{element} in both modes.
+    for field in (
+        "expected_points_gw",
+        "expected_points",
+        "expected_points_3gw",
+        "expected_points_5gw",
+        "expected_points_breakdown",
+    ):
+        assert live_detail[field] == live_form[field]
+        assert hist_detail[field] == hist_form[field]
+
+    # Live xPts strips GW4 injured 0-min absence; historical as_of_gw=4 does not.
+    assert live_form["expected_points"] > hist_form["expected_points"]
+    assert live_form["expected_points_3gw"] > hist_form["expected_points_3gw"]
+    assert live_form["expected_points_5gw"] > hist_form["expected_points_5gw"]
+    # Form table's projected_minutes stays purely history-based across both modes.
+    assert live_form["projected_minutes"] == hist_form["projected_minutes"]
+
+
+def test_default_snapshot_cache_separates_live_and_explicit_same_gw(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    def offline_bootstrap() -> dict:
+        raise requests.ConnectionError("offline")
+
+    archive_root = _build_mid_season_archive(tmp_path, max_gw=12)
+    monkeypatch.setattr(api, "DATA_ROOT", archive_root)
+    monkeypatch.setattr(api.fpl_client, "get_fpl_bootstrap_live", offline_bootstrap)
+    _clear_all_api_caches()
+
+    try:
+        events = api._load_events()
+        _pin_api_clock(monkeypatch, _mid_season_clock(events))
+        assert not api.app.dependency_overrides
+
+        with TestClient(api.app) as default_client:
+            live_form = default_client.get("/players/form").json()
+            assert api._cached_expected_points_horizons.cache_info().misses == 1
+            hist_form = default_client.get(
+                "/players/form", params={"as_of_gw": 12}
+            ).json()
+            assert api._cached_expected_points_horizons.cache_info().misses == 2
+
+            live_by_el = {row["element"]: row for row in live_form}
+            hist_by_el = {row["element"]: row for row in hist_form}
+            # Both live and explicit as_of_gw=12 project GW13, with exact detail parity.
+            sample = next(
+                row for row in live_form if row["expected_points"] is not None
+            )
+            element = sample["element"]
+            assert live_by_el[element]["expected_points_gw"] == 13
+            assert hist_by_el[element]["expected_points_gw"] == 13
+
+            live_detail = default_client.get(f"/players/{element}").json()
+            hist_detail = default_client.get(
+                f"/players/{element}", params={"as_of_gw": 12}
+            ).json()
+            for field in (
+                "expected_points_gw",
+                "expected_points",
+                "expected_points_3gw",
+                "expected_points_5gw",
+                "expected_points_breakdown",
+            ):
+                assert live_detail[field] == live_by_el[element][field]
+                assert hist_detail[field] == hist_by_el[element][field]
+            assert api._cached_expected_points_horizons.cache_info().misses == 2
+            assert api._cached_expected_points_horizons.cache_info().hits == 2
+    finally:
+        _clear_all_api_caches()

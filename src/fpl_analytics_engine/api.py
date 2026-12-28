@@ -328,7 +328,7 @@ def _load_fixture_snapshots() -> pl.DataFrame:
     return data.load_fixture_snapshots(_current_data_dir())
 
 
-@lru_cache
+@_single_flight_lru_cache()
 def _load_player_snapshots() -> pl.DataFrame:
     """Load and cache historical player snapshots (empty if not captured)."""
     return data.load_player_snapshots(_current_data_dir())
@@ -768,6 +768,7 @@ def _cached_expected_points_horizons(
     window: int,
     use_live_fixtures: bool,
     live_teams_key: tuple[tuple[int, int | None], ...] | None,
+    filter_injured: bool = False,
 ) -> dict[int, pl.DataFrame | None]:
     """Cache deterministic 1/3/5-GW expected-points horizons for default snapshots.
 
@@ -801,6 +802,7 @@ def _cached_expected_points_horizons(
         if live_teams_key is not None
         else None
     )
+    player_snapshots = _load_player_snapshots() if filter_injured else None
     return expected_points.compute_expected_points_horizons(
         history,
         gw,
@@ -812,6 +814,7 @@ def _cached_expected_points_horizons(
         defcon_probabilities=defcon_probs,
         teams=live_teams,
         window=window,
+        player_snapshots=player_snapshots,
     )
 
 
@@ -829,11 +832,13 @@ def _attach_expected_points(
     element_codes: pl.DataFrame | None = None,
     form_table: pl.DataFrame | None = None,
     *,
+    player_snapshots: pl.DataFrame | None = None,
     use_default_fixtures: bool = False,
     use_live_fixtures: bool = True,
 ) -> pl.DataFrame:
     """Attach 1-GW breakdown and 1/3/5-GW expected points from ``target_gw``."""
     load_horizons = None
+    filter_injured = live_players is not None
     if use_default_fixtures and _using_default_snapshots(history, all_seasons, season):
 
         def _load_cached(
@@ -847,6 +852,7 @@ def _attach_expected_points(
                 window,
                 use_live_fixtures,
                 _live_teams_cache_key(live_teams),
+                filter_injured,
             )
 
         load_horizons = _load_cached
@@ -865,6 +871,7 @@ def _attach_expected_points(
         live_players=live_players,
         element_codes=element_codes,
         form_table=form_table,
+        player_snapshots=player_snapshots,
     )
 
 
@@ -873,6 +880,7 @@ def players_form(
     history: Annotated[pl.DataFrame, Depends(get_history)],
     fixtures_data: Annotated[pl.DataFrame, Depends(get_fixtures_data)],
     fixture_snapshots: Annotated[pl.DataFrame, Depends(get_fixture_snapshots)],
+    player_snapshots: Annotated[pl.DataFrame, Depends(get_player_snapshots)],
     teams: Annotated[pl.DataFrame, Depends(get_teams)],
     players: Annotated[pl.DataFrame, Depends(get_players_snapshot)],
     prior: Annotated[pl.DataFrame | None, Depends(get_prior_rates)],
@@ -900,8 +908,9 @@ def players_form(
     ``expected_points`` covers the gameweek in ``expected_points_gw``. That is
     the next one managers can still plan for by default, so it skips a
     gameweek already in progress, or the one straight after an explicit
-    ``as_of_gw``. Live availability rules out unavailable players and scales
-    doubtful ones only when ``as_of_gw`` is omitted.
+    ``as_of_gw``. Live availability rules out unavailable players, scales
+    doubtful ones, and excludes prior pre-deadline injury absences from
+    playing-time estimates only when ``as_of_gw`` is omitted.
     """
     _require_current_history(history)
     gw = _resolve_as_of_gw(history, as_of_gw)
@@ -932,6 +941,7 @@ def players_form(
         not app.dependency_overrides
         and fixtures_data is _load_fixtures()
         and (is_live or fixture_snapshots is _load_fixture_snapshots())
+        and (not is_live or player_snapshots is _load_player_snapshots())
     )
     flagged = _attach_expected_points(
         flagged,
@@ -948,6 +958,7 @@ def players_form(
         live_players=players if is_live else None,
         element_codes=element_codes,
         form_table=table,
+        player_snapshots=player_snapshots if is_live else None,
         use_default_fixtures=use_default_fixtures,
         use_live_fixtures=is_live,
     )
@@ -1531,6 +1542,7 @@ def player_detail(
     players: Annotated[pl.DataFrame, Depends(get_players_snapshot)],
     fixtures_data: Annotated[pl.DataFrame, Depends(get_fixtures_data)],
     fixture_snapshots: Annotated[pl.DataFrame, Depends(get_fixture_snapshots)],
+    player_snapshots: Annotated[pl.DataFrame, Depends(get_player_snapshots)],
     teams: Annotated[pl.DataFrame, Depends(get_teams)],
     load_season_teams: Annotated[SeasonTeamsLoader, Depends(get_season_teams_loader)],
     events: Annotated[pl.DataFrame, Depends(get_events)],
@@ -1731,6 +1743,7 @@ def player_detail(
             not app.dependency_overrides
             and fixtures_data is _load_fixtures()
             and (is_live or fixture_snapshots is _load_fixture_snapshots())
+            and (not is_live or player_snapshots is _load_player_snapshots())
         )
         ep_fixtures = (
             fixtures_data
@@ -1769,6 +1782,7 @@ def player_detail(
                 window,
                 live_players=players if is_live else None,
                 element_codes=_element_codes_from_history(history, gw),
+                player_snapshots=player_snapshots if is_live else None,
                 use_default_fixtures=use_default_fixtures,
                 use_live_fixtures=is_live,
             ).row(0, named=True)

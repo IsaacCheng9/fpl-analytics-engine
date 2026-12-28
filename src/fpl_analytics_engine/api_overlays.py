@@ -710,16 +710,19 @@ def _attach_expected_points(
     live_players: pl.DataFrame | None = None,
     element_codes: pl.DataFrame | None = None,
     form_table: pl.DataFrame | None = None,
+    player_snapshots: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
     """Attach 1-GW breakdown and 1/3/5-GW expected points from ``target_gw``.
 
     Pass ``live_players`` only for the live view. It moves transferred players
     to their current club unless both sides carry positive ``code`` values that
-    disagree, rules out unavailable players to zero across every horizon and
-    breakdown component, and scales doubtful players ('d') by their chance of
-    playing (defaulting to 50% when null) for 1-GW projections while
-    discounting only the GW1 contribution on 3-GW and 5-GW horizons. Any
-    horizon with no scheduled fixtures stays null.
+    disagree, excludes confirmed prior pre-deadline injury absences from
+    playing-time estimates when ``player_snapshots`` is non-empty, rules out
+    unavailable players to zero across every horizon and breakdown component,
+    and scales doubtful players ('d') by their chance of playing (defaulting to
+    50% when null) for 1-GW projections while discounting only the GW1
+    contribution on 3-GW and 5-GW horizons. Any horizon with no scheduled
+    fixtures stays null.
     """
     breakdown_dtype = pl.Struct(
         {name: pl.Float64 for name in expected_points.BREAKDOWN_COMPONENTS}
@@ -737,6 +740,13 @@ def _attach_expected_points(
             pl.lit(None, dtype=pl.Float64).alias("expected_points_5gw"),
         )
     live_teams = _extract_live_teams(live_players, element_codes)
+    effective_snapshots = (
+        player_snapshots
+        if live_players is not None
+        and player_snapshots is not None
+        and not player_snapshots.is_empty()
+        else None
+    )
     if load_horizons is not None:
         horizons = load_horizons(live_teams)
     else:
@@ -759,6 +769,7 @@ def _attach_expected_points(
             teams=live_teams,
             window=window,
             form_table=form_table,
+            player_snapshots=effective_snapshots,
         )
     ruled_out = (
         pl.lit(False) if live_players is None else expected_points.is_unavailable()
