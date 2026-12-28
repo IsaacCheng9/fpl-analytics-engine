@@ -212,3 +212,7 @@ data/**
 !data/
 !data/[0-9][0-9][0-9][0-9]-[0-9][0-9]/
 !data/[0-9][0-9][0-9][0-9]-[0-9][0-9]/*.parquet
+
+# Playwright E2E artefacts
+frontend/playwright-report/
+frontend/test-results/
