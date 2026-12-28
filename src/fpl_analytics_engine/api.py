@@ -104,9 +104,10 @@ CONTEXT_COLUMNS = [
     "window_mins_per_appearance",
     *FIXTURE_CONTEXT_COLUMNS,
 ]
-# The form backtest only needs expected stats and the previous season's rates,
-# so it reaches back further than the DefCon and club backtests.
-FORM_VALIDATION_START_SEASON = "2023-24"
+# Form, expected points, and club form backtests start in 2023-24, the first
+# season with full expected stats and per-fixture match context. Only DefCon
+# starts later, at DEFCON_START_SEASON (2025-26).
+VALIDATION_START_SEASON = "2023-24"
 # Columns returned by each endpoint, matching the response models in schemas.
 FORM_COLUMNS = [
     "element",
@@ -1019,15 +1020,16 @@ def _validation_history(
     history: pl.DataFrame,
     all_seasons: pl.DataFrame,
     current_season: str,
-    start_season: str = DEFCON_START_SEASON,
+    start_season: str = VALIDATION_START_SEASON,
 ) -> pl.DataFrame:
     """Return the history to backtest: the live season or an archived one.
 
     The live season keeps the preseason guard; an archived season is read from
     the cross-season snapshot so completed seasons can be validated in full.
-    Seasons before ``start_season`` are rejected. By default that is when
-    DefCon began, because the backfilled archives before it also lack the
-    per-fixture club columns the club backtest needs.
+    Seasons before ``start_season`` are rejected. By default that is
+    ``VALIDATION_START_SEASON`` (2023-24), when full expected stats and
+    per-fixture match context begin; DefCon validation passes
+    ``DEFCON_START_SEASON`` (2025-26).
     """
     if season is None or season == current_season:
         _require_current_history(history)
@@ -2371,9 +2373,7 @@ def _compute_form_validation(
     season: str | None,
 ) -> FormValidation:
     """Run the player form-signal backtest for one season."""
-    selected = _validation_history(
-        season, history, all_seasons, current_season, FORM_VALIDATION_START_SEASON
-    )
+    selected = _validation_history(season, history, all_seasons, current_season)
     prior = _resolve_prior_rates(all_seasons, season or current_season)
     scored = form.backtest_form_signals(selected, prior, window, horizon)
     return FormValidation(
@@ -2640,7 +2640,9 @@ def _compute_defcon_probability_validation(
     season: str | None,
 ) -> DefconProbabilityValidation:
     """Backtest the live model defaults and use bins only for reported calibration."""
-    selected = _validation_history(season, history, all_seasons, current_season)
+    selected = _validation_history(
+        season, history, all_seasons, current_season, DEFCON_START_SEASON
+    )
     prior = _resolve_prior_defcon(
         all_seasons,
         season or current_season,
