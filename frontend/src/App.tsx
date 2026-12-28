@@ -1,41 +1,27 @@
 import type { ColumnDef, SortingState } from "@tanstack/react-table";
-import {
-	lazy,
-	Suspense,
-	useCallback,
-	useEffect,
-	useMemo,
-	useRef,
-	useState,
-} from "react";
-import {
-	buildClubColumns,
-	buildDefconColumns,
-	buildDefconProbColumns,
-	buildFormColumns,
-	CLUB_HEAT_KEYS,
-	computeRanges,
-	DEFCON_HEAT_KEYS,
-	DEFCON_PROB_HEAT_KEYS,
-	FORM_HEAT_KEYS,
-	heatReferenceRows,
-} from "./columns";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { ActiveFilterChips } from "./components/ActiveFilterChips";
 import { DashboardFilterBar } from "./components/DashboardFilterBar";
+import { DashboardHeader } from "./components/DashboardHeader";
+import { DashboardModals } from "./components/DashboardModals";
 import { DataTable } from "./components/DataTable";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { FormScatter } from "./components/FormScatter";
+import {
+	PlayerRowActions,
+	playerRowClassName,
+	playerStickyClassName,
+} from "./components/PlayerRowActions";
 import { PlayerToolbar } from "./components/PlayerToolbar";
 import { PresentDayFilterNotice } from "./components/PresentDayFilterNotice";
 import { ReplacementBanner } from "./components/ReplacementBanner";
 import { SeasonStatus } from "./components/SeasonStatus";
-import {
-	type ReplacementRequest,
-	SquadInspection,
-} from "./components/SquadInspection";
+import { SquadInspection } from "./components/SquadInspection";
 import { ThemeToggle } from "./components/ThemeToggle";
-import type { PendingTransferRequest } from "./components/TransferPlanner";
+import { useCompareFlow } from "./hooks/useCompareFlow";
 import { useDashboardQueries } from "./hooks/useDashboardQueries";
+import { useDashboardTableData } from "./hooks/useDashboardTableData";
+import { useReplacementFlow } from "./hooks/useReplacementFlow";
 import { useTheme } from "./hooks/useTheme";
 import {
 	buildActiveFilterChips,
@@ -48,23 +34,7 @@ import {
 	seasonHasDefcon,
 	seasonHasMatchContext,
 } from "./lib/evidenceSeason";
-import {
-	computeBlockedClubs,
-	filterAttackingThreatCandidates,
-	filterBlockedClubPlayers,
-	filterMinMinutes,
-	filterOwnedPlayers,
-	filterPlayers,
-	filterShortlistedPlayers,
-	filterTransferCandidates,
-	formatPlayerCount,
-	presentDayFilterLabels,
-} from "./lib/filters";
-import {
-	defaultSellingPrice,
-	matchesReplacementPosition,
-	resolveReplacement,
-} from "./lib/replacement";
+import { formatPlayerCount, presentDayFilterLabels } from "./lib/filters";
 import { isSeasonOver, resolvePlanningGw } from "./lib/squadInsights";
 import { sortingFromParam, sortingToParam } from "./lib/tableSort";
 import {
@@ -90,14 +60,8 @@ import {
 	type FilterPreset,
 	isPlayerTab,
 	nailedMinMinutes,
-	POSITIONS,
-	parseOptionalInputNumber,
-	roundTo1Decimal,
-	SELLING_PRICE_MAX,
-	SELLING_PRICE_MIN,
 	type ShortlistablePlayer,
-	TAB_LABELS,
-	TABS,
+	type Tab,
 	type TransferFilters,
 	transferFiltersMatchDefault,
 	visibleAttackingThreatFiltersMatchDefault,
@@ -111,43 +75,15 @@ const ModelEvidence = lazy(() =>
 		default: m.ModelEvidence,
 	})),
 );
-const PlayerPanel = lazy(() =>
-	import("./components/PlayerPanel").then((m) => ({ default: m.PlayerPanel })),
-);
-const PlayerComparePanel = lazy(() =>
-	import("./components/PlayerComparePanel").then((m) => ({
-		default: m.PlayerComparePanel,
-	})),
-);
-
-function PanelFallback() {
-	return (
-		<div className="fixed inset-0 z-40 overflow-y-auto p-4">
-			<div className="fixed inset-0 bg-black/40 dark:bg-black/70" />
-			<div className="relative mx-auto mt-8 w-full max-w-4xl rounded-lg bg-white p-5 shadow-xl dark:border dark:border-zinc-800 dark:bg-zinc-900">
-				<p className="text-sm text-zinc-500 dark:text-zinc-400">Loading...</p>
-			</div>
-		</div>
-	);
-}
 
 export default function App() {
 	const { theme, setTheme } = useTheme();
 	const [tablePageSize, setTablePageSize] = useState(25);
 	const [showMoreFilters, setShowMoreFilters] = useState(false);
-	// Hold in-progress typing only; the applied selling price lives in the URL.
-	const [sellingPriceDraft, setSellingPriceDraft] = useState<string | null>(
-		null,
-	);
-	const [enforceClubLimit, setEnforceClubLimit] = useState(true);
-	const [pendingTransfer, setPendingTransfer] =
-		useState<PendingTransferRequest | null>(null);
-	const pendingTransferNonceRef = useRef(0);
+	const resetReplacementRef = useRef<() => void>(() => {});
 	const [urlState, setUrlState] = useUrlState((restored) => {
 		setFplTeamInput(restored.fplTeamId?.toString() ?? "");
-		setSellingPriceDraft(null);
-		setEnforceClubLimit(true);
-		setPendingTransfer(null);
+		resetReplacementRef.current();
 	});
 	const {
 		tab,
@@ -157,20 +93,11 @@ export default function App() {
 		minMinutes: minMinutesChoice,
 		minHitRate,
 		asOfGw,
-		selectedElement,
-		playerWindow,
-		playerSeason,
-		playerAsOfGw,
 		fplTeamId,
 		squadBank,
 		ownershipFilter,
 		showSquadView,
 		replaceElement,
-		sellPrice,
-		compareOpen,
-		compareLeftElement,
-		compareRightElement,
-		compareAsOfGw,
 		attackingMetrics,
 		attackingThreatFilters,
 		clubColumnVisibility,
@@ -197,13 +124,6 @@ export default function App() {
 		squadBank: setSquadBank,
 		ownershipFilter: setOwnershipFilter,
 		showSquadView: setShowSquadView,
-		replaceElement: setReplaceElement,
-		sellPrice: setSellPrice,
-		compareOpen: setCompareOpen,
-		compareLeftElement: setCompareLeftElement,
-		compareRightElement: setCompareRightElement,
-		compareWindow: setCompareWindow,
-		compareAsOfGw: setCompareAsOfGw,
 		attackingMetrics: setAttackingMetrics,
 		attackingThreatFilters: setAttackingThreatFilters,
 		clubColumnVisibility: setClubColumnGroups,
@@ -213,12 +133,7 @@ export default function App() {
 		evidenceSeason: setEvidenceSeasonChoice,
 		sort: setSort,
 	} = setUrlState;
-	function clearReplacingPlayer() {
-		setReplaceElement(null);
-		setSellPrice(null);
-		setSellingPriceDraft(null);
-		setEnforceClubLimit(true);
-	}
+
 	// The team ID input is a draft until imported, so it stays out of the URL.
 	const [fplTeamInput, setFplTeamInput] = useState(
 		urlState.fplTeamId?.toString() ?? "",
@@ -229,6 +144,11 @@ export default function App() {
 		DEFAULT_EXPECTED_POINTS_HORIZON,
 	);
 
+	const queries = useDashboardQueries(urlState, {
+		isReplacing: replaceElement !== null,
+		formHorizon,
+		expectedPointsHorizon,
+	});
 	const {
 		meta,
 		analyticsReady,
@@ -238,7 +158,6 @@ export default function App() {
 		gameweeksPlayed,
 		maxWindow,
 		windowSize,
-		effectiveCompareWindow,
 		minMinutes,
 		minGames,
 		isSquadViewActive,
@@ -246,14 +165,9 @@ export default function App() {
 		importedTeam,
 		teamImportIdentityError,
 		ownedElements,
-		ownedElementList,
 		ownedCount,
 		hasImportedTeam,
 		planningSquad,
-		formQuery,
-		defconQuery,
-		defconProbQuery,
-		clubQuery,
 		defconValidationQuery,
 		formValidationQuery,
 		clubValidationQuery,
@@ -261,19 +175,9 @@ export default function App() {
 		squadFormQuery,
 		squadCurrentContextQuery,
 		squadDefconProbabilityQuery,
-		compareFormQuery,
-		compareDefconQuery,
-		compareDefconProbabilityQuery,
-		compareClubQuery,
-		comparePlayerOptions,
-		compareOptionElements,
 		active,
 		teamOptions,
-	} = useDashboardQueries(urlState, {
-		isReplacing: replaceElement !== null,
-		formHorizon,
-		expectedPointsHorizon,
-	});
+	} = queries;
 	const { picks: squadPicks, bank: importedTeamBank } = planningSquad;
 	// DefCon scoring starts in 2025-26; earlier seasons still run form,
 	// expected points, and club backtests when match context is available.
@@ -285,65 +189,15 @@ export default function App() {
 		formValidationQuery,
 	];
 
-	// Resolve the outgoing player once the squad and live prices load, so a
-	// refreshed or shared URL restores replacement mode without a stale price.
-	const replacementRequest = useMemo(() => {
-		const pick = squadPicks.find((item) => item.element === replaceElement);
-		if (pick === undefined || squadCurrentContextQuery.isPending) {
-			return null;
-		}
-		return resolveReplacement({
-			pick,
-			current: squadCurrentContextQuery.data?.find(
-				(item) => item.element === replaceElement,
-			),
-			bank: squadBank ?? importedTeamBank ?? 0,
-			sellPrice,
-		});
-	}, [
-		replaceElement,
-		sellPrice,
-		squadPicks,
-		squadBank,
-		importedTeamBank,
-		squadCurrentContextQuery.data,
-		squadCurrentContextQuery.isPending,
-	]);
-	// Leave replacement mode when the filters stop describing it, or when the
-	// imported squad no longer contains the outgoing player.
-	const isReplacementAbandoned =
-		replaceElement !== null &&
-		(ownershipFilter !== "not-owned" ||
-			(hasImportedTeam &&
-				!squadPicks.some((item) => item.element === replaceElement)) ||
-			(replacementRequest !== null &&
-				!matchesReplacementPosition(replacementRequest, position)));
-	const replacingPlayer = isReplacementAbandoned ? null : replacementRequest;
-
-	useEffect(() => {
-		if (isReplacementAbandoned) {
-			setReplaceElement(null);
-			setSellPrice(null);
-		}
-	}, [isReplacementAbandoned, setReplaceElement, setSellPrice]);
+	const replacement = useReplacementFlow(urlState, setUrlState, queries);
+	const { replacingPlayer, clearReplacingPlayer } = replacement;
+	resetReplacementRef.current = replacement.resetTransientState;
 
 	useEffect(() => {
 		if (shortlist.length === 0 && showShortlistedOnly) {
 			setShowShortlistedOnly(false);
 		}
 	}, [shortlist.length, showShortlistedOnly, setShowShortlistedOnly]);
-
-	const prevFplTeamIdRef = useRef(fplTeamId);
-	useEffect(() => {
-		if (prevFplTeamIdRef.current !== fplTeamId) {
-			prevFplTeamIdRef.current = fplTeamId;
-			setPendingTransfer(null);
-		}
-	}, [fplTeamId]);
-
-	const handlePendingTransferHandled = useCallback(() => {
-		setPendingTransfer(null);
-	}, []);
 
 	useEffect(() => {
 		if (fplTeamId === null && ownershipFilter !== "all") {
@@ -365,93 +219,27 @@ export default function App() {
 		setSquadBank,
 	]);
 
-	// Include an outgoing squad player without form history in the compare
-	// combobox so Compare-from-Replace never silently drops them.
-	const effectiveComparePlayerOptions = useMemo(() => {
-		if (
-			replacingPlayer === null ||
-			compareOptionElements.has(replacingPlayer.element)
-		) {
-			return comparePlayerOptions;
-		}
-		const pick = squadPicks.find(
-			(item) => item.element === replacingPlayer.element,
-		);
-		const currentContext = squadCurrentContextQuery.data?.find(
-			(item) => item.element === replacingPlayer.element,
-		);
-		const fallbackOption = {
-			element: replacingPlayer.element,
-			web_name: replacingPlayer.webName,
-			position: replacingPlayer.position,
-			team_name: currentContext?.team_name ?? pick?.team_name ?? null,
-		};
-		return [...comparePlayerOptions, fallbackOption].sort((left, right) => {
-			const name = left.web_name.localeCompare(right.web_name);
-			return name !== 0
-				? name
-				: (left.team_name ?? "").localeCompare(right.team_name ?? "");
-		});
-	}, [
-		compareOptionElements,
-		comparePlayerOptions,
+	function closePlayerDetail() {
+		setSelectedElement(null);
+		setPlayerWindow(DEFAULT_PLAYER_WINDOW);
+		setPlayerSeason(DEFAULT_PLAYER_SEASON);
+		setPlayerAsOfGw(DEFAULT_PLAYER_AS_OF_GW);
+	}
+
+	function openPlayerDetail(element: number) {
+		setSelectedElement(element);
+		setPlayerWindow(DEFAULT_PLAYER_WINDOW);
+		setPlayerSeason(DEFAULT_PLAYER_SEASON);
+		setPlayerAsOfGw(DEFAULT_PLAYER_AS_OF_GW);
+	}
+
+	const compare = useCompareFlow(
+		urlState,
+		setUrlState,
+		queries,
 		replacingPlayer,
-		squadCurrentContextQuery.data,
-		squadPicks,
-	]);
-	const effectiveCompareOptionElements = useMemo(
-		() =>
-			new Set(effectiveComparePlayerOptions.map((player) => player.element)),
-		[effectiveComparePlayerOptions],
+		openPlayerDetail,
 	);
-
-	// Fill empty Compare sides only. A selected player can be missing from the
-	// options because they have no appearances by the Compare cutoff, so absence
-	// alone must not clear the selection; PlayerComparePanel clears unknown IDs
-	// once their detail returns 404.
-	useEffect(() => {
-		if (!compareOpen || comparePlayerOptions.length === 0) {
-			return;
-		}
-		const defaults = shortlist.length > 0 ? shortlist : ownedElementList;
-		const defaultElement = defaults.find((element) =>
-			effectiveCompareOptionElements.has(element),
-		);
-		setCompareLeftElement((current) => current ?? defaultElement ?? null);
-	}, [
-		compareOpen,
-		comparePlayerOptions.length,
-		effectiveCompareOptionElements,
-		ownedElementList,
-		shortlist,
-		setCompareLeftElement,
-	]);
-
-	useEffect(() => {
-		if (!compareOpen || comparePlayerOptions.length === 0) {
-			return;
-		}
-		setCompareRightElement((current) => {
-			if (current !== null && current !== compareLeftElement) {
-				return current;
-			}
-			const defaults = shortlist.length > 0 ? shortlist : ownedElementList;
-			const defaultElement = defaults.find(
-				(element) =>
-					element !== compareLeftElement &&
-					effectiveCompareOptionElements.has(element),
-			);
-			return defaultElement ?? null;
-		});
-	}, [
-		compareLeftElement,
-		compareOpen,
-		comparePlayerOptions.length,
-		effectiveCompareOptionElements,
-		ownedElementList,
-		shortlist,
-		setCompareRightElement,
-	]);
 
 	function updateTransferFilter<K extends keyof TransferFilters>(
 		filter: K,
@@ -532,7 +320,7 @@ export default function App() {
 		const budget =
 			replacingPlayer !== null
 				? (replacingPlayer.maxPrice ?? null)
-				: replaceElement !== null && !isReplacementAbandoned
+				: replaceElement !== null && !replacement.isReplacementAbandoned
 					? transferFilters.maxPrice
 					: null;
 		transfers.maxPrice = budget;
@@ -558,196 +346,14 @@ export default function App() {
 		);
 	}
 
-	function closePlayerDetail() {
-		setSelectedElement(null);
-		setPlayerWindow(DEFAULT_PLAYER_WINDOW);
-		setPlayerSeason(DEFAULT_PLAYER_SEASON);
-		setPlayerAsOfGw(DEFAULT_PLAYER_AS_OF_GW);
-	}
-
-	function openPlayerDetail(element: number) {
-		setSelectedElement(element);
-		setPlayerWindow(DEFAULT_PLAYER_WINDOW);
-		setPlayerSeason(DEFAULT_PLAYER_SEASON);
-		setPlayerAsOfGw(DEFAULT_PLAYER_AS_OF_GW);
-	}
-
-	function findReplacement(request: ReplacementRequest) {
-		setReplaceElement(request.element);
-		setSellPrice(null);
-		setSellingPriceDraft(null);
-		setEnforceClubLimit(true);
-		if (tab !== "form") {
-			setTab("form");
+	function handleSelectTab(value: Tab) {
+		// Each tab has different columns, so a sort does not carry over.
+		if (value !== tab) {
+			setTab(value);
 			setSort(null);
-		}
-		setShowSquadView(false);
-		const nextPosition = POSITIONS.find((value) => value === request.position);
-		setPosition(nextPosition ?? DEFAULT_POSITION);
-		setTransferFilters((current) => ({
-			...current,
-			maxPrice: request.maxPrice ?? null,
-		}));
-		setOwnershipFilter("not-owned");
-		setPlayerSearch(DEFAULT_PLAYER_SEARCH);
-		setTeamFilter(DEFAULT_TEAM_FILTER);
-		setShowShortlistedOnly(false);
-	}
-
-	function applySellingPrice(sellingPrice: number) {
-		if (replacingPlayer === null) {
-			return;
-		}
-		const nextMaxPrice = roundTo1Decimal(sellingPrice + replacingPlayer.bank);
-		setSellPrice(
-			sellingPrice === defaultSellingPrice(replacingPlayer)
-				? null
-				: sellingPrice,
-		);
-		setTransferFilters((current) => ({ ...current, maxPrice: nextMaxPrice }));
-	}
-
-	function handleSellingPriceChange(value: string) {
-		setSellingPriceDraft(value);
-		if (replacingPlayer === null) {
-			return;
-		}
-		const trimmed = value.trim();
-		if (trimmed === "") {
-			if (defaultSellingPrice(replacingPlayer) === undefined) {
-				setSellPrice(null);
-				setTransferFilters((current) => ({ ...current, maxPrice: null }));
+			if (!isPlayerTab(value)) {
+				clearReplacingPlayer();
 			}
-			return;
-		}
-		const parsed = parseOptionalInputNumber(trimmed, {
-			min: SELLING_PRICE_MIN,
-			max: SELLING_PRICE_MAX,
-		});
-		if (parsed === null) {
-			return;
-		}
-		applySellingPrice(roundTo1Decimal(parsed));
-	}
-
-	function handleSellingPriceBlur() {
-		// Drop the draft so the input shows the applied price again.
-		setSellingPriceDraft(null);
-		if (replacingPlayer === null || sellingPriceDraft === null) {
-			return;
-		}
-		const parsed = parseOptionalInputNumber(sellingPriceDraft.trim(), {
-			min: SELLING_PRICE_MIN,
-			max: SELLING_PRICE_MAX,
-		});
-		const next =
-			parsed === null
-				? defaultSellingPrice(replacingPlayer)
-				: roundTo1Decimal(parsed);
-		if (next !== undefined && next !== replacingPlayer.sellingPrice) {
-			applySellingPrice(next);
-		}
-	}
-
-	function handleResetSellingPrice() {
-		const sellingPrice =
-			replacingPlayer === null
-				? undefined
-				: defaultSellingPrice(replacingPlayer);
-		if (sellingPrice === undefined) {
-			return;
-		}
-		setSellingPriceDraft(null);
-		applySellingPrice(sellingPrice);
-	}
-
-	function returnToSquadView() {
-		setShowSquadView(true);
-		setShowShortlistedOnly(false);
-		setOwnershipFilter("all");
-		clearReplacingPlayer();
-	}
-
-	function planTransferFromReplace(inElement: number) {
-		if (replacingPlayer === null) {
-			return;
-		}
-		const sellingPriceOverride =
-			replacingPlayer.sellingPrice !== undefined &&
-			replacingPlayer.sellingPrice !== defaultSellingPrice(replacingPlayer)
-				? replacingPlayer.sellingPrice
-				: null;
-		pendingTransferNonceRef.current += 1;
-		setPendingTransfer({
-			outElement: replacingPlayer.element,
-			inElement,
-			sellingPriceOverride,
-			nonce: pendingTransferNonceRef.current,
-		});
-		returnToSquadView();
-	}
-
-	function openCompareWithPlayers(left: number, right: number) {
-		setCompareLeftElement(left);
-		setCompareRightElement(right);
-		setCompareWindow(windowSize);
-		setCompareAsOfGw(asOfGw);
-		setCompareOpen(true);
-	}
-
-	function openComparePanel() {
-		setCompareOpen(true);
-		setCompareWindow(windowSize);
-		setCompareAsOfGw(asOfGw);
-		const defaults = shortlist.length > 0 ? shortlist : ownedElementList;
-		if (defaults.length > 0) {
-			setCompareLeftElement((current) => current ?? defaults[0] ?? null);
-			setCompareRightElement((current) => current ?? defaults[1] ?? null);
-		}
-	}
-
-	function updateCompareLeft(element: number | null) {
-		setCompareLeftElement(element);
-		if (element !== null && element === compareRightElement) {
-			setCompareRightElement(null);
-		}
-	}
-
-	function updateCompareRight(element: number | null) {
-		setCompareRightElement(element);
-		if (element !== null && element === compareLeftElement) {
-			setCompareLeftElement(null);
-		}
-	}
-
-	function clearInvalidComparePlayer(side: "left" | "right") {
-		const other = side === "left" ? compareRightElement : compareLeftElement;
-		const defaults = shortlist.length > 0 ? shortlist : ownedElementList;
-		const replacement =
-			defaults.find(
-				(element) =>
-					element !== other && effectiveCompareOptionElements.has(element),
-			) ?? null;
-		if (side === "left") {
-			setCompareLeftElement(replacement);
-		} else {
-			setCompareRightElement(replacement);
-		}
-	}
-
-	function swapComparePlayers() {
-		setCompareLeftElement(compareRightElement);
-		setCompareRightElement(compareLeftElement);
-	}
-
-	function openPlayerFromCompare(element: number) {
-		setCompareOpen(false);
-		openPlayerDetail(element);
-		// Keep Compare's window and cutoff so Detail shows the same figures and
-		// reuses the cached response.
-		setPlayerWindow(effectiveCompareWindow);
-		if (compareAsOfGw !== asOfGw) {
-			setPlayerAsOfGw(compareAsOfGw ?? "latest");
 		}
 	}
 
@@ -776,245 +382,20 @@ export default function App() {
 		}));
 	}
 
-	const detailAsOfGw =
-		playerAsOfGw === "latest" ? null : (playerAsOfGw ?? asOfGw);
-	const hasPlayerSearch = playerSearch.trim() !== "";
 	const parsedFplTeamInput = Number(fplTeamInput);
 	const canImportFplTeam =
 		Number.isInteger(parsedFplTeamInput) && parsedFplTeamInput > 0;
 
-	const currentContextByElement = useMemo(
-		() =>
-			new Map(
-				(squadCurrentContextQuery.data ?? []).map((player) => [
-					player.element,
-					player,
-				]),
-			),
-		[squadCurrentContextQuery.data],
-	);
-	const currentPriceByElement = useMemo(
-		() =>
-			new Map(
-				(squadCurrentContextQuery.data ?? []).map((player) => [
-					player.element,
-					player.price,
-				]),
-			),
-		[squadCurrentContextQuery.data],
-	);
-	// In replacement mode, evaluate maxPrice against live market prices rather
-	// than historical point-in-time prices when asOfGw is in the past.
-	const replacementPriceByElement =
-		replacingPlayer !== null && currentPriceByElement.size > 0
-			? currentPriceByElement
-			: undefined;
-	const historicalReplacementPriceByElement =
-		asOfGw !== null ? replacementPriceByElement : undefined;
-
-	const formHeatRows = useMemo(
-		() => heatReferenceRows(formQuery.data ?? [], minMinutes, gameweeksPlayed),
-		[formQuery.data, minMinutes, gameweeksPlayed],
-	);
-	const defconHeatRows = useMemo(
-		() =>
-			heatReferenceRows(defconQuery.data ?? [], minMinutes, gameweeksPlayed),
-		[defconQuery.data, minMinutes, gameweeksPlayed],
-	);
-	const formColumns = useMemo(
-		() =>
-			buildFormColumns(
-				computeRanges(formHeatRows, FORM_HEAT_KEYS),
-				attackingMetrics,
-				historicalReplacementPriceByElement,
-			),
-		[formHeatRows, attackingMetrics, historicalReplacementPriceByElement],
-	);
-	const defconColumns = useMemo(
-		() =>
-			buildDefconColumns(
-				computeRanges(defconHeatRows, DEFCON_HEAT_KEYS),
-				historicalReplacementPriceByElement,
-			),
-		[defconHeatRows, historicalReplacementPriceByElement],
-	);
-	const defconProbColumns = useMemo(
-		() =>
-			buildDefconProbColumns(
-				computeRanges(defconProbQuery.data ?? [], DEFCON_PROB_HEAT_KEYS),
-				historicalReplacementPriceByElement,
-			),
-		[defconProbQuery.data, historicalReplacementPriceByElement],
-	);
-	const clubColumns = useMemo(
-		() =>
-			buildClubColumns(
-				computeRanges(clubQuery.data ?? [], CLUB_HEAT_KEYS),
-				clubColumnVisibility,
-			),
-		[clubQuery.data, clubColumnVisibility],
-	);
-
-	// Keep table pages stable when shortlist or ownership changes only affect styling.
-	const shortlistFilter = showShortlistedOnly ? shortlist : null;
-	const ownedFilter = ownershipFilter === "all" ? null : ownedElements;
-	const blockedClubs = useMemo(() => {
-		if (replacingPlayer === null) {
-			return [];
-		}
-		return computeBlockedClubs(
-			squadPicks,
-			replacingPlayer.element,
-			currentContextByElement,
-		);
-	}, [replacingPlayer, squadPicks, currentContextByElement]);
-	const activeBlockedClubs = useMemo(
-		() =>
-			replacingPlayer !== null && enforceClubLimit && blockedClubs.length > 0
-				? new Set(blockedClubs)
-				: null,
-		[replacingPlayer, enforceClubLimit, blockedClubs],
-	);
-	const visibleFormRows = useMemo(() => {
-		const players = filterPlayers(
-			filterMinMinutes(formQuery.data ?? [], minMinutes, playerSearch),
-			playerSearch,
-			teamFilter,
-			position,
-		);
-		const transfers = filterTransferCandidates(players, transferFilters, {
-			priceByElement: replacementPriceByElement,
-		});
-		const threats = filterAttackingThreatCandidates(
-			transfers,
-			attackingThreatFilters,
-			attackingMetrics,
-		);
-		const owned = ownedFilter
-			? filterOwnedPlayers(threats, ownedFilter, ownershipFilter)
-			: threats;
-		const clubAllowed = activeBlockedClubs
-			? filterBlockedClubPlayers(
-					owned,
-					activeBlockedClubs,
-					currentContextByElement,
-				)
-			: owned;
-		return filterShortlistedPlayers(
-			clubAllowed,
-			shortlistFilter ?? [],
-			shortlistFilter !== null,
-		);
-	}, [
-		formQuery.data,
-		minMinutes,
-		playerSearch,
-		teamFilter,
-		position,
-		transferFilters,
-		replacementPriceByElement,
-		attackingThreatFilters,
-		attackingMetrics,
-		ownedFilter,
-		ownershipFilter,
-		activeBlockedClubs,
-		currentContextByElement,
-		shortlistFilter,
-	]);
-	const visibleDefconRows = useMemo(() => {
-		// Searching for a player ignores the minutes and hit-rate floors so they
-		// always appear.
-		const players = filterPlayers(
-			filterMinMinutes(defconQuery.data ?? [], minMinutes, playerSearch),
-			playerSearch,
-			teamFilter,
-			position,
-		).filter(
-			(row) =>
-				hasPlayerSearch || (row.window_defcon_hit_rate ?? 0) >= minHitRate,
-		);
-		const transfers = filterTransferCandidates(players, transferFilters, {
-			priceByElement: replacementPriceByElement,
-		});
-		const owned = ownedFilter
-			? filterOwnedPlayers(transfers, ownedFilter, ownershipFilter)
-			: transfers;
-		const clubAllowed = activeBlockedClubs
-			? filterBlockedClubPlayers(
-					owned,
-					activeBlockedClubs,
-					currentContextByElement,
-				)
-			: owned;
-		return filterShortlistedPlayers(
-			clubAllowed,
-			shortlistFilter ?? [],
-			shortlistFilter !== null,
-		);
-	}, [
-		defconQuery.data,
-		minMinutes,
-		playerSearch,
-		teamFilter,
-		position,
-		hasPlayerSearch,
-		minHitRate,
-		transferFilters,
-		replacementPriceByElement,
-		ownedFilter,
-		ownershipFilter,
-		activeBlockedClubs,
-		currentContextByElement,
-		shortlistFilter,
-	]);
-	const visibleDefconProbRows = useMemo(() => {
-		// Searching for a player ignores the games floor so they always appear.
-		const players = filterPlayers(
-			defconProbQuery.data ?? [],
-			playerSearch,
-			teamFilter,
-			position,
-		).filter((row) => hasPlayerSearch || row.games >= minGames);
-		const transfers = filterTransferCandidates(players, transferFilters, {
-			priceByElement: replacementPriceByElement,
-		});
-		const owned = ownedFilter
-			? filterOwnedPlayers(transfers, ownedFilter, ownershipFilter)
-			: transfers;
-		const clubAllowed = activeBlockedClubs
-			? filterBlockedClubPlayers(
-					owned,
-					activeBlockedClubs,
-					currentContextByElement,
-				)
-			: owned;
-		return filterShortlistedPlayers(
-			clubAllowed,
-			shortlistFilter ?? [],
-			shortlistFilter !== null,
-		);
-	}, [
-		defconProbQuery.data,
-		playerSearch,
-		teamFilter,
-		position,
-		hasPlayerSearch,
-		minGames,
-		transferFilters,
-		replacementPriceByElement,
-		ownedFilter,
-		ownershipFilter,
-		activeBlockedClubs,
-		currentContextByElement,
-		shortlistFilter,
-	]);
-	const filteredClubs = useMemo(
-		() =>
-			(clubQuery.data ?? []).filter(
-				(row) => teamFilter === "" || row.team_name === teamFilter,
-			),
-		[clubQuery.data, teamFilter],
-	);
+	const {
+		formColumns,
+		defconColumns,
+		defconProbColumns,
+		clubColumns,
+		visibleFormRows,
+		visibleDefconRows,
+		visibleDefconProbRows,
+		filteredClubs,
+	} = useDashboardTableData(urlState, queries, replacement);
 
 	const enabledAttackingMetricCount =
 		Object.values(attackingMetrics).filter(Boolean).length;
@@ -1063,111 +444,29 @@ export default function App() {
 			: `Showing ${visiblePlayerRowCount} of ${formatPlayerCount(shortlist.length)} shortlisted`;
 
 	const shortlistSet = useMemo(() => new Set(shortlist), [shortlist]);
-	const playerRowClassName = (row: ShortlistablePlayer) => {
-		const isShortlisted = shortlistSet.has(row.element);
-		const isOwned = ownedElements.has(row.element);
-		if (isShortlisted && isOwned) {
-			return "bg-teal-50/60 dark:bg-teal-950/40";
-		}
-		if (isShortlisted) {
-			return "bg-amber-50/50 dark:bg-amber-950/35";
-		}
-		return isOwned ? "bg-sky-50/50 dark:bg-sky-950/35" : "";
-	};
-	const playerStickyClassName = (row: ShortlistablePlayer) => {
-		const isShortlisted = shortlistSet.has(row.element);
-		const isOwned = ownedElements.has(row.element);
-		if (isShortlisted && isOwned) {
-			return "bg-teal-50 group-hover:bg-teal-100/70 dark:bg-teal-950 dark:group-hover:bg-teal-900";
-		}
-		if (isShortlisted) {
-			return "bg-amber-50 group-hover:bg-amber-100/70 dark:bg-amber-950 dark:group-hover:bg-amber-900";
-		}
-		return isOwned
-			? "bg-sky-100 group-hover:bg-sky-100 dark:bg-sky-950 dark:group-hover:bg-sky-900"
-			: "bg-white group-hover:bg-zinc-50 dark:bg-zinc-900 dark:group-hover:bg-zinc-800";
-	};
-	const renderShortlistAction = (row: ShortlistablePlayer) => {
-		const isShortlisted = shortlistSet.has(row.element);
-		return (
-			<button
-				type="button"
-				aria-pressed={isShortlisted}
-				aria-label={
-					isShortlisted
-						? `Remove ${row.web_name} from shortlist`
-						: `Add ${row.web_name} to shortlist`
-				}
-				title={isShortlisted ? "Remove from shortlist" : "Add to shortlist"}
-				className={`flex h-7 w-7 items-center justify-center rounded-md border text-base leading-none ${
-					isShortlisted
-						? "border-amber-300 bg-amber-100 text-amber-700 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-300"
-						: "border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
-				}`}
-				onClick={(event) => {
-					event.stopPropagation();
-					toggleShortlist(row.element);
-				}}
-			>
-				<span aria-hidden="true">{isShortlisted ? "\u2605" : "\u2606"}</span>
-			</button>
-		);
-	};
-
 	const seasonOver = isSeasonOver(
 		resolvePlanningGw(meta.data?.next_gw, squadCurrentContextQuery.data ?? []),
 	);
 	const showCompareFromReplace =
 		isPlayerTab(tab) && !isSquadViewActive && replacingPlayer !== null;
 	const showPlanFromReplace =
-		showCompareFromReplace && !seasonOver && currentContextByElement.size > 0;
-	const renderPlayerRowActions = (row: ShortlistablePlayer) => {
-		const shortlistButton = renderShortlistAction(row);
-		if (
-			!showCompareFromReplace ||
-			replacingPlayer === null ||
-			row.element === replacingPlayer.element
-		) {
-			return shortlistButton;
-		}
-		const currentCandidate = currentContextByElement.get(row.element);
-		const canPlanCandidate =
-			!seasonOver &&
-			currentCandidate !== undefined &&
-			currentCandidate.position === replacingPlayer.position &&
-			!ownedElements.has(row.element);
-		return (
-			<div className="flex items-center gap-1.5">
-				{shortlistButton}
-				<button
-					type="button"
-					aria-label={`Compare ${replacingPlayer.webName} with ${row.web_name}`}
-					title={`Compare ${replacingPlayer.webName} vs ${row.web_name}`}
-					className="cursor-pointer rounded-md border border-sky-300 bg-sky-50 px-2 py-1 font-medium text-xs text-sky-800 hover:bg-sky-100 focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-sky-700 dark:bg-sky-950/60 dark:text-sky-200 dark:hover:bg-sky-950"
-					onClick={(event) => {
-						event.stopPropagation();
-						openCompareWithPlayers(replacingPlayer.element, row.element);
-					}}
-				>
-					Compare
-				</button>
-				{canPlanCandidate ? (
-					<button
-						type="button"
-						aria-label={`Plan transfer: ${replacingPlayer.webName} to ${row.web_name}`}
-						title={`Draft ${replacingPlayer.webName} -> ${row.web_name} in Transfer Planner`}
-						className="cursor-pointer rounded-md border border-emerald-300 bg-emerald-50 px-2 py-1 font-medium text-xs text-emerald-800 hover:bg-emerald-100 focus-visible:outline-2 focus-visible:outline-emerald-500 dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-200 dark:hover:bg-emerald-950"
-						onClick={(event) => {
-							event.stopPropagation();
-							planTransferFromReplace(row.element);
-						}}
-					>
-						Plan
-					</button>
-				) : null}
-			</div>
-		);
-	};
+		showCompareFromReplace &&
+		!seasonOver &&
+		replacement.currentContextByElement.size > 0;
+	const renderPlayerRowActions = (row: ShortlistablePlayer) => (
+		<PlayerRowActions
+			row={row}
+			isShortlisted={shortlistSet.has(row.element)}
+			showCompareFromReplace={showCompareFromReplace}
+			replacingPlayer={replacingPlayer}
+			seasonOver={seasonOver}
+			currentCandidate={replacement.currentContextByElement.get(row.element)}
+			isOwned={ownedElements.has(row.element)}
+			onToggleShortlist={toggleShortlist}
+			onCompare={compare.openCompareWithPlayers}
+			onPlanTransfer={replacement.planTransferFromReplace}
+		/>
+	);
 
 	const activeFilterChips = buildActiveFilterChips({
 		state: urlState,
@@ -1228,8 +527,12 @@ export default function App() {
 				onSortingChange={updateTableSorting}
 				columns={columns}
 				onRowClick={(row) => openPlayerDetail(row.element)}
-				rowClassName={playerRowClassName}
-				rowStickyClassName={playerStickyClassName}
+				rowClassName={(row) =>
+					playerRowClassName(row, shortlistSet, ownedElements)
+				}
+				rowStickyClassName={(row) =>
+					playerStickyClassName(row, shortlistSet, ownedElements)
+				}
 				renderRowActions={renderPlayerRowActions}
 				rowActionsWidth={
 					showPlanFromReplace ? 208 : showCompareFromReplace ? 144 : 48
@@ -1274,72 +577,13 @@ export default function App() {
 	return (
 		<div className="min-h-screen bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
 			<div className="app-shell mx-auto px-6 py-8">
-				<header className="mb-6">
-					<div className="flex items-start justify-between gap-4">
-						<h1 className="font-semibold text-2xl">FPL Analytics Engine</h1>
-						{themeToggle}
-					</div>
-					{/* Phones get a one-line summary so the table starts nearer the top. */}
-					<p className="mt-1 text-sm text-zinc-500 sm:hidden dark:text-zinc-400">
-						{tab === "evidence"
-							? "Backtested evidence, replayed with no look-ahead."
-							: `Point-in-time form as of GW ${asOfGw ?? latestGw}, with no look-ahead.`}
-					</p>
-					<p className="mt-1 hidden max-w-3xl text-sm text-zinc-500 sm:block dark:text-zinc-400">
-						{tab === "evidence" ? (
-							<>
-								Surfaces backtested evidence for the scouting signals by
-								replaying historic as-of gameweeks and scoring them against what
-								happened next, with no look-ahead.
-							</>
-						) : (
-							<>
-								Attacking Form ranks players by projected xGI per match – an
-								estimated underlying rate, pulled towards last season's, times
-								expected minutes. DefCon Form ranks recent hit rates, DefCon
-								Probability ranks the calibrated chance of a hit given 60+
-								minutes, and Club Form shows whose attack or defence has shifted
-								against its season baseline. Figures are point-in-time as of GW{" "}
-								{asOfGw ?? latestGw}: only matches up to and including that
-								gameweek are counted, with no look-ahead.
-							</>
-						)}
-					</p>
-				</header>
-
-				{/* Scroll the tabs sideways on narrow screens rather than widening the page;
-				    the padding keeps the focus rings from being clipped. */}
-				<div
-					role="tablist"
-					aria-label="Dashboard Views"
-					className="mb-4 flex gap-2 overflow-x-auto p-px"
-				>
-					{TABS.map((value) => (
-						<button
-							key={value}
-							type="button"
-							role="tab"
-							aria-selected={tab === value}
-							onClick={() => {
-								// Each tab has different columns, so a sort does not carry over.
-								if (value !== tab) {
-									setTab(value);
-									setSort(null);
-									if (!isPlayerTab(value)) {
-										clearReplacingPlayer();
-									}
-								}
-							}}
-							className={`shrink-0 whitespace-nowrap rounded-md px-3 py-1.5 font-medium text-sm ${
-								tab === value
-									? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-									: "bg-white text-zinc-700 ring-1 ring-zinc-200 hover:bg-zinc-50 dark:bg-zinc-900 dark:text-zinc-300 dark:ring-zinc-800 dark:hover:bg-zinc-800"
-							}`}
-						>
-							{TAB_LABELS[value]}
-						</button>
-					))}
-				</div>
+				<DashboardHeader
+					tab={tab}
+					asOfGw={asOfGw}
+					latestGw={latestGw}
+					themeToggle={themeToggle}
+					onSelectTab={handleSelectTab}
+				/>
 
 				<DashboardFilterBar
 					tab={tab}
@@ -1439,12 +683,12 @@ export default function App() {
 							setShowSquadView(false);
 							setShowShortlistedOnly(false);
 						}}
-						onOpenCompare={openComparePanel}
+						onOpenCompare={compare.openComparePanel}
 						onSelectAllPlayers={() => {
 							setShowSquadView(false);
 							setShowShortlistedOnly(false);
 						}}
-						onSelectSquadView={returnToSquadView}
+						onSelectSquadView={replacement.returnToSquadView}
 						onSelectShortlistView={() => {
 							setShowSquadView(false);
 							setShowShortlistedOnly(true);
@@ -1543,8 +787,10 @@ export default function App() {
 							importedBank={importedTeamBank}
 							bankOverride={squadBank}
 							onBankOverrideChange={setSquadBank}
-							pendingTransfer={pendingTransfer}
-							onPendingTransferHandled={handlePendingTransferHandled}
+							pendingTransfer={replacement.pendingTransfer}
+							onPendingTransferHandled={
+								replacement.handlePendingTransferHandled
+							}
 							loading={
 								fplTeamQuery.isPending ||
 								squadFormQuery.isPending ||
@@ -1575,7 +821,7 @@ export default function App() {
 								}
 							}}
 							onPlayerClick={openPlayerDetail}
-							onFindReplacement={findReplacement}
+							onFindReplacement={replacement.findReplacement}
 						/>
 					</div>
 				) : active?.isPending ? (
@@ -1608,21 +854,19 @@ export default function App() {
 							<ReplacementBanner
 								replacingPlayer={replacingPlayer}
 								sellingPriceInput={
-									sellingPriceDraft ??
+									replacement.sellingPriceDraft ??
 									replacingPlayer.sellingPrice?.toFixed(1) ??
 									""
 								}
 								activeMaxPrice={transferFilters.maxPrice}
-								blockedClubs={blockedClubs}
-								enforceClubLimit={enforceClubLimit}
+								blockedClubs={replacement.blockedClubs}
+								enforceClubLimit={replacement.enforceClubLimit}
 								asOfGw={asOfGw}
-								onSellingPriceChange={handleSellingPriceChange}
-								onSellingPriceBlur={handleSellingPriceBlur}
-								onResetSellingPrice={handleResetSellingPrice}
-								onToggleClubLimit={() =>
-									setEnforceClubLimit((current) => !current)
-								}
-								onBackToSquad={returnToSquadView}
+								onSellingPriceChange={replacement.handleSellingPriceChange}
+								onSellingPriceBlur={replacement.handleSellingPriceBlur}
+								onResetSellingPrice={replacement.handleResetSellingPrice}
+								onToggleClubLimit={replacement.toggleClubLimit}
+								onBackToSquad={replacement.returnToSquadView}
 								onDismiss={clearReplacingPlayer}
 							/>
 						) : null}
@@ -1672,92 +916,13 @@ export default function App() {
 				)}
 			</div>
 
-			{selectedElement !== null ? (
-				<ErrorBoundary
-					variant="modal"
-					resetKey={`player-${selectedElement}-${playerSeason ?? "live"}-${detailAsOfGw ?? "latest"}`}
-					title="Unable to load Player Detail"
-					onClose={closePlayerDetail}
-				>
-					<Suspense fallback={<PanelFallback />}>
-						<PlayerPanel
-							key={selectedElement}
-							element={selectedElement}
-							window={playerWindow}
-							season={playerSeason}
-							asOfGw={detailAsOfGw}
-							onWindowChange={setPlayerWindow}
-							onSeasonChange={setPlayerSeason}
-							onClose={closePlayerDetail}
-						/>
-					</Suspense>
-				</ErrorBoundary>
-			) : null}
-
-			{compareOpen ? (
-				<ErrorBoundary
-					variant="modal"
-					resetKey={`compare-${compareLeftElement ?? "none"}-${compareRightElement ?? "none"}-${compareAsOfGw ?? "latest"}`}
-					title="Unable to load Compare Players"
-					onClose={() => setCompareOpen(false)}
-				>
-					<Suspense fallback={<PanelFallback />}>
-						<PlayerComparePanel
-							playerOptions={effectiveComparePlayerOptions}
-							formPlayers={compareFormQuery.data ?? []}
-							defconPlayers={compareDefconQuery.data ?? []}
-							defconProbabilityPlayers={
-								compareDefconProbabilityQuery.data ?? []
-							}
-							clubForms={compareClubQuery.data ?? []}
-							contextLoading={
-								compareFormQuery.isPending ||
-								compareDefconQuery.isPending ||
-								compareDefconProbabilityQuery.isPending ||
-								compareClubQuery.isPending
-							}
-							contextError={
-								(compareFormQuery.isError &&
-									compareFormQuery.data === undefined) ||
-								(compareDefconQuery.isError &&
-									compareDefconQuery.data === undefined) ||
-								(compareDefconProbabilityQuery.isError &&
-									compareDefconProbabilityQuery.data === undefined) ||
-								(compareClubQuery.isError &&
-									compareClubQuery.data === undefined)
-							}
-							leftElement={compareLeftElement}
-							rightElement={compareRightElement}
-							window={effectiveCompareWindow}
-							asOfGw={compareAsOfGw}
-							latestGw={latestGw}
-							liveSeason={liveSeason}
-							onWindowChange={setCompareWindow}
-							onAsOfGwChange={setCompareAsOfGw}
-							onLeftChange={updateCompareLeft}
-							onRightChange={updateCompareRight}
-							onInvalidElement={clearInvalidComparePlayer}
-							onSwap={swapComparePlayers}
-							onOpenPlayer={openPlayerFromCompare}
-							onRetryContext={() => {
-								if (compareFormQuery.isError) {
-									void compareFormQuery.refetch();
-								}
-								if (compareDefconQuery.isError) {
-									void compareDefconQuery.refetch();
-								}
-								if (compareDefconProbabilityQuery.isError) {
-									void compareDefconProbabilityQuery.refetch();
-								}
-								if (compareClubQuery.isError) {
-									void compareClubQuery.refetch();
-								}
-							}}
-							onClose={() => setCompareOpen(false)}
-						/>
-					</Suspense>
-				</ErrorBoundary>
-			) : null}
+			<DashboardModals
+				urlState={urlState}
+				setUrlState={setUrlState}
+				queries={queries}
+				compare={compare}
+				onClosePlayerDetail={closePlayerDetail}
+			/>
 		</div>
 	);
 }
