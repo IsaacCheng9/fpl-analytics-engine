@@ -655,12 +655,26 @@ export function TransferPlanner({
 							draft.outElement === null
 								? undefined
 								: squadByElement.get(draft.outElement);
-						const incoming =
-							draft.inElement === null
-								? undefined
-								: currentByElement.get(draft.inElement);
 						const position =
 							outgoing === undefined ? null : playerPosition(outgoing);
+						const eligibleIncomingOptions =
+							outgoing === undefined
+								? []
+								: incomingOptions.filter(
+										(option) =>
+											option.position === position &&
+											!squadByElement.has(option.element) &&
+											!others.some(
+												(other) => other.inElement === option.element,
+											),
+									);
+						const incoming =
+							draft.inElement !== null &&
+							eligibleIncomingOptions.some(
+								(option) => option.element === draft.inElement,
+							)
+								? currentByElement.get(draft.inElement)
+								: undefined;
 						const defaultSell =
 							outgoing === undefined ? null : sellingPrice(outgoing);
 						const activeOverride = normaliseSellingPriceOverride(
@@ -697,14 +711,7 @@ export function TransferPlanner({
 										<PlayerCombobox
 											id={`${inputId}-in-${draft.id}`}
 											label={`In ${index + 1}`}
-											options={incomingOptions.filter(
-												(option) =>
-													option.position === position &&
-													!squadByElement.has(option.element) &&
-													!others.some(
-														(other) => other.inElement === option.element,
-													),
-											)}
+											options={eligibleIncomingOptions}
 											value={draft.inElement}
 											onChange={(element) =>
 												updateDraft(draft.id, { inElement: element })

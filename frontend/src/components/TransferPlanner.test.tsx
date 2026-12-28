@@ -1354,4 +1354,52 @@ describe("TransferPlanner multi-GW horizon toggle", () => {
 			),
 		).toBeInTheDocument();
 	});
+
+	test("omits stale Buy price when a restored incoming player is now owned in the squad", () => {
+		const key = "fpl-transfer-plan:stale-buy-test";
+		saveTransferPlan(key, {
+			drafts: [{ outElement: 8, inElement: 20 }],
+			chip: "none",
+			horizon: 1,
+		});
+		const fixtures = buildFixtures();
+		const starRow = makeRow({
+			element: 20,
+			webName: "Star",
+			position: "MID",
+			team: "Leeds",
+			price: 8.0,
+			points: 8,
+		});
+		const refreshedSquad = fixtures.squadRows.map((row) =>
+			row.pick.element === 9
+				? {
+						...starRow,
+						pick: { ...starRow.pick, squad_position: 9, is_starting: true },
+					}
+				: row,
+		);
+		render(
+			<TransferPlanner
+				squadRows={refreshedSquad}
+				currentPlayers={fixtures.currentPlayers}
+				formPlayers={fixtures.formPlayers}
+				bank={1.0}
+				freeTransfers={1}
+				nextGw={NEXT_GW}
+				storageKey={key}
+			/>,
+		);
+		const planner = within(
+			screen.getByRole("region", { name: "Transfer Planner" }),
+		);
+
+		expect(planner.getByRole("combobox", { name: "Out 1" })).toHaveValue(
+			"Player 8 - Club 8 - MID",
+		);
+		expect(planner.getByRole("combobox", { name: "In 1" })).toHaveValue("");
+		expect(planner.queryByText(/Buy /)).not.toBeInTheDocument();
+		expect(comparisonRow(planner, "Best XI xPts")).toEqual(["46.0", "-"]);
+		window.localStorage.removeItem(key);
+	});
 });

@@ -970,7 +970,7 @@ export function compareTransferScenarios({
 			);
 		} else {
 			notes.push(
-				`Triple Captain adds an extra next-GW captain bonus only (single-GW chip).${remSuffix}`,
+				`No eligible captain ${gwLabel}, so Triple Captain adds no bonus.${remSuffix}`,
 			);
 		}
 	} else if (isSingleGwChipOnMultiGw) {

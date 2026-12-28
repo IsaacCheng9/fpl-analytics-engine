@@ -1478,6 +1478,99 @@ describe("multi-GW horizon projections and chip semantics", () => {
 			"Next-GW expected points are unavailable, so the single-GW chip bonus is not added to the multi-GW total.",
 		);
 	});
+
+	test("handles a squad player without form during multi-GW split scoring", () => {
+		const squad = makeMultiGwSquad().map((row) =>
+			row.pick.element === 15 ? { ...row, form: undefined } : row,
+		);
+
+		// 14 players have gw1 = 2, rem = 4 (3gw = 6); element 15 has no form (0).
+		// Roll: GW1 = 11 x 2 + 2 = 24; Rem = 11 x 4 + 4 = 48; Total = 72.
+		// BB: GW1 = 14 x 2 + 0 + 2 = 30; Rem = 48; Total = 78 (+6 from 3 fit bench).
+		const result = compareTransferScenarios({
+			...base,
+			squadRows: squad,
+			transfers: [],
+			chip: "bboost",
+			horizon: 3,
+		});
+
+		expect(result.effectiveHorizon).toBe(3);
+		expect(result.roll.projectedTotal).toBe(72);
+		expect(result.planned?.projectedTotal).toBe(78);
+		expect(result.planned?.grossDelta).toBe(6);
+	});
+
+	test("reports no Triple Captain bonus when every squad player blanks next GW", () => {
+		const squad = makeMultiGwSquad(
+			Object.fromEntries(
+				Array.from({ length: 15 }, (_, index) => [
+					index + 1,
+					{
+						points: 0,
+						points3gw: 6,
+						scheduledGws: [NEXT_GW + 1, NEXT_GW + 2],
+					},
+				]),
+			),
+		);
+
+		// GW1: all 15 blank -> 0 total, captain null.
+		// Rem: 11 x 6 + 6 captain (Player 1) = 72.
+		const result = compareTransferScenarios({
+			...base,
+			squadRows: squad,
+			transfers: [],
+			chip: "3xc",
+			horizon: 3,
+		});
+
+		expect(result.effectiveHorizon).toBe(3);
+		expect(result.roll.projectedTotal).toBe(72);
+		expect(result.planned?.projectedTotal).toBe(72);
+		expect(result.planned?.grossDelta).toBe(0);
+		expect(result.planned?.captain).toBeNull();
+		expect(result.planned?.remainingCaptain).toEqual({
+			element: 1,
+			webName: "Player 1",
+			projection: 6,
+		});
+		expect(result.planned?.notes).toContain(
+			"No eligible captain in GW18, so Triple Captain adds no bonus. Remaining gameweeks captain Player 1.",
+		);
+	});
+
+	test("handles zero remaining-gameweek projections during split scoring", () => {
+		const squad = makeMultiGwSquad(
+			Object.fromEntries(
+				Array.from({ length: 15 }, (_, index) => [
+					index + 1,
+					{ points: 3, points3gw: 3 },
+				]),
+			),
+		);
+
+		// GW1: 11 x 3 + 3 = 36 (roll), 11 x 3 + 6 = 39 (3xc).
+		// Rem: all 15 have remaining = 0 -> total 0, remainingCaptain undefined.
+		const result = compareTransferScenarios({
+			...base,
+			squadRows: squad,
+			transfers: [],
+			chip: "3xc",
+			horizon: 3,
+		});
+
+		expect(result.effectiveHorizon).toBe(3);
+		expect(result.roll.projectedTotal).toBe(36);
+		expect(result.planned?.projectedTotal).toBe(39);
+		expect(result.planned?.grossDelta).toBe(3);
+		expect(result.planned?.captain).toEqual({
+			element: 1,
+			webName: "Player 1",
+			projection: 3,
+		});
+		expect(result.planned?.remainingCaptain).toBeUndefined();
+	});
 });
 
 test("prefers override, then exact selling price, then market price", () => {
