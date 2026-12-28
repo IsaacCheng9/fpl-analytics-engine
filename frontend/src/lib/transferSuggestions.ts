@@ -27,19 +27,11 @@ const FLOAT_EPSILON = 1e-9;
 const MIN_POINTS_NET_GAIN = 0.05;
 const MIN_XGI_NET_GAIN = 0.005;
 const MAX_ONE_TRANSFER_INCOMING_PER_OUT = 20;
-const MAX_TWO_TRANSFER_OUTGOING = 8;
 const MAX_TWO_TRANSFER_INCOMING_PRIMARY = 8;
 const MAX_TWO_TRANSFER_INCOMING_ENABLERS = 2;
 const MAX_TWO_TRANSFER_EVALUATIONS = 500;
 
 type PlayingPosition = "GK" | "DEF" | "MID" | "FWD";
-
-const POSITION_QUOTAS: readonly [PlayingPosition, number][] = [
-	["MID", 2],
-	["FWD", 2],
-	["DEF", 2],
-	["GK", 1],
-];
 
 export type TransferSuggestionCount = 1 | 2;
 
@@ -116,6 +108,14 @@ type PairCandidate = {
 	inB: IncomingCandidate;
 	proxyGain: number;
 	remainingBankTenths: number;
+	unavailableOutgoingCount: number;
+	doubtfulOutgoingCount: number;
+};
+
+type RankedSuggestion = {
+	suggestion: TransferSuggestion;
+	unavailableOutgoingCount: number;
+	doubtfulOutgoingCount: number;
 };
 
 function toTenths(price: number): number {
@@ -149,86 +149,32 @@ function getSellingPriceOverride(
 	return normaliseSellingPriceOverride(raw);
 }
 
-function compareReplaceability(
-	left: OutgoingCandidate,
-	right: OutgoingCandidate,
-): number {
-	if (left.isUnavailable !== right.isUnavailable) {
-		return left.isUnavailable ? -1 : 1;
+function findMinPriceTenths(
+	candidates: readonly IncomingCandidate[],
+): number | null {
+	let minPrice: number | null = null;
+	for (const candidate of candidates) {
+		if (minPrice === null || candidate.buyTenths < minPrice) {
+			minPrice = candidate.buyTenths;
+		}
 	}
-	if (left.isDoubtful !== right.isDoubtful) {
-		return left.isDoubtful ? -1 : 1;
-	}
-	const projDiff = left.projection - right.projection;
-	if (Math.abs(projDiff) > FLOAT_EPSILON) {
-		return projDiff;
-	}
-	if (left.sellTenths !== right.sellTenths) {
-		return right.sellTenths - left.sellTenths;
-	}
-	return left.element - right.element;
+	return minPrice;
 }
 
-// Select up to MAX_TWO_TRANSFER_OUTGOING replaceable squad players while
-// keeping positional diversity so bench fodder does not crowd out weak
-// starters in other lines.
-function selectTwoTransferOutgoingPool(
-	outgoingCandidates: readonly OutgoingCandidate[],
-): OutgoingCandidate[] {
-	if (outgoingCandidates.length <= MAX_TWO_TRANSFER_OUTGOING) {
-		return [...outgoingCandidates];
+function isSingleLegClubLegal(
+	clubCounts: ReadonlyMap<string, number>,
+	outA: OutgoingCandidate,
+	outB: OutgoingCandidate,
+	team: string | null,
+): boolean {
+	if (team === null) {
+		return true;
 	}
-	const sorted = [...outgoingCandidates].sort(compareReplaceability);
-	const selected: OutgoingCandidate[] = [];
-	const selectedIds = new Set<number>();
-	const posCounts: Record<PlayingPosition, number> = {
-		GK: 0,
-		DEF: 0,
-		MID: 0,
-		FWD: 0,
-	};
-
-	const addCandidate = (candidate: OutgoingCandidate) => {
-		if (
-			selectedIds.has(candidate.element) ||
-			selected.length >= MAX_TWO_TRANSFER_OUTGOING
-		) {
-			return;
-		}
-		selectedIds.add(candidate.element);
-		posCounts[candidate.position] += 1;
-		selected.push(candidate);
-	};
-
-	for (const candidate of sorted) {
-		if (!candidate.isUnavailable) {
-			break;
-		}
-		addCandidate(candidate);
-	}
-
-	for (const [position, quota] of POSITION_QUOTAS) {
-		for (const candidate of sorted) {
-			if (
-				posCounts[position] >= quota ||
-				selected.length >= MAX_TWO_TRANSFER_OUTGOING
-			) {
-				break;
-			}
-			if (candidate.position === position) {
-				addCandidate(candidate);
-			}
-		}
-	}
-
-	for (const candidate of sorted) {
-		if (selected.length >= MAX_TWO_TRANSFER_OUTGOING) {
-			break;
-		}
-		addCandidate(candidate);
-	}
-
-	return selected;
+	const countAfterOuts =
+		(clubCounts.get(team) ?? 0) -
+		(outA.team === team ? 1 : 0) -
+		(outB.team === team ? 1 : 0);
+	return countAfterOuts + 1 <= MAX_PLAYERS_PER_CLUB;
 }
 
 // Gather up to 10 incoming candidates for one leg of a 2-transfer pair:
@@ -304,10 +250,12 @@ function exceedsClubLimitAfterPair(
 	return checkTeam(inA.team) || (inB.team !== inA.team && checkTeam(inB.team));
 }
 
-function compareSuggestions(
-	left: TransferSuggestion,
-	right: TransferSuggestion,
+function compareRankedSuggestions(
+	leftEntry: RankedSuggestion,
+	rightEntry: RankedSuggestion,
 ): number {
+	const left = leftEntry.suggestion;
+	const right = rightEntry.suggestion;
 	const netDiff = right.netDelta - left.netDelta;
 	if (Math.abs(netDiff) > FLOAT_EPSILON) {
 		return netDiff;
@@ -319,6 +267,16 @@ function compareSuggestions(
 	const bankDiff = right.bankAfter - left.bankAfter;
 	if (Math.abs(bankDiff) > FLOAT_EPSILON) {
 		return bankDiff;
+	}
+	if (
+		leftEntry.unavailableOutgoingCount !== rightEntry.unavailableOutgoingCount
+	) {
+		return (
+			rightEntry.unavailableOutgoingCount - leftEntry.unavailableOutgoingCount
+		);
+	}
+	if (leftEntry.doubtfulOutgoingCount !== rightEntry.doubtfulOutgoingCount) {
+		return rightEntry.doubtfulOutgoingCount - leftEntry.doubtfulOutgoingCount;
 	}
 	const legCount = Math.min(left.legs.length, right.legs.length);
 	for (let index = 0; index < legCount; index += 1) {
@@ -540,7 +498,7 @@ export function suggestTransfers({
 
 	const evaluateMove = (
 		pairs: readonly [OutgoingCandidate, IncomingCandidate][],
-	): TransferSuggestion | null => {
+	): RankedSuggestion | null => {
 		const orderedPairs = [...pairs].sort(
 			([leftOut], [rightOut]) => leftOut.element - rightOut.element,
 		);
@@ -587,21 +545,34 @@ export function suggestTransfers({
 		const legs = orderedPairs.map(([outCandidate, inCandidate]) =>
 			toLeg(outCandidate, inCandidate),
 		);
+		let unavailableOutgoingCount = 0;
+		let doubtfulOutgoingCount = 0;
+		for (const [outCandidate] of orderedPairs) {
+			if (outCandidate.isUnavailable) {
+				unavailableOutgoingCount += 1;
+			} else if (outCandidate.isDoubtful) {
+				doubtfulOutgoingCount += 1;
+			}
+		}
 		return {
-			id: legs.map((leg) => `${leg.outElement}-${leg.inElement}`).join("|"),
-			legs,
-			metric: comparison.metric,
-			effectiveHorizon: comparison.effectiveHorizon,
-			grossDelta: planned.grossDelta,
-			hitCost: planned.hitCost,
-			netDelta: planned.netDelta,
-			bankAfter: planned.bank,
-			estimatedBudget: planned.estimatedBudget,
-			drafts,
+			suggestion: {
+				id: legs.map((leg) => `${leg.outElement}-${leg.inElement}`).join("|"),
+				legs,
+				metric: comparison.metric,
+				effectiveHorizon: comparison.effectiveHorizon,
+				grossDelta: planned.grossDelta,
+				hitCost: planned.hitCost,
+				netDelta: planned.netDelta,
+				bankAfter: planned.bank,
+				estimatedBudget: planned.estimatedBudget,
+				drafts,
+			},
+			unavailableOutgoingCount,
+			doubtfulOutgoingCount,
 		};
 	};
 
-	const suggestions: TransferSuggestion[] = [];
+	const rankedSuggestions: RankedSuggestion[] = [];
 
 	if (transferCount === 1) {
 		for (const outCandidate of outgoingCandidates) {
@@ -624,59 +595,56 @@ export function suggestTransfers({
 					continue;
 				}
 				evaluated += 1;
-				const suggestion = evaluateMove([[outCandidate, inCandidate]]);
-				if (suggestion !== null) {
-					suggestions.push(suggestion);
+				const ranked = evaluateMove([[outCandidate, inCandidate]]);
+				if (ranked !== null) {
+					rankedSuggestions.push(ranked);
 				}
 			}
 		}
-		suggestions.sort(compareSuggestions);
-		return suggestions.slice(0, limit);
-	}
-
-	const outgoingPool = selectTwoTransferOutgoingPool(outgoingCandidates);
-	const minPriceByPosition: Record<PlayingPosition, number | null> = {
-		GK: null,
-		DEF: null,
-		MID: null,
-		FWD: null,
-	};
-	for (const position of ["GK", "DEF", "MID", "FWD"] as const) {
-		let minPrice: number | null = null;
-		for (const candidate of eligibleByPosition[position]) {
-			if (minPrice === null || candidate.buyTenths < minPrice) {
-				minPrice = candidate.buyTenths;
-			}
-		}
-		minPriceByPosition[position] = minPrice;
+		rankedSuggestions.sort(compareRankedSuggestions);
+		return rankedSuggestions.slice(0, limit).map((entry) => entry.suggestion);
 	}
 
 	const pairCandidates: PairCandidate[] = [];
 	const seenPairKeys = new Set<string>();
 
-	for (let leftIndex = 0; leftIndex < outgoingPool.length; leftIndex += 1) {
+	for (
+		let leftIndex = 0;
+		leftIndex < outgoingCandidates.length;
+		leftIndex += 1
+	) {
 		for (
 			let rightIndex = leftIndex + 1;
-			rightIndex < outgoingPool.length;
+			rightIndex < outgoingCandidates.length;
 			rightIndex += 1
 		) {
-			const first = outgoingPool[leftIndex];
-			const second = outgoingPool[rightIndex];
+			const first = outgoingCandidates[leftIndex];
+			const second = outgoingCandidates[rightIndex];
 			const [outA, outB] =
 				first.element < second.element ? [first, second] : [second, first];
-			const minPriceA = minPriceByPosition[outA.position];
-			const minPriceB = minPriceByPosition[outB.position];
+			const combinedBudgetTenths =
+				bankTenths + outA.sellTenths + outB.sellTenths;
+
+			const eligibleA = eligibleByPosition[outA.position].filter((candidate) =>
+				isSingleLegClubLegal(clubCounts, outA, outB, candidate.team),
+			);
+			const samePosition = outA.position === outB.position;
+			const eligibleB = samePosition
+				? eligibleA
+				: eligibleByPosition[outB.position].filter((candidate) =>
+						isSingleLegClubLegal(clubCounts, outA, outB, candidate.team),
+					);
+			const minPriceA = findMinPriceTenths(eligibleA);
+			const minPriceB = samePosition
+				? minPriceA
+				: findMinPriceTenths(eligibleB);
 			if (minPriceA === null || minPriceB === null) {
 				continue;
 			}
-			const combinedBudgetTenths =
-				bankTenths + outA.sellTenths + outB.sellTenths;
 			if (minPriceA + minPriceB > combinedBudgetTenths) {
 				continue;
 			}
 
-			const eligibleA = eligibleByPosition[outA.position];
-			const eligibleB = eligibleByPosition[outB.position];
 			const topAffordableA =
 				eligibleA.find(
 					(candidate) =>
@@ -701,7 +669,11 @@ export function suggestTransfers({
 				topAffordableA?.buyTenths ?? null,
 			);
 
-			const samePosition = outA.position === outB.position;
+			const unavailableOutgoingCount =
+				(outA.isUnavailable ? 1 : 0) + (outB.isUnavailable ? 1 : 0);
+			const doubtfulOutgoingCount =
+				(outA.isDoubtful ? 1 : 0) + (outB.isDoubtful ? 1 : 0);
+
 			for (const inA of poolA) {
 				for (const inB of poolB) {
 					if (inA.element === inB.element) {
@@ -739,6 +711,8 @@ export function suggestTransfers({
 						inB,
 						proxyGain,
 						remainingBankTenths: combinedBudgetTenths - spendTenths,
+						unavailableOutgoingCount,
+						doubtfulOutgoingCount,
 					});
 				}
 			}
@@ -752,6 +726,12 @@ export function suggestTransfers({
 		}
 		if (left.remainingBankTenths !== right.remainingBankTenths) {
 			return right.remainingBankTenths - left.remainingBankTenths;
+		}
+		if (left.unavailableOutgoingCount !== right.unavailableOutgoingCount) {
+			return right.unavailableOutgoingCount - left.unavailableOutgoingCount;
+		}
+		if (left.doubtfulOutgoingCount !== right.doubtfulOutgoingCount) {
+			return right.doubtfulOutgoingCount - left.doubtfulOutgoingCount;
 		}
 		if (left.outA.element !== right.outA.element) {
 			return left.outA.element - right.outA.element;
@@ -771,15 +751,15 @@ export function suggestTransfers({
 	);
 	for (let index = 0; index < evalCount; index += 1) {
 		const pair = pairCandidates[index];
-		const suggestion = evaluateMove([
+		const ranked = evaluateMove([
 			[pair.outA, pair.inA],
 			[pair.outB, pair.inB],
 		]);
-		if (suggestion !== null) {
-			suggestions.push(suggestion);
+		if (ranked !== null) {
+			rankedSuggestions.push(ranked);
 		}
 	}
 
-	suggestions.sort(compareSuggestions);
-	return suggestions.slice(0, limit);
+	rankedSuggestions.sort(compareRankedSuggestions);
+	return rankedSuggestions.slice(0, limit).map((entry) => entry.suggestion);
 }

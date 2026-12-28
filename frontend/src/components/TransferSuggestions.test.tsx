@@ -24,6 +24,7 @@ type PlayerSpec = {
 	points?: number | null;
 	points3gw?: number | null;
 	points5gw?: number | null;
+	xgi?: number | null;
 };
 
 function makeRow(spec: PlayerSpec): SquadInsightRow {
@@ -37,6 +38,7 @@ function makeRow(spec: PlayerSpec): SquadInsightRow {
 		points = 3.0,
 		points3gw,
 		points5gw,
+		xgi = 0.3,
 	} = spec;
 	const identity = {
 		element,
@@ -69,7 +71,7 @@ function makeRow(spec: PlayerSpec): SquadInsightRow {
 			expected_points_gw: points === null ? null : NEXT_GW,
 			...(points3gw !== undefined ? { expected_points_3gw: points3gw } : {}),
 			...(points5gw !== undefined ? { expected_points_5gw: points5gw } : {}),
-			projected_xgi: 0.3,
+			projected_xgi: xgi,
 		} as FormPlayer,
 	};
 }
@@ -234,6 +236,64 @@ describe("TransferSuggestions", () => {
 		expect(
 			screen.getByText(
 				"No budget-valid transfer improves net xPts over this horizon.",
+			),
+		).toBeInTheDocument();
+	});
+
+	test("renders 2-decimal xGI badges and ranking label when expected points are unavailable", () => {
+		const squadRows = POSITIONS.map((position, index) =>
+			makeRow({
+				element: index + 1,
+				position,
+				points: null,
+				xgi: 0.25,
+			}),
+		);
+		const market = [
+			...squadRows,
+			makeRow({
+				element: 20,
+				webName: "XgiStar",
+				position: "MID",
+				team: "Leeds",
+				price: 7.5,
+				points: null,
+				xgi: 0.95,
+			}),
+		];
+
+		render(
+			<TransferSuggestions
+				squadRows={squadRows}
+				currentPlayers={market.flatMap((row) =>
+					row.current ? [row.current] : [],
+				)}
+				formPlayers={market.flatMap((row) => (row.form ? [row.form] : []))}
+				bank={1.0}
+				freeTransfers={1}
+				nextGw={NEXT_GW}
+				chip="none"
+				horizon={1}
+				onLoadSuggestion={vi.fn()}
+			/>,
+		);
+
+		fireEvent.click(screen.getByRole("button", { name: "Suggest Transfers" }));
+
+		expect(screen.getByText("Ranked by 1-GW Net xGI")).toBeInTheDocument();
+		const list = screen.getByRole("list", { name: "Suggested transfers" });
+		const firstItem = within(list).getAllByRole("listitem")[0];
+		expect(firstItem).toHaveTextContent("XgiStar");
+		// Replacing a 0.25 xGI MID with 0.95 xGI XgiStar (who also becomes captain):
+		// (0.95 - 0.25) + (0.95 - 0.25) = +1.40 xGI.
+		expect(firstItem).toHaveTextContent("+1.40 xGI");
+
+		// Switching to 2 Transfers on 1 FT filters hit-incurring xGI moves and shows
+		// the xGI empty state.
+		fireEvent.click(screen.getByRole("button", { name: "2 Transfers" }));
+		expect(
+			screen.getByText(
+				"No budget-valid 2-transfer move improves net xGI over this horizon.",
 			),
 		).toBeInTheDocument();
 	});

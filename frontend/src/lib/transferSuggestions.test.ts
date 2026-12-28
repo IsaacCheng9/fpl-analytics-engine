@@ -731,4 +731,631 @@ describe("suggestTransfers", () => {
 		expect(twoTransfers).toHaveLength(5);
 		expect(twoTransfers[0].netDelta).toBeGreaterThan(oneTransfer[0].netDelta);
 	});
+
+	test("finds 2-transfer downgrade-to-upgrade from an expensive starter on a realistic 15-player squad", () => {
+		const squadRows = makeSquad({
+			1: { webName: "Raya", price: 5.5, sell: 5.5, points: 4.0 },
+			2: { webName: "Ward", price: 4.0, sell: 4.0, points: 0.5 },
+			3: { webName: "Gabriel", price: 6.0, sell: 6.0, points: 4.4 },
+			4: { webName: "Gvardiol", price: 6.0, sell: 6.0, points: 4.2 },
+			5: { webName: "Robinson", price: 4.8, sell: 4.8, points: 4.0 },
+			6: { webName: "THB", price: 4.0, sell: 4.0, points: 1.5 },
+			7: { webName: "Faes", price: 4.0, sell: 4.0, points: 1.5 },
+			8: { webName: "Salah", price: 13.0, sell: 13.0, points: 8.0 },
+			9: { webName: "Palmer", price: 10.5, sell: 10.5, points: 6.8 },
+			10: { webName: "Saka", price: 10.0, sell: 10.0, points: 5.2 },
+			11: { webName: "Rogers", price: 5.5, sell: 5.5, points: 3.8 },
+			12: { webName: "Winks", price: 4.5, sell: 4.5, points: 1.8 },
+			13: { webName: "Watkins", price: 9.0, sell: 9.0, points: 6.5 },
+			14: { webName: "Solanke", price: 7.5, sell: 7.5, points: 6.0 },
+			15: { webName: "Joao Pedro", price: 5.5, sell: 5.5, points: 2.2 },
+		});
+		// Include 10 mid-priced MIDs above the 4.5m enabler so the enabler pass
+		// is exercised alongside the full 15-player outgoing pool.
+		const fillerMids = Array.from({ length: 10 }, (_, index) =>
+			makeRow(30 + index, {
+				webName: `MidFiller${index}`,
+				position: "MID",
+				team: `MarketClub ${index}`,
+				price: 6.5 + (index % 3) * 0.5,
+				points: 3.8 + index * 0.05,
+			}),
+		);
+		const extras = [
+			...fillerMids,
+			makeRow(50, {
+				webName: "EnablerMid",
+				position: "MID",
+				team: "Ipswich",
+				price: 4.5,
+				points: 2.0,
+			}),
+			makeRow(51, {
+				webName: "Haaland",
+				position: "FWD",
+				team: "Man City",
+				price: 15.0,
+				points: 10.5,
+			}),
+		];
+		const market = toMarket(squadRows, extras);
+
+		const suggestions = suggestTransfers({
+			...market,
+			bank: 4.0,
+			freeTransfers: 2,
+			nextGw: NEXT_GW,
+			transferCount: 2,
+		});
+
+		expect(suggestions.length).toBeGreaterThan(0);
+		expect(
+			suggestions[0].legs.map((leg) => [leg.outElement, leg.inElement]),
+		).toEqual([
+			[10, 50],
+			[15, 51],
+		]);
+		expect(suggestions[0].bankAfter).toBe(0);
+		expect(suggestions[0].hitCost).toBe(0);
+
+		const currentByElement = new Map(
+			market.currentPlayers.map((player) => [player.element, player]),
+		);
+		const formByElement = new Map(
+			market.formPlayers.map((player) => [player.element, player]),
+		);
+		const comparison = compareTransferScenarios({
+			squadRows,
+			transfers: resolveTransfers(
+				suggestions[0].drafts,
+				squadRows,
+				currentByElement,
+				formByElement,
+			),
+			bank: 4.0,
+			freeTransfers: 2,
+			nextGw: NEXT_GW,
+		});
+		expect(suggestions[0].netDelta).toBeCloseTo(
+			comparison.planned?.netDelta ?? 0,
+			9,
+		);
+	});
+
+	test("enforces 2-transfer club limits before slicing, blocks +2 breaches, and allows cross-position club-slot swaps", () => {
+		// (a) Maxed-out club occupying top 10 MID slots still yields legal rank #11 target.
+		const maxedSquad = makeSquad(
+			{
+				1: { team: "Arsenal", price: 5.5, sell: 5.5, points: 8.0 },
+				3: { team: "Arsenal", price: 6.0, sell: 6.0, points: 8.0 },
+				14: { team: "Arsenal", price: 8.0, sell: 8.0, points: 8.0 },
+				4: { team: "Brighton", price: 6.0, sell: 6.0, points: 2.0 },
+				8: { team: "Chelsea", price: 7.0, sell: 7.0, points: 2.0 },
+			},
+			{ price: 6.0, sell: 6.0, points: 4.0 },
+		);
+		const blockedArsenalMids = Array.from({ length: 10 }, (_, index) =>
+			makeRow(30 + index, {
+				webName: `ArsenalMid${index}`,
+				position: "MID",
+				team: "Arsenal",
+				price: 7.0,
+				points: 9.0 - index * 0.1,
+			}),
+		);
+		const maxedExtras = [
+			...blockedArsenalMids,
+			makeRow(40, {
+				webName: "LegalRank11Mid",
+				position: "MID",
+				team: "Fulham",
+				price: 7.0,
+				points: 7.0,
+			}),
+			makeRow(41, {
+				webName: "LegalDefUpgrade",
+				position: "DEF",
+				team: "Wolves",
+				price: 6.0,
+				points: 6.0,
+			}),
+		];
+		const maxedSuggestions = suggestTransfers({
+			...toMarket(maxedSquad, maxedExtras),
+			bank: 1.0,
+			freeTransfers: 2,
+			nextGw: NEXT_GW,
+			transferCount: 2,
+		});
+		expect(maxedSuggestions.length).toBeGreaterThan(0);
+		expect(
+			maxedSuggestions[0].legs.map((leg) => [leg.outElement, leg.inElement]),
+		).toEqual([
+			[4, 41],
+			[8, 40],
+		]);
+
+		// (b) Block a 4th player from the same club when both legs buy from that club.
+		const twoClubSquad = makeSquad(
+			{
+				3: { team: "Liverpool", price: 6.0, sell: 6.0, points: 4.5 },
+				4: { team: "Liverpool", price: 6.0, sell: 6.0, points: 4.5 },
+				8: { team: "Chelsea", price: 7.0, sell: 7.0, points: 2.0 },
+				13: { team: "Brentford", price: 7.0, sell: 7.0, points: 2.0 },
+			},
+			{ price: 7.0, sell: 7.0, points: 4.5 },
+		);
+		const twoClubExtras = [
+			makeRow(50, {
+				webName: "LiverpoolMid",
+				position: "MID",
+				team: "Liverpool",
+				price: 7.0,
+				points: 8.5,
+			}),
+			makeRow(51, {
+				webName: "LiverpoolFwd",
+				position: "FWD",
+				team: "Liverpool",
+				price: 7.0,
+				points: 8.6,
+			}),
+			makeRow(52, {
+				webName: "FulhamMid",
+				position: "MID",
+				team: "Fulham",
+				price: 7.0,
+				points: 7.0,
+			}),
+			makeRow(53, {
+				webName: "WolvesFwd",
+				position: "FWD",
+				team: "Wolves",
+				price: 7.0,
+				points: 6.5,
+			}),
+		];
+		const twoClubSuggestions = suggestTransfers({
+			...toMarket(twoClubSquad, twoClubExtras),
+			bank: 1.0,
+			freeTransfers: 2,
+			nextGw: NEXT_GW,
+			transferCount: 2,
+			limit: 10,
+		});
+		expect(twoClubSuggestions.length).toBeGreaterThan(0);
+		for (const item of twoClubSuggestions) {
+			const incomingIds = item.legs.map((leg) => leg.inElement);
+			expect(incomingIds.includes(50) && incomingIds.includes(51)).toBe(false);
+		}
+		expect(
+			twoClubSuggestions[0].legs.map((leg) => [leg.outElement, leg.inElement]),
+		).toEqual([
+			[8, 52],
+			[13, 51],
+		]);
+
+		// (c) Allow a cross-position club-slot swap: selling Arsenal DEF frees a
+		// slot so the other leg can bring in an Arsenal MID.
+		const swapSquad = makeSquad({
+			3: { team: "Arsenal", price: 6.0, sell: 6.0, points: 2.0 },
+			4: { team: "Arsenal", price: 6.0, sell: 6.0, points: 4.5 },
+			14: { team: "Arsenal", price: 8.0, sell: 8.0, points: 4.5 },
+			8: { team: "Chelsea", price: 7.0, sell: 7.0, points: 2.0 },
+		});
+		const swapExtras = [
+			makeRow(60, {
+				webName: "ArsenalStarMid",
+				position: "MID",
+				team: "Arsenal",
+				price: 7.0,
+				points: 9.5,
+			}),
+			makeRow(61, {
+				webName: "WolvesDef",
+				position: "DEF",
+				team: "Wolves",
+				price: 6.0,
+				points: 5.0,
+			}),
+		];
+		const swapSuggestions = suggestTransfers({
+			...toMarket(swapSquad, swapExtras),
+			bank: 1.0,
+			freeTransfers: 2,
+			nextGw: NEXT_GW,
+			transferCount: 2,
+		});
+		expect(swapSuggestions.length).toBeGreaterThan(0);
+		expect(
+			swapSuggestions[0].legs.map((leg) => [leg.outElement, leg.inElement]),
+		).toEqual([
+			[3, 61],
+			[8, 60],
+		]);
+	});
+
+	test("supports xGI fallback, filters hit-incurring 2-transfer moves on 1 FT, and enforces MIN_XGI_NET_GAIN", () => {
+		const squadRows = makeSquad(
+			{
+				8: { price: 7.0, sell: 7.0, points: null, xgi: 0.2 },
+				13: { price: 7.0, sell: 7.0, points: null, xgi: 0.2 },
+				14: { price: 7.0, sell: 7.0, points: null, xgi: 0.5 },
+			},
+			{ price: 7.0, sell: 7.0, points: null, xgi: 0.3 },
+		);
+		const extras = [
+			makeRow(20, {
+				webName: "XgiMid",
+				position: "MID",
+				team: "Leeds",
+				price: 7.0,
+				points: null,
+				xgi: 0.9,
+			}),
+			makeRow(21, {
+				webName: "XgiFwd",
+				position: "FWD",
+				team: "Fulham",
+				price: 7.0,
+				points: null,
+				xgi: 0.8,
+			}),
+		];
+		const market = toMarket(squadRows, extras);
+
+		const oneTransfer = suggestTransfers({
+			...market,
+			bank: 1.0,
+			freeTransfers: 1,
+			nextGw: NEXT_GW,
+			transferCount: 1,
+		});
+		expect(oneTransfer.length).toBeGreaterThan(0);
+		expect(oneTransfer[0].metric).toBe("xgi");
+		expect(oneTransfer[0].effectiveHorizon).toBe(1);
+		expect(oneTransfer[0].hitCost).toBe(0);
+		expect(oneTransfer[0].legs[0].inElement).toBe(20);
+
+		// With 1 FT on xGI, a 2-transfer move incurs a points hit (netDelta === null)
+		// and must be filtered out.
+		const twoTransfersOneFt = suggestTransfers({
+			...market,
+			bank: 1.0,
+			freeTransfers: 1,
+			nextGw: NEXT_GW,
+			transferCount: 2,
+		});
+		expect(twoTransfersOneFt).toEqual([]);
+
+		// With 2 FT on xGI, hitCost is 0 so the 2-transfer pair is returned.
+		const twoTransfersTwoFt = suggestTransfers({
+			...market,
+			bank: 1.0,
+			freeTransfers: 2,
+			nextGw: NEXT_GW,
+			transferCount: 2,
+		});
+		expect(twoTransfersTwoFt.length).toBeGreaterThan(0);
+		expect(twoTransfersTwoFt[0].metric).toBe("xgi");
+		expect(twoTransfersTwoFt[0].hitCost).toBe(0);
+		expect(
+			twoTransfersTwoFt[0].legs.map((leg) => [leg.outElement, leg.inElement]),
+		).toEqual([
+			[8, 20],
+			[13, 21],
+		]);
+
+		// Enforce MIN_XGI_NET_GAIN (0.005): +0.003 is filtered out, +0.01 is kept.
+		const thresholdSquad = makeSquad(
+			{ 14: { price: 7.0, sell: 7.0, points: null, xgi: 0.6 } },
+			{ price: 7.0, sell: 7.0, points: null, xgi: 0.3 },
+		);
+		const noiseExtra = [
+			makeRow(30, {
+				webName: "NoiseXgi",
+				position: "MID",
+				team: "Leeds",
+				price: 7.0,
+				points: null,
+				xgi: 0.303,
+			}),
+		];
+		expect(
+			suggestTransfers({
+				...toMarket(thresholdSquad, noiseExtra),
+				bank: 1.0,
+				freeTransfers: 1,
+				nextGw: NEXT_GW,
+			}),
+		).toEqual([]);
+
+		const validExtra = [
+			makeRow(31, {
+				webName: "ValidXgi",
+				position: "MID",
+				team: "Fulham",
+				price: 7.0,
+				points: null,
+				xgi: 0.31,
+			}),
+		];
+		const aboveThreshold = suggestTransfers({
+			...toMarket(thresholdSquad, validExtra),
+			bank: 1.0,
+			freeTransfers: 1,
+			nextGw: NEXT_GW,
+		});
+		expect(aboveThreshold.length).toBeGreaterThan(0);
+		expect(aboveThreshold[0].legs[0].inElement).toBe(31);
+		expect(aboveThreshold[0].netDelta).toBeCloseTo(0.01, 9);
+	});
+
+	test("prioritises unavailable, blanking, and doubtful outgoing players ahead of fit teammates", () => {
+		// All squad players have identical sell price (7.0) and baseline XI total
+		// (11 x 3.0 + 3.0 cap = 36.0) because elements 10 (blanking) and 11 (injured)
+		// sit on the bench behind fit 3.0 players. Replacing any MID with Star (8.0)
+		// gives the exact same +10.0 netDelta and bankAfter, so availability breaks ties.
+		const squadRows = makeSquad(
+			{
+				8: { webName: "FitMid", status: "a", points: 3.0 },
+				9: { webName: "DoubtMid", status: "d", chance: 50, points: 3.0 },
+				10: {
+					webName: "BlankMid",
+					status: "a",
+					points: 3.0,
+					scheduledGws: [NEXT_GW + 1],
+				},
+				11: { webName: "InjuredMid", status: "i", points: 3.0 },
+				12: { webName: "FitMidTwo", status: "a", points: 3.0 },
+			},
+			{ price: 7.0, sell: 7.0, points: 3.0 },
+		);
+		const extras = [
+			makeRow(20, {
+				webName: "StarMid",
+				position: "MID",
+				team: "Leeds",
+				price: 7.0,
+				points: 8.0,
+			}),
+			makeRow(21, {
+				webName: "StarMidTwo",
+				position: "MID",
+				team: "Fulham",
+				price: 7.0,
+				points: 7.5,
+			}),
+		];
+		const market = toMarket(squadRows, extras);
+
+		const oneTransfer = suggestTransfers({
+			...market,
+			bank: 1.0,
+			freeTransfers: 1,
+			nextGw: NEXT_GW,
+			limit: 5,
+		});
+		// Unavailable (BlankMid #10, InjuredMid #11) -> Doubtful (#9) -> Fit (#8, #12).
+		expect(
+			oneTransfer
+				.filter((item) => item.legs[0].inElement === 20)
+				.map((item) => item.legs[0].outElement),
+		).toEqual([10, 11, 9, 8, 12]);
+
+		const twoTransfers = suggestTransfers({
+			...market,
+			bank: 1.0,
+			freeTransfers: 2,
+			nextGw: NEXT_GW,
+			transferCount: 2,
+			limit: 5,
+		});
+		expect(twoTransfers.length).toBeGreaterThan(0);
+		expect(twoTransfers[0].legs.map((leg) => leg.outElement)).toEqual([10, 11]);
+	});
+
+	test("surfaces positive-gain Bench Boost and Triple Captain moves on 1-GW and multi-GW horizons", () => {
+		// Bench Boost: all 11 starters project 6.0 (18.0 over 3 GW), while bench
+		// FWD #15 projects 1.0 (3.0 over 3 GW). Upgrading #15 to a 4.0 (10.0 over 3 GW)
+		// FWD gives 0 gain under No Chip because they stay on the bench, but adds
+		// +3.0 incremental net gain on both 1-GW and 3-GW Bench Boost.
+		const bbSquad = makeSquad(
+			{
+				2: { price: 4.5, sell: 4.5, points: 1.0, points3gw: 3.0 },
+				6: { price: 4.5, sell: 4.5, points: 1.0, points3gw: 3.0 },
+				7: { price: 4.5, sell: 4.5, points: 1.0, points3gw: 3.0 },
+				15: { price: 6.0, sell: 6.0, points: 1.0, points3gw: 3.0 },
+			},
+			{ price: 7.0, sell: 7.0, points: 6.0, points3gw: 18.0 },
+		);
+		const bbExtras = [
+			makeRow(20, {
+				webName: "BenchBoostFwd",
+				position: "FWD",
+				team: "Leeds",
+				price: 6.0,
+				points: 4.0,
+				points3gw: 10.0,
+			}),
+		];
+		const bbMarket = toMarket(bbSquad, bbExtras);
+
+		expect(
+			suggestTransfers({
+				...bbMarket,
+				bank: 0.5,
+				freeTransfers: 1,
+				nextGw: NEXT_GW,
+				chip: "none",
+				horizon: 1,
+			}),
+		).toEqual([]);
+
+		const bbOneGw = suggestTransfers({
+			...bbMarket,
+			bank: 0.5,
+			freeTransfers: 1,
+			nextGw: NEXT_GW,
+			chip: "bboost",
+			horizon: 1,
+		});
+		expect(bbOneGw).toHaveLength(1);
+		expect(bbOneGw[0].legs[0]).toMatchObject({ outElement: 15, inElement: 20 });
+		expect(bbOneGw[0].effectiveHorizon).toBe(1);
+		// Baseline BB adds 4 x 1.0 = +4.0; planned BB adds +3.0 more -> +7.0 total vs Roll.
+		expect(bbOneGw[0].netDelta).toBeCloseTo(7.0, 9);
+
+		const bbThreeGw = suggestTransfers({
+			...bbMarket,
+			bank: 0.5,
+			freeTransfers: 1,
+			nextGw: NEXT_GW,
+			chip: "bboost",
+			horizon: 3,
+		});
+		expect(bbThreeGw).toHaveLength(1);
+		expect(bbThreeGw[0].legs[0]).toMatchObject({
+			outElement: 15,
+			inElement: 20,
+		});
+		expect(bbThreeGw[0].effectiveHorizon).toBe(3);
+		expect(bbThreeGw[0].netDelta).toBeCloseTo(7.0, 9);
+
+		// Triple Captain: verify 1-GW and 3-GW positive incremental gains match
+		// compareTransferScenarios.
+		const tcSquad = makeSquad(
+			{
+				8: { price: 7.0, sell: 7.0, points: 3.0, points3gw: 9.0 },
+				13: { price: 9.0, sell: 9.0, points: 6.0, points3gw: 18.0 },
+			},
+			{ price: 7.0, sell: 7.0, points: 3.0, points3gw: 9.0 },
+		);
+		const tcExtras = [
+			makeRow(25, {
+				webName: "TripleCapMid",
+				position: "MID",
+				team: "Fulham",
+				price: 7.5,
+				points: 9.0,
+				points3gw: 21.0,
+			}),
+		];
+		const tcMarket = toMarket(tcSquad, tcExtras);
+		const tcCurrentByElement = new Map(
+			tcMarket.currentPlayers.map((player) => [player.element, player]),
+		);
+		const tcFormByElement = new Map(
+			tcMarket.formPlayers.map((player) => [player.element, player]),
+		);
+
+		const tcOneGw = suggestTransfers({
+			...tcMarket,
+			bank: 0.5,
+			freeTransfers: 1,
+			nextGw: NEXT_GW,
+			chip: "3xc",
+			horizon: 1,
+		});
+		expect(tcOneGw.length).toBeGreaterThan(0);
+		expect(tcOneGw[0].legs[0].inElement).toBe(25);
+		const tcOneGwCheck = compareTransferScenarios({
+			squadRows: tcSquad,
+			transfers: resolveTransfers(
+				tcOneGw[0].drafts,
+				tcSquad,
+				tcCurrentByElement,
+				tcFormByElement,
+			),
+			bank: 0.5,
+			freeTransfers: 1,
+			nextGw: NEXT_GW,
+			chip: "3xc",
+			horizon: 1,
+		});
+		expect(tcOneGw[0].netDelta).toBeCloseTo(
+			tcOneGwCheck.planned?.netDelta ?? 0,
+			9,
+		);
+
+		const tcThreeGw = suggestTransfers({
+			...tcMarket,
+			bank: 0.5,
+			freeTransfers: 1,
+			nextGw: NEXT_GW,
+			chip: "3xc",
+			horizon: 3,
+		});
+		expect(tcThreeGw.length).toBeGreaterThan(0);
+		expect(tcThreeGw[0].effectiveHorizon).toBe(3);
+		expect(tcThreeGw[0].legs[0].inElement).toBe(25);
+		const tcThreeGwCheck = compareTransferScenarios({
+			squadRows: tcSquad,
+			transfers: resolveTransfers(
+				tcThreeGw[0].drafts,
+				tcSquad,
+				tcCurrentByElement,
+				tcFormByElement,
+			),
+			bank: 0.5,
+			freeTransfers: 1,
+			nextGw: NEXT_GW,
+			chip: "3xc",
+			horizon: 3,
+		});
+		expect(tcThreeGw[0].netDelta).toBeCloseTo(
+			tcThreeGwCheck.planned?.netDelta ?? 0,
+			9,
+		);
+	});
+
+	test("clamps multi-GW horizons to 1 GW at GW38", () => {
+		const squadRows = makeSquad(
+			{},
+			{
+				price: 7.0,
+				sell: 7.0,
+				points: 3.0,
+				points3gw: 9.0,
+				points5gw: 15.0,
+				nextGw: 38,
+			},
+		);
+		const extras = [
+			makeRow(20, {
+				webName: "FinalDayStar",
+				position: "MID",
+				team: "Leeds",
+				price: 7.0,
+				points: 9.0,
+				points3gw: 12.0,
+				points5gw: 15.0,
+				nextGw: 38,
+			}),
+			makeRow(21, {
+				webName: "MultiGwDecoy",
+				position: "MID",
+				team: "Fulham",
+				price: 7.0,
+				points: 5.0,
+				points3gw: 24.0,
+				points5gw: 40.0,
+				nextGw: 38,
+			}),
+		];
+		const market = toMarket(squadRows, extras);
+
+		for (const horizon of [3, 5] as const) {
+			const suggestions = suggestTransfers({
+				...market,
+				bank: 1.0,
+				freeTransfers: 1,
+				nextGw: 38,
+				horizon,
+			});
+			expect(suggestions.length).toBeGreaterThan(0);
+			expect(suggestions[0].effectiveHorizon).toBe(1);
+			expect(suggestions[0].legs[0].inElement).toBe(20);
+		}
+	});
 });
