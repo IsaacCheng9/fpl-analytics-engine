@@ -8,6 +8,7 @@ import type {
 } from "../api";
 import type { SquadInsightRow } from "../lib/squadInsights";
 import { loadTransferPlan, saveTransferPlan } from "../lib/transferPlanner";
+import * as transferSuggestionsModule from "../lib/transferSuggestions";
 import {
 	type PendingTransferRequest,
 	TransferPlanner,
@@ -1401,5 +1402,200 @@ describe("TransferPlanner multi-GW horizon toggle", () => {
 		expect(planner.queryByText(/Buy /)).not.toBeInTheDocument();
 		expect(comparisonRow(planner, "Best XI xPts")).toEqual(["46.0", "-"]);
 		window.localStorage.removeItem(key);
+	});
+});
+
+describe("TransferPlanner suggested transfers", () => {
+	test("stays collapsed by default, expands suggestions, and loads 1-transfer and 2-transfer moves into the planner", () => {
+		const { planner } = renderPlanner({
+			squadOverrides: {
+				8: { price: 7.5, sell: 7.5, points: 2.0 },
+				13: { price: 7.5, sell: 7.5, points: 2.5 },
+			},
+			bank: 0.5,
+			freeTransfers: 1,
+		});
+
+		const suggestBtn = planner.getByRole("button", {
+			name: "Suggest Transfers",
+		});
+		expect(suggestBtn).toHaveAttribute("aria-expanded", "false");
+		expect(
+			planner.queryByRole("list", { name: "Suggested transfers" }),
+		).not.toBeInTheDocument();
+
+		// Expand and inspect top 1-transfer suggestion: Player 8 -> Star (+10.0 xPts).
+		fireEvent.click(suggestBtn);
+		expect(planner.getByText("Ranked by 1-GW Net xPts")).toBeInTheDocument();
+
+		const list = planner.getByRole("list", { name: "Suggested transfers" });
+		const firstCard = within(list).getAllByRole("listitem")[0];
+		expect(firstCard).toHaveTextContent("Player 8");
+		expect(firstCard).toHaveTextContent("Star");
+		expect(firstCard).toHaveTextContent("+10.0 xPts");
+
+		// Click Load and verify Transfer Planner drafts + Scenario Comparison update immediately.
+		fireEvent.click(within(firstCard).getByRole("button", { name: "Load" }));
+		expect(planner.getByRole("combobox", { name: "Out 1" })).toHaveValue(
+			"Player 8 - Club 8 - MID",
+		);
+		expect(planner.getByRole("combobox", { name: "In 1" })).toHaveValue(
+			"Star - Leeds - MID",
+		);
+		expect(comparisonRow(planner, "Net xPts Change")).toEqual(["-", "+10.0"]);
+		expect(comparisonRow(planner, "Bank")).toEqual([
+			"\u00a30.5m",
+			"\u00a30.0m",
+		]);
+
+		// Switch to 2 Transfers: shows -4 hit on 1 FT and populates both rows on Load.
+		fireEvent.click(planner.getByRole("button", { name: "2 Transfers" }));
+		const pairList = planner.getByRole("list", { name: "Suggested transfers" });
+		const topPair = within(pairList).getAllByRole("listitem")[0];
+		expect(topPair).toHaveTextContent("Star");
+		expect(topPair).toHaveTextContent("Striker");
+		expect(topPair).toHaveTextContent("-4 hit");
+
+		fireEvent.click(within(topPair).getByRole("button", { name: "Load" }));
+		expect(planner.getByRole("combobox", { name: "Out 1" })).toHaveValue(
+			"Player 8 - Club 8 - MID",
+		);
+		expect(planner.getByRole("combobox", { name: "In 1" })).toHaveValue(
+			"Star - Leeds - MID",
+		);
+		expect(planner.getByRole("combobox", { name: "Out 2" })).toHaveValue(
+			"Player 13 - Club 13 - FWD",
+		);
+		expect(planner.getByRole("combobox", { name: "In 2" })).toHaveValue(
+			"Striker - Brentford - FWD",
+		);
+		expect(comparisonRow(planner, "Hit Cost")).toEqual(["0", "-4 pts"]);
+		// Roll: 11 x 3 + 3 (cap) = 36.0 (Player 8 & 13 sit on bench).
+		// Planned: 9 x 3 + 8 + 7 + 8 (cap) = 50.0 -> +14.0 gross, +10.0 net after -4 hit.
+		expect(comparisonRow(planner, "Net xPts Change")).toEqual(["-", "+10.0"]);
+	});
+
+	test("preserves an existing sellingPriceOverride when loading a suggestion for that player", () => {
+		const { planner } = renderPlanner({
+			squadOverrides: {
+				8: { price: 7.5, sell: null, points: 2.0 },
+				9: { price: 6.0, sell: 6.0, points: 3.0 },
+				10: { price: 6.0, sell: 6.0, points: 3.0 },
+				11: { price: 6.0, sell: 6.0, points: 3.0 },
+				12: { price: 6.0, sell: 6.0, points: 3.0 },
+			},
+			bank: 1.0,
+			freeTransfers: 1,
+		});
+
+		choose(planner, "Out 1", /^Player 8 /);
+		const sellInput = planner.getByLabelText(
+			/Sell \u00a3 price for transfer 1/,
+		);
+		fireEvent.change(sellInput, { target: { value: "7.2" } });
+
+		fireEvent.click(planner.getByRole("button", { name: "Suggest Transfers" }));
+		const list = planner.getByRole("list", { name: "Suggested transfers" });
+		const firstCard = within(list).getAllByRole("listitem")[0];
+		expect(firstCard).toHaveTextContent("Bank \u00a30.2m");
+		expect(firstCard).not.toHaveTextContent("(est.)");
+
+		fireEvent.click(within(firstCard).getByRole("button", { name: "Load" }));
+		expect(
+			planner.getByLabelText(/Sell \u00a3 price for transfer 1/),
+		).toHaveValue(7.2);
+		expect(comparisonRow(planner, "Bank")).toEqual([
+			"\u00a31.0m",
+			"\u00a30.2m",
+		]);
+	});
+
+	test("does not recompute suggestions on draft edits that leave selling-price overrides unchanged", () => {
+		const spy = vi.spyOn(transferSuggestionsModule, "suggestTransfers");
+		const { planner } = renderPlanner({
+			squadOverrides: { 8: { price: 7.5, sell: null, points: 2.0 } },
+			bank: 1.0,
+			freeTransfers: 2,
+		});
+
+		fireEvent.click(planner.getByRole("button", { name: "Suggest Transfers" }));
+		expect(spy).toHaveBeenCalledTimes(1);
+
+		// Draft interactions without active selling-price overrides must not
+		// trigger redundant suggestTransfers recomputations.
+		choose(planner, "Out 1", /^Player 8 /);
+		choose(planner, "In 1", /^Star /);
+		fireEvent.click(planner.getByRole("button", { name: "Add Transfer" }));
+		expect(spy).toHaveBeenCalledTimes(1);
+
+		// Changing an active selling-price override must recompute suggestions.
+		const sellInput = planner.getByLabelText(
+			/Sell \u00a3 price for transfer 1/,
+		);
+		fireEvent.change(sellInput, { target: { value: "7.2" } });
+		expect(spy).toHaveBeenCalledTimes(2);
+	});
+
+	test("keeps empty-state suggestion ranking label aligned with squadRows when a manual draft lacks multi-GW points", () => {
+		const squadRows = POSITIONS.map((position, index) =>
+			makeRow({
+				element: index + 1,
+				position,
+				price: 7.5,
+				sell: 7.5,
+				points: 9.0,
+				points3gw: 27.0,
+				points5gw: 45.0,
+			}),
+		);
+		const missingMultiGwTarget = makeRow({
+			element: 30,
+			webName: "NoMultiGwMid",
+			position: "MID",
+			team: "Leeds",
+			price: 7.5,
+			points: 4.0,
+		});
+		const market = [...squadRows, missingMultiGwTarget];
+
+		render(
+			<TransferPlanner
+				squadRows={squadRows}
+				currentPlayers={market.flatMap((row) =>
+					row.current ? [row.current] : [],
+				)}
+				formPlayers={market.flatMap((row) => (row.form ? [row.form] : []))}
+				bank={1.0}
+				freeTransfers={1}
+				nextGw={NEXT_GW}
+			/>,
+		);
+		const planner = within(
+			screen.getByRole("region", { name: "Transfer Planner" }),
+		);
+
+		fireEvent.click(
+			within(planner.getByRole("group", { name: "Horizon" })).getByRole(
+				"button",
+				{ name: "3 GW" },
+			),
+		);
+		// Draft an incoming player missing expected_points_3gw so the planner table
+		// falls back to 1-GW while suggestTransfers evaluates squadRows over 3 GW.
+		choose(planner, "Out 1", /^Player 8 /);
+		choose(planner, "In 1", /^NoMultiGwMid /);
+		expect(
+			planner.getByText(
+				"3-GW expected points are unavailable for this squad, so showing 1-GW xPts.",
+			),
+		).toBeInTheDocument();
+
+		fireEvent.click(planner.getByRole("button", { name: "Suggest Transfers" }));
+		expect(planner.getByText("Ranked by 3-GW Net xPts")).toBeInTheDocument();
+		expect(
+			planner.getByText(
+				"No budget-valid transfer improves net xPts over this horizon.",
+			),
+		).toBeInTheDocument();
 	});
 });

@@ -31,9 +31,11 @@ import {
 	type TransferDraft,
 	type TransferScenario,
 } from "../lib/transferPlanner";
+import type { TransferSuggestion } from "../lib/transferSuggestions";
 import { SELLING_PRICE_MAX, SELLING_PRICE_MIN } from "../state";
 import { MAX_GAMEWEEK } from "./FixtureStrip";
 import { PlayerCombobox, type PlayerOption } from "./PlayerCombobox";
+import { TransferSuggestions } from "./TransferSuggestions";
 
 // Give each draft a stable key, so removing one keeps the others' inputs.
 // Keep raw sell-price text while typing so intermediate values do not jump.
@@ -464,6 +466,57 @@ export function TransferPlanner({
 
 	const hasActivePlan = !isDefaultTransferPlan(drafts, chip, horizon);
 	const displayedNotes = planned === null ? roll.notes : planned.notes;
+	const activeOverridesByElement = new Map<number, number>();
+	for (const draft of drafts) {
+		const override = normaliseSellingPriceOverride(draft.sellingPriceOverride);
+		if (draft.outElement !== null && override !== null) {
+			activeOverridesByElement.set(draft.outElement, override);
+		}
+	}
+	const sellingPriceOverridesKey = Array.from(activeOverridesByElement)
+		.sort(([left], [right]) => left - right)
+		.map(([element, override]) => `${element}:${override}`)
+		.join(",");
+	const sellingPriceOverrides = useMemo(() => {
+		const map = new Map<number, number>();
+		if (sellingPriceOverridesKey === "") {
+			return map;
+		}
+		for (const entry of sellingPriceOverridesKey.split(",")) {
+			const [elementText, overrideText] = entry.split(":");
+			map.set(Number(elementText), Number(overrideText));
+		}
+		return map;
+	}, [sellingPriceOverridesKey]);
+
+	function loadSuggestion(suggestion: TransferSuggestion) {
+		setDrafts((current) => {
+			const existingOverrides = new Map<number, number>();
+			for (const draft of current) {
+				const override = normaliseSellingPriceOverride(
+					draft.sellingPriceOverride,
+				);
+				if (draft.outElement !== null && override !== null) {
+					existingOverrides.set(draft.outElement, override);
+				}
+			}
+			const startId = nextDraftId(current);
+			return suggestion.drafts.map((draft, index) => {
+				const override =
+					normaliseSellingPriceOverride(draft.sellingPriceOverride) ??
+					(draft.outElement !== null
+						? (existingOverrides.get(draft.outElement) ?? null)
+						: null);
+				const base: KeyedDraft = {
+					id: startId + index,
+					outElement: draft.outElement,
+					inElement: draft.inElement,
+					sellPriceInput: null,
+				};
+				return setTransferSellingPriceOverride(base, override);
+			});
+		});
+	}
 
 	function updateDraft(id: number, changes: Partial<TransferDraft>) {
 		setDrafts((current) =>
@@ -875,6 +928,19 @@ export function TransferPlanner({
 					))}
 				</div>
 			</div>
+
+			<TransferSuggestions
+				squadRows={squadRows}
+				currentPlayers={currentPlayers}
+				formPlayers={formPlayers}
+				bank={bank}
+				freeTransfers={freeTransfers}
+				nextGw={nextGw}
+				chip={chip}
+				horizon={horizon}
+				sellingPriceOverrides={sellingPriceOverrides}
+				onLoadSuggestion={loadSuggestion}
+			/>
 		</section>
 	);
 }
