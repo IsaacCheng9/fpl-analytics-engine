@@ -32,6 +32,7 @@ import {
 	type TransferScenario,
 } from "../lib/transferPlanner";
 import { SELLING_PRICE_MAX, SELLING_PRICE_MIN } from "../state";
+import { MAX_GAMEWEEK } from "./FixtureStrip";
 import { PlayerCombobox, type PlayerOption } from "./PlayerCombobox";
 
 // Give each draft a stable key, so removing one keeps the others' inputs.
@@ -417,7 +418,10 @@ export function TransferPlanner({
 
 	const digits = metric === "points" ? 1 : 2;
 	const unit = metric === "points" ? "xPts" : "xGI";
-	const horizonSuffix = effectiveHorizon > 1 ? ` (${effectiveHorizon} GW)` : "";
+	const remainingGws =
+		nextGw !== null ? Math.max(1, MAX_GAMEWEEK - nextGw + 1) : effectiveHorizon;
+	const coveredGws = Math.min(effectiveHorizon, remainingGws);
+	const horizonSuffix = coveredGws > 1 ? ` (${coveredGws} GW)` : "";
 	const totalRowLabel =
 		chip === "bboost"
 			? `Projected ${unit}${horizonSuffix}`
@@ -558,8 +562,8 @@ export function TransferPlanner({
 	}
 
 	const headerSubtitle =
-		effectiveHorizon > 1
-			? `Next ${effectiveHorizon} GWs Best XI + Captain`
+		coveredGws > 1
+			? `Next ${coveredGws} GWs Best XI + Captain`
 			: chip === "bboost"
 				? "Next-GW All 15 + Captain (Bench Boost)"
 				: "Next-GW Best XI + Captain";

@@ -1278,15 +1278,6 @@ export function SquadInspection({
 	const [localPendingTransfer, setLocalPendingTransfer] =
 		useState<PendingTransferRequest | null>(null);
 
-	useEffect(() => {
-		if (
-			pendingTransfer !== null &&
-			pendingTransfer.nonce > localNonceRef.current
-		) {
-			localNonceRef.current = pendingTransfer.nonce;
-		}
-	}, [pendingTransfer]);
-
 	const activePendingTransfer = pendingTransfer ?? localPendingTransfer;
 	const handlePlannerPendingTransferHandled = useCallback(() => {
 		if (pendingTransfer !== null) {
@@ -1297,7 +1288,8 @@ export function SquadInspection({
 	}, [pendingTransfer, onPendingTransferHandled]);
 
 	function handlePlanTransferOut(element: number) {
-		localNonceRef.current += 1;
+		// Use negative local nonces so they stay disjoint from positive external nonces.
+		localNonceRef.current -= 1;
 		setLocalPendingTransfer({
 			outElement: element,
 			inElement: null,

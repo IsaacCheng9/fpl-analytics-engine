@@ -32,6 +32,7 @@ type PlayerSpec = {
 	points?: number | null;
 	points3gw?: number | null;
 	points5gw?: number | null;
+	nextGw?: number;
 };
 
 function makeRow(spec: PlayerSpec): SquadInsightRow {
@@ -45,6 +46,7 @@ function makeRow(spec: PlayerSpec): SquadInsightRow {
 		points = 3,
 		points3gw,
 		points5gw,
+		nextGw = NEXT_GW,
 	} = spec;
 	const identity = {
 		element,
@@ -66,15 +68,15 @@ function makeRow(spec: PlayerSpec): SquadInsightRow {
 			...identity,
 			price,
 			status: "a",
-			next_fixture_gw: NEXT_GW,
-			scheduled_fixture_gws: [NEXT_GW],
+			next_fixture_gw: nextGw,
+			scheduled_fixture_gws: [nextGw],
 		} as CurrentPlayerContext,
 		form: {
 			...identity,
 			price: price ?? 0,
 			status: "a",
 			expected_points: points,
-			expected_points_gw: points === null ? null : NEXT_GW,
+			expected_points_gw: points === null ? null : nextGw,
 			...(points3gw !== undefined ? { expected_points_3gw: points3gw } : {}),
 			...(points5gw !== undefined ? { expected_points_5gw: points5gw } : {}),
 			projected_xgi: 0.3,
@@ -1085,10 +1087,12 @@ describe("TransferPlanner multi-GW horizon toggle", () => {
 		storageKey,
 		bank = 5,
 		freeTransfers = 2,
+		nextGw = NEXT_GW,
 	}: {
 		storageKey?: string | null;
 		bank?: number;
 		freeTransfers?: number | null;
+		nextGw?: number;
 	} = {}) {
 		const squadRows = POSITIONS.map((position, index) => {
 			const element = index + 1;
@@ -1098,6 +1102,7 @@ describe("TransferPlanner multi-GW horizon toggle", () => {
 				points: 3,
 				points3gw: 9,
 				points5gw: 15,
+				nextGw,
 			});
 		});
 		const market = [
@@ -1111,6 +1116,7 @@ describe("TransferPlanner multi-GW horizon toggle", () => {
 				points: 8,
 				points3gw: 14,
 				points5gw: 20,
+				nextGw,
 			}),
 			makeRow({
 				element: 21,
@@ -1121,6 +1127,7 @@ describe("TransferPlanner multi-GW horizon toggle", () => {
 				points: 4,
 				points3gw: 21,
 				points5gw: 35,
+				nextGw,
 			}),
 		];
 		render(
@@ -1132,7 +1139,7 @@ describe("TransferPlanner multi-GW horizon toggle", () => {
 				formPlayers={market.flatMap((row) => (row.form ? [row.form] : []))}
 				bank={bank}
 				freeTransfers={freeTransfers}
-				nextGw={NEXT_GW}
+				nextGw={nextGw}
 				storageKey={storageKey}
 			/>,
 		);
@@ -1239,6 +1246,21 @@ describe("TransferPlanner multi-GW horizon toggle", () => {
 		).toBeInTheDocument();
 		expect(
 			planner.getByRole("button", { name: "Clear Plan" }),
+		).toBeInTheDocument();
+	});
+
+	test("caps displayed horizon labels at remaining gameweeks near season end", () => {
+		const gw38Planner = renderMultiGwPlanner({ nextGw: 38 });
+		const gw38Horizon = gw38Planner.getByRole("group", { name: "Horizon" });
+		fireEvent.click(within(gw38Horizon).getByRole("button", { name: "5 GW" }));
+
+		expect(
+			gw38Planner.getByText("Next-GW Best XI + Captain"),
+		).toBeInTheDocument();
+		expect(gw38Planner.queryByText(/5 GWs/)).not.toBeInTheDocument();
+		expect(gw38Planner.queryByText(/\(5 GW\)/)).not.toBeInTheDocument();
+		expect(
+			gw38Planner.getByRole("rowheader", { name: "Best XI xPts" }),
 		).toBeInTheDocument();
 	});
 });
