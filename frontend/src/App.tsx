@@ -64,6 +64,7 @@ import {
 	matchesReplacementPosition,
 	resolveReplacement,
 } from "./lib/replacement";
+import { isSeasonOver, resolvePlanningGw } from "./lib/squadInsights";
 import { sortingFromParam, sortingToParam } from "./lib/tableSort";
 import {
 	type AttackingMetric,
@@ -1112,8 +1113,13 @@ export default function App() {
 		);
 	};
 
+	const seasonOver = isSeasonOver(
+		resolvePlanningGw(meta.data?.next_gw, squadCurrentContextQuery.data ?? []),
+	);
 	const showCompareFromReplace =
 		isPlayerTab(tab) && !isSquadViewActive && replacingPlayer !== null;
+	const showPlanFromReplace =
+		showCompareFromReplace && !seasonOver && currentContextByElement.size > 0;
 	const renderPlayerRowActions = (row: ShortlistablePlayer) => {
 		const shortlistButton = renderShortlistAction(row);
 		if (
@@ -1123,6 +1129,12 @@ export default function App() {
 		) {
 			return shortlistButton;
 		}
+		const currentCandidate = currentContextByElement.get(row.element);
+		const canPlanCandidate =
+			!seasonOver &&
+			currentCandidate !== undefined &&
+			currentCandidate.position === replacingPlayer.position &&
+			!ownedElements.has(row.element);
 		return (
 			<div className="flex items-center gap-1.5">
 				{shortlistButton}
@@ -1138,18 +1150,20 @@ export default function App() {
 				>
 					Compare
 				</button>
-				<button
-					type="button"
-					aria-label={`Plan transfer: ${replacingPlayer.webName} to ${row.web_name}`}
-					title={`Draft ${replacingPlayer.webName} -> ${row.web_name} in Transfer Planner`}
-					className="cursor-pointer rounded-md border border-emerald-300 bg-emerald-50 px-2 py-1 font-medium text-xs text-emerald-800 hover:bg-emerald-100 focus-visible:outline-2 focus-visible:outline-emerald-500 dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-200 dark:hover:bg-emerald-950"
-					onClick={(event) => {
-						event.stopPropagation();
-						planTransferFromReplace(row.element);
-					}}
-				>
-					Plan
-				</button>
+				{canPlanCandidate ? (
+					<button
+						type="button"
+						aria-label={`Plan transfer: ${replacingPlayer.webName} to ${row.web_name}`}
+						title={`Draft ${replacingPlayer.webName} -> ${row.web_name} in Transfer Planner`}
+						className="cursor-pointer rounded-md border border-emerald-300 bg-emerald-50 px-2 py-1 font-medium text-xs text-emerald-800 hover:bg-emerald-100 focus-visible:outline-2 focus-visible:outline-emerald-500 dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-200 dark:hover:bg-emerald-950"
+						onClick={(event) => {
+							event.stopPropagation();
+							planTransferFromReplace(row.element);
+						}}
+					>
+						Plan
+					</button>
+				) : null}
 			</div>
 		);
 	};
@@ -1216,7 +1230,9 @@ export default function App() {
 				rowClassName={playerRowClassName}
 				rowStickyClassName={playerStickyClassName}
 				renderRowActions={renderPlayerRowActions}
-				rowActionsWidth={showCompareFromReplace ? 208 : 48}
+				rowActionsWidth={
+					showPlanFromReplace ? 208 : showCompareFromReplace ? 144 : 48
+				}
 				rowActionsHeader={"\u2605"}
 				rowActionsHeaderLabel="Shortlist"
 				rowActionsHeaderTooltip="Add or remove players from the shortlist"

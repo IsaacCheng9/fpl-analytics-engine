@@ -6078,3 +6078,249 @@ test("plans a transfer from replacement mode into Transfer Planner with sell-pri
 		drafts: [{ outElement: 2, inElement: 4, sellingPriceOverride: 9.7 }],
 	});
 });
+
+test("hides replacement-mode Plan button post-season while keeping Compare visible", async () => {
+	const postSeasonMeta = {
+		...meta,
+		season: "2025-26",
+		latest_gw: 38,
+		next_gw: null,
+	};
+	const gordon = {
+		...broadFormRows[0],
+		element: 4,
+		web_name: "Gordon",
+		position: "MID",
+		team_name: "Newcastle",
+		price: 7.5,
+		upcoming_fixtures: 0,
+		next_fixture_gw: null,
+		next_fixtures: [],
+	};
+	const postSeasonFormRows = [
+		...broadFormRows.map((row) => ({
+			...row,
+			upcoming_fixtures: 0,
+			next_fixture_gw: null,
+			next_fixtures: [],
+		})),
+		gordon,
+	];
+	const postSeasonCurrentContext: CurrentPlayerContext[] =
+		postSeasonFormRows.map((row) => ({
+			element: row.element,
+			web_name: row.web_name,
+			position: row.position,
+			team_name: row.team_name,
+			price: row.price,
+			upcoming_fixtures: 0,
+			avg_fdr: null,
+			next_fixture_gw: null,
+			next_opponent_name: null,
+			next_was_home: null,
+			next_fdr: null,
+			next_fixtures: [],
+			scheduled_fixture_gws: [],
+			current_ownership: row.current_ownership,
+			status: "a",
+			chance_of_playing_next_round: null,
+			news: null,
+			yellow_cards: 0,
+			penalties_order: null,
+			corners_order: null,
+			direct_freekicks_order: null,
+		}));
+
+	vi.mocked(fetch).mockImplementation((input) => {
+		const url = String(input);
+		if (url.endsWith("/api/")) {
+			return Promise.resolve(
+				new Response(JSON.stringify(postSeasonMeta), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+		}
+		if (url.includes("/fpl-team/")) {
+			return Promise.resolve(
+				new Response(
+					JSON.stringify({
+						...importedTeam,
+						as_of_gw: 38,
+						bank: 1.5,
+					}),
+					{
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					},
+				),
+			);
+		}
+		if (url.includes("/players/form")) {
+			return Promise.resolve(
+				new Response(JSON.stringify(postSeasonFormRows), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+		}
+		if (url.includes("/players/current-context")) {
+			return Promise.resolve(
+				new Response(JSON.stringify(postSeasonCurrentContext), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+		}
+		return mockApiFetch(input);
+	});
+
+	window.history.replaceState(null, "", "/?fpl_team=123&squad_view=1");
+	render(withProviders(<App />));
+
+	fireEvent.click(
+		await screen.findByRole("button", { name: "Find replacement for Saka" }),
+	);
+
+	expect(
+		await screen.findByRole("button", { name: "Compare Saka with Gordon" }),
+	).toBeInTheDocument();
+	expect(
+		screen.queryByRole("button", { name: "Plan transfer: Saka to Gordon" }),
+	).not.toBeInTheDocument();
+});
+
+test("hides replacement-mode Plan button for candidates missing from current-context while keeping Compare", async () => {
+	const activeMeta = {
+		...meta,
+		season: "2025-26",
+		latest_gw: 24,
+		next_gw: 25,
+	};
+	const gordon = {
+		...broadFormRows[0],
+		element: 4,
+		web_name: "Gordon",
+		position: "MID",
+		team_name: "Newcastle",
+		price: 7.5,
+		next_fixture_gw: 25,
+	};
+	const ghostMid = {
+		...broadFormRows[0],
+		element: 5,
+		web_name: "GhostMid",
+		position: "MID",
+		team_name: "Fulham",
+		price: 6.0,
+		next_fixture_gw: 25,
+	};
+	const activeFormRows = [
+		...broadFormRows.map((row) => ({ ...row, next_fixture_gw: 25 })),
+		gordon,
+		ghostMid,
+	];
+	// Omit GhostMid (element 5) from /players/current-context.
+	const activeCurrentContext: CurrentPlayerContext[] = activeFormRows
+		.filter((row) => row.element !== 5)
+		.map((row) => ({
+			element: row.element,
+			web_name: row.web_name,
+			position: row.position,
+			team_name: row.team_name,
+			price: row.price,
+			upcoming_fixtures: row.upcoming_fixtures,
+			avg_fdr: row.avg_fdr,
+			next_fixture_gw: 25,
+			next_opponent_name: row.next_opponent_name,
+			next_was_home: row.next_was_home,
+			next_fdr: row.next_fdr,
+			next_fixtures: [
+				{
+					gw: 25,
+					opponent_name: row.next_opponent_name ?? "Everton",
+					opponent_short_name: "EVE",
+					was_home: true,
+					fdr: 2,
+				},
+			],
+			scheduled_fixture_gws: [25],
+			current_ownership: row.current_ownership,
+			status: "a",
+			chance_of_playing_next_round: null,
+			news: null,
+			yellow_cards: 0,
+			penalties_order: null,
+			corners_order: null,
+			direct_freekicks_order: null,
+		}));
+
+	vi.mocked(fetch).mockImplementation((input) => {
+		const url = String(input);
+		if (url.endsWith("/api/")) {
+			return Promise.resolve(
+				new Response(JSON.stringify(activeMeta), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+		}
+		if (url.includes("/fpl-team/")) {
+			return Promise.resolve(
+				new Response(
+					JSON.stringify({
+						...importedTeam,
+						as_of_gw: 24,
+						bank: 1.5,
+					}),
+					{
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					},
+				),
+			);
+		}
+		if (url.includes("/players/form")) {
+			return Promise.resolve(
+				new Response(JSON.stringify(activeFormRows), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+		}
+		if (url.includes("/players/current-context")) {
+			return Promise.resolve(
+				new Response(JSON.stringify(activeCurrentContext), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				}),
+			);
+		}
+		return mockApiFetch(input);
+	});
+
+	window.history.replaceState(null, "", "/?fpl_team=123&squad_view=1");
+	render(withProviders(<App />));
+
+	fireEvent.click(
+		await screen.findByRole("button", { name: "Find replacement for Saka" }),
+	);
+
+	// Gordon is in current-context, so both Compare and Plan render.
+	expect(
+		await screen.findByRole("button", {
+			name: "Plan transfer: Saka to Gordon",
+		}),
+	).toBeInTheDocument();
+	expect(
+		screen.getByRole("button", { name: "Compare Saka with Gordon" }),
+	).toBeInTheDocument();
+
+	// GhostMid is absent from current-context, so Compare renders but Plan does not.
+	expect(
+		screen.getByRole("button", { name: "Compare Saka with GhostMid" }),
+	).toBeInTheDocument();
+	expect(
+		screen.queryByRole("button", { name: "Plan transfer: Saka to GhostMid" }),
+	).not.toBeInTheDocument();
+});

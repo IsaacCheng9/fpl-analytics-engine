@@ -1194,7 +1194,7 @@ describe("TransferPlanner multi-GW horizon toggle", () => {
 		]);
 		expect(
 			planner.getByText(
-				"Triple Captain adds an extra next-GW captain bonus only (single-GW chip).",
+				"Triple Captain adds FixtureRunner (+4.0 xPts) for GW18 only (single-GW chip).",
 			),
 		).toBeInTheDocument();
 

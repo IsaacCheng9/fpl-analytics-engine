@@ -870,9 +870,18 @@ export function compareTransferScenarios({
 				? null
 				: horizonLineup.total + extraCaptainBonus;
 		plannedCaptain = horizonLineup.captain;
-		notes.push(
-			"Triple Captain adds an extra next-GW captain bonus only (single-GW chip).",
-		);
+		if (nextGwLineup.captain !== null) {
+			const bonusText = extraCaptainBonus.toFixed(metric === "points" ? 1 : 2);
+			const unit = metric === "points" ? "xPts" : "xGI";
+			const gwText = nextGw !== null ? `GW${nextGw}` : "the next gameweek";
+			notes.push(
+				`Triple Captain adds ${nextGwLineup.captain.webName} (+${bonusText} ${unit}) for ${gwText} only (single-GW chip).`,
+			);
+		} else {
+			notes.push(
+				"Triple Captain adds an extra next-GW captain bonus only (single-GW chip).",
+			);
+		}
 	} else {
 		const plannedLineup = solveBestLineup(plannedRows, nextGw, metric, {
 			captainBonusMultiplier: chip === "3xc" ? 2 : 1,

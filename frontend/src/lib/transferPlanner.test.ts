@@ -1245,7 +1245,38 @@ describe("multi-GW horizon projections and chip semantics", () => {
 			projection: 18,
 		});
 		expect(result.planned?.notes).toContain(
-			"Triple Captain adds an extra next-GW captain bonus only (single-GW chip).",
+			"Triple Captain adds Player 8 (+9.0 xPts) for GW18 only (single-GW chip).",
+		);
+	});
+
+	test("names the next-GW Triple Captain explicitly when the multi-GW captain blanks next GW", () => {
+		const squad = makeMultiGwSquad({
+			// Player A (element 13): blanks next GW (0), best over 3 GWs (18).
+			13: {
+				points: 0,
+				points3gw: 18,
+				scheduledGws: [NEXT_GW + 1, NEXT_GW + 2],
+			},
+			// Player B (element 8): best next GW (9), weaker over 3 GWs (15).
+			8: { points: 9, points3gw: 15 },
+		});
+
+		const result = compareTransferScenarios({
+			...base,
+			squadRows: squad,
+			transfers: [],
+			chip: "3xc",
+			horizon: 3,
+		});
+
+		expect(result.effectiveHorizon).toBe(3);
+		expect(result.planned?.captain).toEqual({
+			element: 13,
+			webName: "Player 13",
+			projection: 18,
+		});
+		expect(result.planned?.notes).toContain(
+			"Triple Captain adds Player 8 (+9.0 xPts) for GW18 only (single-GW chip).",
 		);
 	});
 
