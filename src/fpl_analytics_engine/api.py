@@ -3,6 +3,7 @@
 import re
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -222,37 +223,67 @@ SeasonTeamsLoader = Callable[[str], pl.DataFrame]
 
 
 class _SingleFlightLRUCache[**P, R]:
-    """Wrap ``lru_cache`` so concurrent cold misses for the same key coalesce."""
+    """Cache calls with an LRU policy while coalescing concurrent cold misses."""
 
     def __init__(self, func: Callable[P, R], *, maxsize: int | None = 128) -> None:
+        self._func = func
+        self._maxsize = 0 if maxsize is not None and maxsize < 0 else maxsize
         self._condition = threading.Condition()
+        self._cache: OrderedDict[tuple[object, ...], R] = OrderedDict()
         self._in_flight: set[tuple[object, ...]] = set()
-        self._cached = lru_cache(maxsize=maxsize)(func)
+        self._hits = 0
+        self._misses = 0
+        self._generation = 0
         self.__name__ = getattr(func, "__name__", type(self).__name__)
         self.__doc__ = func.__doc__
 
     def __call__(self, *args: P.args, **kwargs: P.kwargs) -> R:
-        key: tuple[object, ...] = (
-            args if not kwargs else (args, tuple(sorted(kwargs.items())))
-        )
+        key: tuple[object, ...] = (args, tuple(sorted(kwargs.items())))
         with self._condition:
-            while key in self._in_flight:
+            while True:
+                if key in self._cache:
+                    self._hits += 1
+                    self._cache.move_to_end(key)
+                    return self._cache[key]
+                if key not in self._in_flight:
+                    self._in_flight.add(key)
+                    self._misses += 1
+                    start_generation = self._generation
+                    break
                 self._condition.wait()
-            self._in_flight.add(key)
+
+        value: R | None = None
+        succeeded = False
         try:
-            return self._cached(*args, **kwargs)
+            value = self._func(*args, **kwargs)
+            succeeded = True
         finally:
             with self._condition:
+                if (
+                    succeeded
+                    and self._generation == start_generation
+                    and (self._maxsize is None or self._maxsize > 0)
+                ):
+                    self._cache[key] = cast(R, value)
+                    self._cache.move_to_end(key)
+                    if self._maxsize is not None and len(self._cache) > self._maxsize:
+                        self._cache.popitem(last=False)
                 self._in_flight.discard(key)
                 self._condition.notify_all()
+        return cast(R, value)
 
     def cache_info(self) -> _CacheInfo:
-        """Return statistics from the underlying LRU cache."""
-        return self._cached.cache_info()
+        """Return hit, miss, maxsize, and size statistics for the cache."""
+        with self._condition:
+            return _CacheInfo(self._hits, self._misses, self._maxsize, len(self._cache))
 
     def cache_clear(self) -> None:
-        """Clear all entries from the underlying LRU cache."""
-        self._cached.cache_clear()
+        """Clear all cached entries and reset cache statistics."""
+        with self._condition:
+            self._cache.clear()
+            self._hits = 0
+            self._misses = 0
+            self._generation += 1
 
 
 def _single_flight_lru_cache[**P, R](

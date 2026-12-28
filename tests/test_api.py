@@ -7211,6 +7211,88 @@ def test_concurrent_default_snapshot_requests_coalesce_expected_points_cache(
         _clear_all_api_caches()
 
 
+def test_single_flight_lru_cache_wakes_waiters_on_leader_exception(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    leader_entered = threading.Event()
+    waiter_blocked = threading.Event()
+    release_leader = threading.Event()
+    calls = 0
+
+    @api._single_flight_lru_cache(maxsize=4)
+    def loader(key: str) -> str:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            leader_entered.set()
+            assert release_leader.wait(timeout=5)
+            raise RuntimeError("transient loader failure")
+        return f"value:{key}"
+
+    real_wait = loader._condition.wait
+
+    def tracked_wait(timeout: float | None = None) -> bool:
+        waiter_blocked.set()
+        return real_wait(timeout=timeout)
+
+    monkeypatch.setattr(loader._condition, "wait", tracked_wait)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        leader_future = pool.submit(loader, "alpha")
+        assert leader_entered.wait(timeout=5)
+        waiter_future = pool.submit(loader, "alpha")
+        assert waiter_blocked.wait(timeout=5)
+        release_leader.set()
+
+        with pytest.raises(RuntimeError, match="transient loader failure"):
+            leader_future.result(timeout=5)
+        assert waiter_future.result(timeout=5) == "value:alpha"
+
+    assert calls == 2
+    assert loader("alpha") == "value:alpha"
+    assert calls == 2
+    info = loader.cache_info()
+    assert info.hits == 1
+    assert info.misses == 2
+    assert info.currsize == 1
+
+
+def test_single_flight_lru_cache_clear_during_in_flight_drops_stale_result() -> None:
+    leader_entered = threading.Event()
+    release_leader = threading.Event()
+    calls = 0
+
+    @api._single_flight_lru_cache(maxsize=4)
+    def loader(key: str) -> str:
+        nonlocal calls
+        calls += 1
+        attempt = calls
+        if attempt == 1:
+            leader_entered.set()
+            assert release_leader.wait(timeout=5)
+        return f"{key}:{attempt}"
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        leader_future = pool.submit(loader, "beta")
+        assert leader_entered.wait(timeout=5)
+        loader.cache_clear()
+        release_leader.set()
+        assert leader_future.result(timeout=5) == "beta:1"
+
+    cleared_info = loader.cache_info()
+    assert cleared_info.currsize == 0
+    assert cleared_info.hits == 0
+    assert cleared_info.misses == 0
+
+    assert loader("beta") == "beta:2"
+    assert loader("beta") == "beta:2"
+    final_info = loader.cache_info()
+    assert final_info.currsize == 1
+    assert final_info.misses == 1
+    assert final_info.hits == 1
+    assert calls == 2
+
+
 def test_player_detail_attaches_expected_points_for_live_historical_and_archived(
     points_client: TestClient,
 ) -> None:
