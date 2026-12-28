@@ -36,6 +36,8 @@ export type SquadSortColumn =
 	| "fdr"
 	| "expected_points"
 	| "expected_points_per_million"
+	| "expected_points_3gw"
+	| "expected_points_5gw"
 	| "projected_xgi"
 	| "est_xgi90"
 	| "window_xgi90"
@@ -71,6 +73,8 @@ export const SQUAD_SORT_COLUMNS: readonly SquadSortColumn[] = [
 	"fdr",
 	"expected_points",
 	"expected_points_per_million",
+	"expected_points_3gw",
+	"expected_points_5gw",
 	"projected_xgi",
 	"est_xgi90",
 	"window_xgi90",
@@ -97,6 +101,8 @@ export const SQUAD_SORT_DEFAULT_DIRECTION: Readonly<
 	fdr: "asc",
 	expected_points: "desc",
 	expected_points_per_million: "desc",
+	expected_points_3gw: "desc",
+	expected_points_5gw: "desc",
 	projected_xgi: "desc",
 	est_xgi90: "desc",
 	window_xgi90: "desc",
@@ -199,6 +205,41 @@ export function squadRowExpectedPointsPerMillion(
 		return null;
 	}
 	return points / price;
+}
+
+// Compute 3-GW or 5-GW expected points shown and sorted in Squad Overview.
+// Return null once the season is over or when nextGw is unknown, gate on
+// expected_points_gw matching nextGw when present so stale cached form rows
+// never leak (while allowing null expected_points_gw when a player blanks in
+// nextGw but plays later in the window), and project 0 for unavailable players
+// whose underlying horizon field is present.
+export function squadRowHorizonExpectedPoints(
+	row: Pick<SquadOverviewRow, "form" | "current">,
+	nextGw: number | null,
+	horizon: 3 | 5,
+): number | null {
+	if (nextGw === null || isSeasonOver(nextGw)) {
+		return null;
+	}
+	const rawPoints = finiteOrNull(
+		horizon === 3
+			? row.form?.expected_points_3gw
+			: row.form?.expected_points_5gw,
+	);
+	if (rawPoints === null) {
+		return null;
+	}
+	if (
+		row.form?.expected_points_gw != null &&
+		row.form.expected_points_gw !== nextGw
+	) {
+		return null;
+	}
+	const status = (row.current ?? row.form)?.status ?? null;
+	if (isUnavailableStatus(status)) {
+		return 0;
+	}
+	return rawPoints;
 }
 
 // Compute the actionable next-GW FDR shown in the Squad Overview FDR cell.
@@ -391,6 +432,10 @@ function extractNumericValue(
 			return squadRowExpectedPoints(row, projectionGw);
 		case "expected_points_per_million":
 			return squadRowExpectedPointsPerMillion(row, projectionGw);
+		case "expected_points_3gw":
+			return squadRowHorizonExpectedPoints(row, projectionGw, 3);
+		case "expected_points_5gw":
+			return squadRowHorizonExpectedPoints(row, projectionGw, 5);
 		case "projected_xgi":
 			return finiteOrNull(row.form?.projected_xgi);
 		case "est_xgi90":

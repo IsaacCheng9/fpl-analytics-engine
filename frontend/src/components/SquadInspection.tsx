@@ -46,6 +46,7 @@ import {
 	squadAriaSort,
 	squadRowExpectedPoints,
 	squadRowExpectedPointsPerMillion,
+	squadRowHorizonExpectedPoints,
 } from "../lib/squadOverviewSort";
 import {
 	formatExpectedPointsBreakdown,
@@ -130,6 +131,20 @@ const SQUAD_TABLE_COLUMNS: readonly SquadTableColumnDef[] = [
 		align: "right",
 		title:
 			"Next-gameweek expected FPL points divided by price. Higher indicates stronger short-term value per million",
+	},
+	{
+		key: "expected_points_3gw",
+		label: "3-GW xPts",
+		align: "right",
+		title:
+			"Sum of expected FPL points across the next 3 gameweeks' scheduled fixtures (0 when blanking across the window or ruled out)",
+	},
+	{
+		key: "expected_points_5gw",
+		label: "5-GW xPts",
+		align: "right",
+		title:
+			"Sum of expected FPL points across the next 5 gameweeks' scheduled fixtures (0 when blanking across the window or ruled out)",
 	},
 	{
 		key: "projected_xgi",
@@ -876,6 +891,16 @@ function SquadSectionBody({
 					row,
 					projectionGw,
 				);
+				const rowExpectedPoints3gw = squadRowHorizonExpectedPoints(
+					row,
+					projectionGw,
+					3,
+				);
+				const rowExpectedPoints5gw = squadRowHorizonExpectedPoints(
+					row,
+					projectionGw,
+					5,
+				);
 				const transferPrices = fmtTransferPrices(
 					row.pick.purchase_price,
 					row.pick.selling_price,
@@ -991,6 +1016,12 @@ function SquadSectionBody({
 						</td>
 						<td className="px-3 py-2 text-right tabular-nums">
 							{fmtNum(rowExpectedPointsPerMillion, 2)}
+						</td>
+						<td className="px-3 py-2 text-right tabular-nums">
+							{fmtNum(rowExpectedPoints3gw, 1)}
+						</td>
+						<td className="px-3 py-2 text-right tabular-nums">
+							{fmtNum(rowExpectedPoints5gw, 1)}
 						</td>
 						<td className="px-3 py-2">{fmtNum(form?.projected_xgi ?? null)}</td>
 						<td className="px-3 py-2">{fmtNum(form?.est_xgi90 ?? null)}</td>
