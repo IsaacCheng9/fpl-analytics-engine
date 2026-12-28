@@ -477,6 +477,7 @@ export function PlayerComparePanel({
 														{row.label}
 													</th>
 													<td
+														title={row.leftTitle}
 														className={`px-3 py-2 ${valueCellClass(row, "left")}`}
 													>
 														{row.leftFixtures !== undefined ? (
@@ -489,6 +490,7 @@ export function PlayerComparePanel({
 														)}
 													</td>
 													<td
+														title={row.rightTitle}
 														className={`px-3 py-2 ${valueCellClass(row, "right")}`}
 													>
 														{row.rightFixtures !== undefined ? (

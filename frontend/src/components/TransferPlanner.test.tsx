@@ -30,6 +30,9 @@ type PlayerSpec = {
 	price?: number | null;
 	sell?: number | null;
 	points?: number | null;
+	points3gw?: number | null;
+	points5gw?: number | null;
+	nextGw?: number;
 };
 
 function makeRow(spec: PlayerSpec): SquadInsightRow {
@@ -41,6 +44,9 @@ function makeRow(spec: PlayerSpec): SquadInsightRow {
 		price = 7.5,
 		sell = null,
 		points = 3,
+		points3gw,
+		points5gw,
+		nextGw = NEXT_GW,
 	} = spec;
 	const identity = {
 		element,
@@ -62,15 +68,17 @@ function makeRow(spec: PlayerSpec): SquadInsightRow {
 			...identity,
 			price,
 			status: "a",
-			next_fixture_gw: NEXT_GW,
-			scheduled_fixture_gws: [NEXT_GW],
+			next_fixture_gw: nextGw,
+			scheduled_fixture_gws: [nextGw],
 		} as CurrentPlayerContext,
 		form: {
 			...identity,
 			price: price ?? 0,
 			status: "a",
 			expected_points: points,
-			expected_points_gw: points === null ? null : NEXT_GW,
+			expected_points_gw: points === null ? null : nextGw,
+			...(points3gw !== undefined ? { expected_points_3gw: points3gw } : {}),
+			...(points5gw !== undefined ? { expected_points_5gw: points5gw } : {}),
 			projected_xgi: 0.3,
 		} as FormPlayer,
 	};
@@ -721,6 +729,7 @@ describe("TransferPlanner persistence and Clear Plan", () => {
 		fireEvent.click(planner.getByRole("button", { name: "Wildcard" }));
 		expect(loadTransferPlan(teamAKey)).toEqual({
 			chip: "wildcard",
+			horizon: 1,
 			drafts: [{ outElement: 8, inElement: 22 }],
 		});
 
@@ -745,6 +754,7 @@ describe("TransferPlanner persistence and Clear Plan", () => {
 		).toHaveAttribute("aria-pressed", "true");
 		expect(loadTransferPlan(teamBKey)).toEqual({
 			chip: "bboost",
+			horizon: 1,
 			drafts: [{ outElement: 9, inElement: 21 }],
 		});
 
@@ -753,10 +763,12 @@ describe("TransferPlanner persistence and Clear Plan", () => {
 		fireEvent.click(planner.getByRole("button", { name: "Free Hit" }));
 		expect(loadTransferPlan(teamBKey)).toEqual({
 			chip: "freehit",
+			horizon: 1,
 			drafts: [{ outElement: 9, inElement: 23 }],
 		});
 		expect(loadTransferPlan(teamAKey)).toEqual({
 			chip: "wildcard",
+			horizon: 1,
 			drafts: [{ outElement: 8, inElement: 22 }],
 		});
 
@@ -774,6 +786,7 @@ describe("TransferPlanner persistence and Clear Plan", () => {
 		// Team A's persisted plan stays intact.
 		expect(loadTransferPlan(teamAKey)).toEqual({
 			chip: "wildcard",
+			horizon: 1,
 			drafts: [{ outElement: 8, inElement: 22 }],
 		});
 	});
@@ -1066,5 +1079,327 @@ describe("TransferPlanner external pendingTransfer hook", () => {
 		expect(planner.getByRole("combobox", { name: "In 3" })).toHaveValue(
 			"Budget - Fulham - MID",
 		);
+	});
+});
+
+describe("TransferPlanner multi-GW horizon toggle", () => {
+	function renderMultiGwPlanner({
+		storageKey,
+		bank = 5,
+		freeTransfers = 2,
+		nextGw = NEXT_GW,
+	}: {
+		storageKey?: string | null;
+		bank?: number;
+		freeTransfers?: number | null;
+		nextGw?: number;
+	} = {}) {
+		const squadRows = POSITIONS.map((position, index) => {
+			const element = index + 1;
+			return makeRow({
+				element,
+				position,
+				points: 3,
+				points3gw: 9,
+				points5gw: 15,
+				nextGw,
+			});
+		});
+		const market = [
+			...squadRows,
+			makeRow({
+				element: 20,
+				webName: "SprintStar",
+				position: "MID",
+				team: "Leeds",
+				price: 8.0,
+				points: 8,
+				points3gw: 14,
+				points5gw: 20,
+				nextGw,
+			}),
+			makeRow({
+				element: 21,
+				webName: "FixtureRunner",
+				position: "MID",
+				team: "Fulham",
+				price: 7.0,
+				points: 4,
+				points3gw: 21,
+				points5gw: 35,
+				nextGw,
+			}),
+		];
+		render(
+			<TransferPlanner
+				squadRows={squadRows}
+				currentPlayers={market.flatMap((row) =>
+					row.current ? [row.current] : [],
+				)}
+				formPlayers={market.flatMap((row) => (row.form ? [row.form] : []))}
+				bank={bank}
+				freeTransfers={freeTransfers}
+				nextGw={nextGw}
+				storageKey={storageKey}
+			/>,
+		);
+		return within(screen.getByRole("region", { name: "Transfer Planner" }));
+	}
+
+	test("switches 1 GW / 3 GW / 5 GW horizons, re-sorts replacements, persists, and resets on Clear Plan", () => {
+		const key = "fpl:planner:horizon";
+		const planner = renderMultiGwPlanner({ storageKey: key });
+
+		const horizonGroup = planner.getByRole("group", { name: "Horizon" });
+		expect(
+			within(horizonGroup).getByRole("button", { name: "1 GW" }),
+		).toHaveAttribute("aria-pressed", "true");
+		expect(planner.getByText("Next-GW Best XI + Captain")).toBeInTheDocument();
+
+		choose(planner, "Out 1", /^Player 8 /);
+		fireEvent.focus(planner.getByRole("combobox", { name: "In 1" }));
+		// On 1 GW, SprintStar (8) outranks FixtureRunner (4).
+		expect(
+			planner.getAllByRole("option").map((option) => option.textContent),
+		).toEqual(["SprintStar - Leeds - MID", "FixtureRunner - Fulham - MID"]);
+
+		// Switch to 3 GW: FixtureRunner (21) outranks SprintStar (14).
+		fireEvent.click(within(horizonGroup).getByRole("button", { name: "3 GW" }));
+		expect(
+			within(horizonGroup).getByRole("button", { name: "3 GW" }),
+		).toHaveAttribute("aria-pressed", "true");
+		expect(
+			planner.getByText("Next 3 GWs Best XI + Captain"),
+		).toBeInTheDocument();
+		fireEvent.focus(planner.getByRole("combobox", { name: "In 1" }));
+		expect(
+			planner.getAllByRole("option").map((option) => option.textContent),
+		).toEqual(["FixtureRunner - Fulham - MID", "SprintStar - Leeds - MID"]);
+
+		choose(planner, "In 1", /^FixtureRunner /);
+		// Roll 3 GW: 11 x 9 + 9 = 108.0. Planned: 10 x 9 + 21 + 21 = 132.0 (+24.0).
+		expect(comparisonRow(planner, "Best XI xPts (3 GW)")).toEqual([
+			"108.0",
+			"132.0",
+		]);
+		expect(comparisonRow(planner, "Net xPts Change")).toEqual(["-", "+24.0"]);
+		expect(loadTransferPlan(key)).toEqual({
+			chip: "none",
+			horizon: 3,
+			drafts: [{ outElement: 8, inElement: 21 }],
+		});
+
+		// Triple Captain on 3 GW adds 1-GW captain bonus (4.0 for FixtureRunner) without misleading x3 suffix.
+		fireEvent.click(planner.getByRole("button", { name: "Triple Captain" }));
+		expect(comparisonRow(planner, "Best XI xPts (3 GW)")).toEqual([
+			"108.0",
+			"136.0",
+		]);
+		expect(comparisonRow(planner, "Optimal Captain")).toEqual([
+			"Player 1 (9.0)",
+			"FixtureRunner (21.0)",
+		]);
+		expect(
+			planner.getByText(
+				"Triple Captain adds FixtureRunner (+4.0 xPts) in GW18 only (single-GW chip).",
+			),
+		).toBeInTheDocument();
+
+		// Free Hit on 3 GW reverts evaluation to 1 GW with explanatory note.
+		fireEvent.click(planner.getByRole("button", { name: "Free Hit" }));
+		expect(comparisonRow(planner, "Best XI xPts")).toEqual(["36.0", "38.0"]);
+		expect(
+			planner.getByText(
+				"Free Hit lasts one gameweek, so projections are evaluated over 1 GW.",
+			),
+		).toBeInTheDocument();
+
+		// 5 GW with No Chip shows 5-GW label and totals.
+		fireEvent.click(planner.getByRole("button", { name: "No Chip" }));
+		fireEvent.click(within(horizonGroup).getByRole("button", { name: "5 GW" }));
+		expect(
+			planner.getByText("Next 5 GWs Best XI + Captain"),
+		).toBeInTheDocument();
+		// Roll 5 GW: 11 x 15 + 15 = 180.0. Planned: 10 x 15 + 35 + 35 = 220.0.
+		expect(comparisonRow(planner, "Best XI xPts (5 GW)")).toEqual([
+			"180.0",
+			"220.0",
+		]);
+
+		// Clear Plan resets horizon back to 1 GW and clears storage.
+		fireEvent.click(planner.getByRole("button", { name: "Clear Plan" }));
+		expect(
+			within(horizonGroup).getByRole("button", { name: "1 GW" }),
+		).toHaveAttribute("aria-pressed", "true");
+		expect(loadTransferPlan(key)).toBeNull();
+	});
+
+	test("shows Clear Plan and fallback note when selecting 3 GW without multi-GW projections", () => {
+		const { planner } = renderPlanner();
+		const horizonGroup = planner.getByRole("group", { name: "Horizon" });
+		fireEvent.click(within(horizonGroup).getByRole("button", { name: "3 GW" }));
+
+		expect(
+			planner.getByText(
+				"3-GW expected points are unavailable for this squad, so showing 1-GW xPts.",
+			),
+		).toBeInTheDocument();
+		expect(
+			planner.getByRole("button", { name: "Clear Plan" }),
+		).toBeInTheDocument();
+	});
+
+	test("caps displayed horizon labels at remaining gameweeks near season end and clamps GW38 to 1 GW", () => {
+		const gw38Planner = renderMultiGwPlanner({ nextGw: 38 });
+		const gw38Horizon = gw38Planner.getByRole("group", { name: "Horizon" });
+		fireEvent.click(within(gw38Horizon).getByRole("button", { name: "5 GW" }));
+
+		expect(
+			gw38Planner.getByText("Next-GW Best XI + Captain"),
+		).toBeInTheDocument();
+		expect(gw38Planner.queryByText(/5 GWs/)).not.toBeInTheDocument();
+		expect(gw38Planner.queryByText(/\(5 GW\)/)).not.toBeInTheDocument();
+		expect(
+			gw38Planner.getByRole("rowheader", { name: "Best XI xPts" }),
+		).toBeInTheDocument();
+
+		// Selecting Triple Captain at GW38 with 5 GW shows the x3 suffix and no
+		// multi-GW single-GW chip note because effectiveHorizon is clamped to 1.
+		fireEvent.click(
+			gw38Planner.getByRole("button", { name: "Triple Captain" }),
+		);
+		expect(comparisonRow(gw38Planner, "Optimal Captain")).toEqual([
+			"Player 1 (3.0)",
+			"Player 1 (3.0 x3)",
+		]);
+		expect(gw38Planner.queryByText(/single-GW chip/)).not.toBeInTheDocument();
+	});
+
+	test("caps displayed 5-GW labels to remaining gameweeks at GW36", () => {
+		const gw36Planner = renderMultiGwPlanner({ nextGw: 36 });
+		const gw36Horizon = gw36Planner.getByRole("group", { name: "Horizon" });
+		fireEvent.click(within(gw36Horizon).getByRole("button", { name: "5 GW" }));
+
+		expect(
+			gw36Planner.getByText("Next 3 GWs Best XI + Captain"),
+		).toBeInTheDocument();
+		expect(
+			gw36Planner.getByRole("rowheader", { name: "Best XI xPts (3 GW)" }),
+		).toBeInTheDocument();
+	});
+
+	test("displays both GW1 and remaining-GW captains when split single-GW chips pick different captains", () => {
+		const squadRows = POSITIONS.map((position, index) => {
+			const element = index + 1;
+			if (element === 8) {
+				return makeRow({
+					element,
+					position,
+					points: 9,
+					points3gw: 15,
+					points5gw: 25,
+				});
+			}
+			if (element === 13) {
+				return makeRow({
+					element,
+					position,
+					points: 5,
+					points3gw: 18,
+					points5gw: 30,
+				});
+			}
+			return makeRow({
+				element,
+				position,
+				points: 2,
+				points3gw: 6,
+				points5gw: 10,
+			});
+		});
+		render(
+			<TransferPlanner
+				squadRows={squadRows}
+				currentPlayers={squadRows.flatMap((row) =>
+					row.current ? [row.current] : [],
+				)}
+				formPlayers={squadRows.flatMap((row) => (row.form ? [row.form] : []))}
+				bank={2}
+				freeTransfers={1}
+				nextGw={NEXT_GW}
+			/>,
+		);
+		const planner = within(
+			screen.getByRole("region", { name: "Transfer Planner" }),
+		);
+		fireEvent.click(
+			within(planner.getByRole("group", { name: "Horizon" })).getByRole(
+				"button",
+				{ name: "3 GW" },
+			),
+		);
+		fireEvent.click(planner.getByRole("button", { name: "Triple Captain" }));
+
+		expect(comparisonRow(planner, "Best XI xPts (3 GW)")).toEqual([
+			"109.0",
+			"118.0",
+		]);
+		expect(comparisonRow(planner, "Optimal Captain")).toEqual([
+			"Player 8 (9.0) / Player 13 (13.0)",
+			"Player 8 (9.0 x3) / Player 13 (13.0)",
+		]);
+		expect(
+			planner.getByText(
+				"Triple Captain adds Player 8 (+9.0 xPts) in GW18 only (single-GW chip). Remaining gameweeks captain Player 13.",
+			),
+		).toBeInTheDocument();
+	});
+
+	test("omits stale Buy price when a restored incoming player is now owned in the squad", () => {
+		const key = "fpl-transfer-plan:stale-buy-test";
+		saveTransferPlan(key, {
+			drafts: [{ outElement: 8, inElement: 20 }],
+			chip: "none",
+			horizon: 1,
+		});
+		const fixtures = buildFixtures();
+		const starRow = makeRow({
+			element: 20,
+			webName: "Star",
+			position: "MID",
+			team: "Leeds",
+			price: 8.0,
+			points: 8,
+		});
+		const refreshedSquad = fixtures.squadRows.map((row) =>
+			row.pick.element === 9
+				? {
+						...starRow,
+						pick: { ...starRow.pick, squad_position: 9, is_starting: true },
+					}
+				: row,
+		);
+		render(
+			<TransferPlanner
+				squadRows={refreshedSquad}
+				currentPlayers={fixtures.currentPlayers}
+				formPlayers={fixtures.formPlayers}
+				bank={1.0}
+				freeTransfers={1}
+				nextGw={NEXT_GW}
+				storageKey={key}
+			/>,
+		);
+		const planner = within(
+			screen.getByRole("region", { name: "Transfer Planner" }),
+		);
+
+		expect(planner.getByRole("combobox", { name: "Out 1" })).toHaveValue(
+			"Player 8 - Club 8 - MID",
+		);
+		expect(planner.getByRole("combobox", { name: "In 1" })).toHaveValue("");
+		expect(planner.queryByText(/Buy /)).not.toBeInTheDocument();
+		expect(comparisonRow(planner, "Best XI xPts")).toEqual(["46.0", "-"]);
+		window.localStorage.removeItem(key);
 	});
 });

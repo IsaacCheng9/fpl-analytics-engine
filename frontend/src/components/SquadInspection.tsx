@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type {
 	CurrentPlayerContext,
 	DefconProbabilityPlayer,
@@ -48,6 +48,10 @@ import {
 	squadRowExpectedPointsPerMillion,
 } from "../lib/squadOverviewSort";
 import {
+	formatExpectedPointsBreakdown,
+	ZERO_EXPECTED_POINTS_BREAKDOWN,
+} from "../lib/xptsBreakdown";
+import {
 	parseOptionalInputNumber,
 	roundTo1Decimal,
 	SQUAD_BANK_MAX,
@@ -61,7 +65,10 @@ import {
 } from "./FixtureStrip";
 import { PlayerStatusBadges } from "./PlayerStatusBadges";
 import { SquadStateBar } from "./SquadStateBar";
-import { TransferPlanner } from "./TransferPlanner";
+import {
+	type PendingTransferRequest,
+	TransferPlanner,
+} from "./TransferPlanner";
 
 // Carry player identity alongside position, club, and budget inputs so callers
 // can enforce the 3-club limit and let users refine the selling price. Set
@@ -810,6 +817,7 @@ function SquadSectionBody({
 	stripEndGw,
 	onPlayerClick,
 	onFindReplacement,
+	onPlanTransferOut,
 }: {
 	title: string;
 	rows: SquadInspectionRow[];
@@ -822,6 +830,7 @@ function SquadSectionBody({
 	stripEndGw: number | undefined;
 	onPlayerClick: (element: number) => void;
 	onFindReplacement: (request: ReplacementRequest) => void;
+	onPlanTransferOut?: (element: number) => void;
 }) {
 	if (rows.length === 0) {
 		return null;
@@ -854,6 +863,15 @@ function SquadSectionBody({
 				const name = playerName(row);
 				const nextFdr = actionableNextFdr(current, nextGw);
 				const rowExpectedPoints = squadRowExpectedPoints(row, projectionGw);
+				const rowExpectedPointsTitle =
+					rowExpectedPoints !== null && form?.expected_points_breakdown != null
+						? isUnavailableStatus((current ?? form)?.status ?? null) ||
+							hasBlankNextGw(row, projectionGw)
+							? ZERO_EXPECTED_POINTS_BREAKDOWN
+							: (formatExpectedPointsBreakdown(
+									form.expected_points_breakdown,
+								) ?? undefined)
+						: undefined;
 				const rowExpectedPointsPerMillion = squadRowExpectedPointsPerMillion(
 					row,
 					projectionGw,
@@ -965,7 +983,10 @@ function SquadSectionBody({
 						>
 							{nextFdr == null ? "-" : formatFdrValue(nextFdr)}
 						</td>
-						<td className="px-3 py-2 text-right tabular-nums">
+						<td
+							title={rowExpectedPointsTitle}
+							className="px-3 py-2 text-right tabular-nums"
+						>
 							{fmtNum(rowExpectedPoints, 1)}
 						</td>
 						<td className="px-3 py-2 text-right tabular-nums">
@@ -1001,17 +1022,33 @@ function SquadSectionBody({
 							</div>
 						</td>
 						<td className="px-3 py-2">
-							<button
-								type="button"
-								aria-label={`Find replacement for ${name}`}
-								className="cursor-pointer rounded-md border border-zinc-300 bg-white px-2.5 py-1 font-medium text-xs text-zinc-700 hover:border-sky-300 hover:bg-sky-50 hover:text-sky-800 focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:border-sky-700 dark:hover:bg-sky-950/60 dark:hover:text-sky-200"
-								onClick={(event) => {
-									event.stopPropagation();
-									onFindReplacement(buildReplacementRequest(row, bank));
-								}}
-							>
-								Replace
-							</button>
+							<div className="flex items-center gap-1.5">
+								<button
+									type="button"
+									aria-label={`Find replacement for ${name}`}
+									className="cursor-pointer rounded-md border border-zinc-300 bg-white px-2.5 py-1 font-medium text-xs text-zinc-700 hover:border-sky-300 hover:bg-sky-50 hover:text-sky-800 focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:border-sky-700 dark:hover:bg-sky-950/60 dark:hover:text-sky-200"
+									onClick={(event) => {
+										event.stopPropagation();
+										onFindReplacement(buildReplacementRequest(row, bank));
+									}}
+								>
+									Replace
+								</button>
+								{onPlanTransferOut ? (
+									<button
+										type="button"
+										aria-label={`Plan transfer out for ${name}`}
+										title="Pre-fill outgoing player in Transfer Planner"
+										className="cursor-pointer rounded-md border border-sky-300 bg-sky-50 px-2.5 py-1 font-medium text-xs text-sky-800 hover:bg-sky-100 focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-sky-700 dark:bg-sky-950/60 dark:text-sky-200 dark:hover:bg-sky-950"
+										onClick={(event) => {
+											event.stopPropagation();
+											onPlanTransferOut(row.pick.element);
+										}}
+									>
+										Plan
+									</button>
+								) : null}
+							</div>
 						</td>
 					</tr>
 				);
@@ -1030,6 +1067,7 @@ function SquadTable({
 	stripEndGw,
 	onPlayerClick,
 	onFindReplacement,
+	onPlanTransferOut,
 }: {
 	startingRows: SquadInspectionRow[];
 	benchRows: SquadInspectionRow[];
@@ -1040,6 +1078,7 @@ function SquadTable({
 	stripEndGw: number | undefined;
 	onPlayerClick: (element: number) => void;
 	onFindReplacement: (request: ReplacementRequest) => void;
+	onPlanTransferOut?: (element: number) => void;
 }) {
 	const [sort, setSort] = useState<SquadSortState>(null);
 
@@ -1150,6 +1189,7 @@ function SquadTable({
 						stripEndGw={stripEndGw}
 						onPlayerClick={onPlayerClick}
 						onFindReplacement={onFindReplacement}
+						onPlanTransferOut={onPlanTransferOut}
 					/>
 					<SquadSectionBody
 						title="Bench"
@@ -1163,6 +1203,7 @@ function SquadTable({
 						stripEndGw={stripEndGw}
 						onPlayerClick={onPlayerClick}
 						onFindReplacement={onFindReplacement}
+						onPlanTransferOut={onPlanTransferOut}
 					/>
 				</table>
 			</div>
@@ -1171,6 +1212,8 @@ function SquadTable({
 }
 
 export function SquadInspection({
+	entryId = null,
+	season = null,
 	picks,
 	formPlayers,
 	currentPlayers,
@@ -1188,12 +1231,16 @@ export function SquadInspection({
 	importedBank = null,
 	bankOverride = null,
 	onBankOverrideChange,
+	pendingTransfer = null,
+	onPendingTransferHandled,
 	loading,
 	error,
 	onRetry,
 	onPlayerClick,
 	onFindReplacement,
 }: {
+	entryId?: number | null;
+	season?: string | null;
 	picks: FplTeamPick[];
 	formPlayers: FormPlayer[];
 	currentPlayers: CurrentPlayerContext[];
@@ -1212,6 +1259,8 @@ export function SquadInspection({
 	importedBank?: number | null;
 	bankOverride?: number | null;
 	onBankOverrideChange?: (value: number | null) => void;
+	pendingTransfer?: PendingTransferRequest | null;
+	onPendingTransferHandled?: () => void;
 	loading: boolean;
 	error: boolean;
 	onRetry?: () => void;
@@ -1223,6 +1272,30 @@ export function SquadInspection({
 	const externalBank = bankOverride ?? fallbackBank;
 	const [bankInput, setBankInput] = useState(() => externalBank.toFixed(1));
 	const lastExternalBankRef = useRef(externalBank);
+	const plannerRef = useRef<HTMLDivElement | null>(null);
+	const localNonceRef = useRef(0);
+	const lastScrolledNonceRef = useRef<number | null>(null);
+	const [localPendingTransfer, setLocalPendingTransfer] =
+		useState<PendingTransferRequest | null>(null);
+
+	const activePendingTransfer = pendingTransfer ?? localPendingTransfer;
+	const handlePlannerPendingTransferHandled = useCallback(() => {
+		if (pendingTransfer !== null) {
+			onPendingTransferHandled?.();
+		} else {
+			setLocalPendingTransfer(null);
+		}
+	}, [pendingTransfer, onPendingTransferHandled]);
+
+	function handlePlanTransferOut(element: number) {
+		// Use negative local nonces so they stay disjoint from positive external nonces.
+		localNonceRef.current -= 1;
+		setLocalPendingTransfer({
+			outElement: element,
+			inElement: null,
+			nonce: localNonceRef.current,
+		});
+	}
 
 	// Sync the local text draft when imported or URL-persisted bank changes
 	// externally, without clobbering in-progress decimal typing.
@@ -1294,6 +1367,26 @@ export function SquadInspection({
 	const startSitCues = findStartSitCues(startingRows, benchRows, {
 		nextGw: planningGw,
 	});
+	const seasonOver = isSeasonOver(planningGw);
+	const plannerVisible =
+		!loading && !error && allRows.length > 0 && !seasonOver;
+	const plannerStorageKey =
+		entryId != null && season ? `fpl-transfer-plan:${season}:${entryId}` : null;
+
+	useEffect(() => {
+		if (
+			!plannerVisible ||
+			activePendingTransfer === null ||
+			lastScrolledNonceRef.current === activePendingTransfer.nonce
+		) {
+			return;
+		}
+		lastScrolledNonceRef.current = activePendingTransfer.nonce;
+		plannerRef.current?.scrollIntoView?.({
+			behavior: "smooth",
+			block: "nearest",
+		});
+	}, [plannerVisible, activePendingTransfer]);
 
 	function handleBankInputChange(value: string) {
 		setBankInput(value);
@@ -1530,15 +1623,21 @@ export function SquadInspection({
 						seasonOver={isSeasonOver(planningGw)}
 						onPlayerClick={onPlayerClick}
 					/>
-					{isSeasonOver(planningGw) ? null : (
-						<TransferPlanner
-							squadRows={allRows}
-							currentPlayers={currentPlayers}
-							formPlayers={formPlayers}
-							bank={bank}
-							freeTransfers={freeTransfers}
-							nextGw={planningGw}
-						/>
+					{seasonOver ? null : (
+						<div ref={plannerRef}>
+							<TransferPlanner
+								squadRows={allRows}
+								currentPlayers={currentPlayers}
+								formPlayers={formPlayers}
+								bank={bank}
+								freeTransfers={freeTransfers}
+								nextGw={planningGw}
+								chipsRemaining={chipsRemaining}
+								storageKey={plannerStorageKey}
+								pendingTransfer={activePendingTransfer}
+								onPendingTransferHandled={handlePlannerPendingTransferHandled}
+							/>
+						</div>
 					)}
 					<SquadTable
 						startingRows={startingRows}
@@ -1550,6 +1649,7 @@ export function SquadInspection({
 						stripEndGw={stripEndGw}
 						onPlayerClick={onPlayerClick}
 						onFindReplacement={onFindReplacement}
+						onPlanTransferOut={seasonOver ? undefined : handlePlanTransferOut}
 					/>
 				</>
 			)}

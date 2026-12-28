@@ -1,5 +1,13 @@
 import type { ColumnDef, SortingState } from "@tanstack/react-table";
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import {
+	lazy,
+	Suspense,
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import {
 	buildClubColumns,
 	buildDefconColumns,
@@ -26,6 +34,7 @@ import {
 	SquadInspection,
 } from "./components/SquadInspection";
 import { ThemeToggle } from "./components/ThemeToggle";
+import type { PendingTransferRequest } from "./components/TransferPlanner";
 import { useDashboardQueries } from "./hooks/useDashboardQueries";
 import { useTheme } from "./hooks/useTheme";
 import {
@@ -55,6 +64,7 @@ import {
 	matchesReplacementPosition,
 	resolveReplacement,
 } from "./lib/replacement";
+import { isSeasonOver, resolvePlanningGw } from "./lib/squadInsights";
 import { sortingFromParam, sortingToParam } from "./lib/tableSort";
 import {
 	type AttackingMetric,
@@ -129,10 +139,14 @@ export default function App() {
 		null,
 	);
 	const [enforceClubLimit, setEnforceClubLimit] = useState(true);
+	const [pendingTransfer, setPendingTransfer] =
+		useState<PendingTransferRequest | null>(null);
+	const pendingTransferNonceRef = useRef(0);
 	const [urlState, setUrlState] = useUrlState((restored) => {
 		setFplTeamInput(restored.fplTeamId?.toString() ?? "");
 		setSellingPriceDraft(null);
 		setEnforceClubLimit(true);
+		setPendingTransfer(null);
 	});
 	const {
 		tab,
@@ -317,6 +331,18 @@ export default function App() {
 			setShowShortlistedOnly(false);
 		}
 	}, [shortlist.length, showShortlistedOnly, setShowShortlistedOnly]);
+
+	const prevFplTeamIdRef = useRef(fplTeamId);
+	useEffect(() => {
+		if (prevFplTeamIdRef.current !== fplTeamId) {
+			prevFplTeamIdRef.current = fplTeamId;
+			setPendingTransfer(null);
+		}
+	}, [fplTeamId]);
+
+	const handlePendingTransferHandled = useCallback(() => {
+		setPendingTransfer(null);
+	}, []);
 
 	useEffect(() => {
 		if (fplTeamId === null && ownershipFilter !== "all") {
@@ -639,6 +665,25 @@ export default function App() {
 		setShowShortlistedOnly(false);
 		setOwnershipFilter("all");
 		clearReplacingPlayer();
+	}
+
+	function planTransferFromReplace(inElement: number) {
+		if (replacingPlayer === null) {
+			return;
+		}
+		const sellingPriceOverride =
+			replacingPlayer.sellingPrice !== undefined &&
+			replacingPlayer.sellingPrice !== defaultSellingPrice(replacingPlayer)
+				? replacingPlayer.sellingPrice
+				: null;
+		pendingTransferNonceRef.current += 1;
+		setPendingTransfer({
+			outElement: replacingPlayer.element,
+			inElement,
+			sellingPriceOverride,
+			nonce: pendingTransferNonceRef.current,
+		});
+		returnToSquadView();
 	}
 
 	function openCompareWithPlayers(left: number, right: number) {
@@ -1068,8 +1113,13 @@ export default function App() {
 		);
 	};
 
+	const seasonOver = isSeasonOver(
+		resolvePlanningGw(meta.data?.next_gw, squadCurrentContextQuery.data ?? []),
+	);
 	const showCompareFromReplace =
 		isPlayerTab(tab) && !isSquadViewActive && replacingPlayer !== null;
+	const showPlanFromReplace =
+		showCompareFromReplace && !seasonOver && currentContextByElement.size > 0;
 	const renderPlayerRowActions = (row: ShortlistablePlayer) => {
 		const shortlistButton = renderShortlistAction(row);
 		if (
@@ -1079,6 +1129,12 @@ export default function App() {
 		) {
 			return shortlistButton;
 		}
+		const currentCandidate = currentContextByElement.get(row.element);
+		const canPlanCandidate =
+			!seasonOver &&
+			currentCandidate !== undefined &&
+			currentCandidate.position === replacingPlayer.position &&
+			!ownedElements.has(row.element);
 		return (
 			<div className="flex items-center gap-1.5">
 				{shortlistButton}
@@ -1094,6 +1150,20 @@ export default function App() {
 				>
 					Compare
 				</button>
+				{canPlanCandidate ? (
+					<button
+						type="button"
+						aria-label={`Plan transfer: ${replacingPlayer.webName} to ${row.web_name}`}
+						title={`Draft ${replacingPlayer.webName} -> ${row.web_name} in Transfer Planner`}
+						className="cursor-pointer rounded-md border border-emerald-300 bg-emerald-50 px-2 py-1 font-medium text-xs text-emerald-800 hover:bg-emerald-100 focus-visible:outline-2 focus-visible:outline-emerald-500 dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-200 dark:hover:bg-emerald-950"
+						onClick={(event) => {
+							event.stopPropagation();
+							planTransferFromReplace(row.element);
+						}}
+					>
+						Plan
+					</button>
+				) : null}
 			</div>
 		);
 	};
@@ -1160,7 +1230,9 @@ export default function App() {
 				rowClassName={playerRowClassName}
 				rowStickyClassName={playerStickyClassName}
 				renderRowActions={renderPlayerRowActions}
-				rowActionsWidth={showCompareFromReplace ? 144 : 48}
+				rowActionsWidth={
+					showPlanFromReplace ? 208 : showCompareFromReplace ? 144 : 48
+				}
 				rowActionsHeader={"\u2605"}
 				rowActionsHeaderLabel="Shortlist"
 				rowActionsHeaderTooltip="Add or remove players from the shortlist"
@@ -1451,6 +1523,8 @@ export default function App() {
 					>
 						<SquadInspection
 							key={fplTeamId}
+							entryId={fplTeamId}
+							season={liveSeason}
 							picks={squadPicks}
 							formPlayers={squadFormQuery.data ?? []}
 							currentPlayers={squadCurrentContextQuery.data ?? []}
@@ -1468,6 +1542,8 @@ export default function App() {
 							importedBank={importedTeamBank}
 							bankOverride={squadBank}
 							onBankOverrideChange={setSquadBank}
+							pendingTransfer={pendingTransfer}
+							onPendingTransferHandled={handlePendingTransferHandled}
 							loading={
 								fplTeamQuery.isPending ||
 								squadFormQuery.isPending ||

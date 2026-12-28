@@ -3301,6 +3301,311 @@ describe("SquadInspection", () => {
 			expect(planner.getByText("Sell \u00a37.5m (est.)")).toBeInTheDocument();
 		});
 
+		test("wires Plan button in Squad Overview, chipsRemaining, localStorage persistence, and external pendingTransfer", () => {
+			const originalLocalStorage = Object.getOwnPropertyDescriptor(
+				window,
+				"localStorage",
+			);
+			const originalScrollIntoView = Object.getOwnPropertyDescriptor(
+				Element.prototype,
+				"scrollIntoView",
+			);
+			const storage = new Map<string, string>();
+			Object.defineProperty(window, "localStorage", {
+				configurable: true,
+				value: {
+					get length() {
+						return storage.size;
+					},
+					clear: () => storage.clear(),
+					getItem: (key: string) => storage.get(key) ?? null,
+					key: (index: number) => Array.from(storage.keys())[index] ?? null,
+					removeItem: (key: string) => {
+						storage.delete(key);
+					},
+					setItem: (key: string, value: string) => {
+						storage.set(key, value);
+					},
+				} satisfies Storage,
+			});
+
+			const scrollSpy = vi.fn();
+			Element.prototype.scrollIntoView = scrollSpy;
+			try {
+				const onPlayerClick = vi.fn();
+				const onPendingTransferHandled = vi.fn();
+
+				const { rerender } = render(
+					<SquadInspection
+						entryId={456}
+						season="2026-27"
+						picks={squad}
+						formPlayers={market.map((player) =>
+							makeForm({
+								...player,
+								web_name: player.web_name ?? "",
+								expected_points: player.element === 20 ? 8 : 3,
+								expected_points_gw: 18,
+							}),
+						)}
+						currentPlayers={market.map((player) =>
+							makeCurrent({
+								...player,
+								price: player.element === 20 ? 8.2 : 7.5,
+								next_fixture_gw: 18,
+								scheduled_fixture_gws: [18],
+							}),
+						)}
+						defconPlayers={[]}
+						window={5}
+						asOfGw={null}
+						latestGw={17}
+						picksGw={17}
+						nextGw={18}
+						importedBank={0.5}
+						freeTransfers={1}
+						chipsRemaining={[
+							{
+								name: "wildcard",
+								label: "Wildcard",
+								expires_gw: 19,
+								available_from_gw: null,
+							},
+						]}
+						pendingTransfer={{
+							outElement: 8,
+							inElement: 20,
+							sellingPriceOverride: 7.4,
+							nonce: 1,
+						}}
+						onPendingTransferHandled={onPendingTransferHandled}
+						loading={false}
+						error={false}
+						onPlayerClick={onPlayerClick}
+						onFindReplacement={() => {}}
+					/>,
+				);
+
+				const planner = within(
+					screen.getByRole("region", { name: "Transfer Planner" }),
+				);
+				// External pendingTransfer pre-fills Out 1 / In 1, invokes callback, and scrolls into view.
+				expect(onPendingTransferHandled).toHaveBeenCalledTimes(1);
+				expect(planner.getByRole("combobox", { name: "Out 1" })).toHaveValue(
+					"Player 8 - Club 8 - MID",
+				);
+				expect(planner.getByRole("combobox", { name: "In 1" })).toHaveValue(
+					"Star - Leeds - MID",
+				);
+				expect(scrollSpy).toHaveBeenCalledWith({
+					behavior: "smooth",
+					block: "nearest",
+				});
+
+				// chipsRemaining badges unavailable chips in TransferPlanner.
+				expect(
+					planner.getByRole("button", { name: /Bench Boost \(Used\)/ }),
+				).toBeInTheDocument();
+
+				// Persisted under fpl-transfer-plan:<season>:<entryId>.
+				const rawStored = window.localStorage.getItem(
+					"fpl-transfer-plan:2026-27:456",
+				);
+				expect(rawStored).not.toBeNull();
+				expect(JSON.parse(rawStored as string)).toEqual({
+					chip: "none",
+					horizon: 1,
+					drafts: [{ outElement: 8, inElement: 20, sellingPriceOverride: 7.4 }],
+				});
+
+				// Clear external pendingTransfer (simulating parent handling onPendingTransferHandled).
+				rerender(
+					<SquadInspection
+						entryId={456}
+						season="2026-27"
+						picks={squad}
+						formPlayers={market.map((player) =>
+							makeForm({
+								...player,
+								web_name: player.web_name ?? "",
+								expected_points: player.element === 20 ? 8 : 3,
+								expected_points_gw: 18,
+							}),
+						)}
+						currentPlayers={market.map((player) =>
+							makeCurrent({
+								...player,
+								price: player.element === 20 ? 8.2 : 7.5,
+								next_fixture_gw: 18,
+								scheduled_fixture_gws: [18],
+							}),
+						)}
+						defconPlayers={[]}
+						window={5}
+						asOfGw={null}
+						latestGw={17}
+						picksGw={17}
+						nextGw={18}
+						importedBank={0.5}
+						freeTransfers={1}
+						chipsRemaining={[
+							{
+								name: "wildcard",
+								label: "Wildcard",
+								expires_gw: 19,
+								available_from_gw: null,
+							},
+						]}
+						pendingTransfer={null}
+						onPendingTransferHandled={onPendingTransferHandled}
+						loading={false}
+						error={false}
+						onPlayerClick={onPlayerClick}
+						onFindReplacement={() => {}}
+					/>,
+				);
+
+				// Clicking Plan on a Squad Overview row adds that outgoing player without opening player detail.
+				scrollSpy.mockClear();
+				fireEvent.click(
+					screen.getByRole("button", {
+						name: "Plan transfer out for Player 9",
+					}),
+				);
+				expect(onPlayerClick).not.toHaveBeenCalled();
+				expect(planner.getByRole("combobox", { name: "Out 2" })).toHaveValue(
+					"Player 9 - Club 9 - MID",
+				);
+				expect(scrollSpy).toHaveBeenCalledWith({
+					behavior: "smooth",
+					block: "nearest",
+				});
+
+				// Post-season hides both Transfer Planner and Squad Overview Plan buttons.
+				rerender(
+					<SquadInspection
+						entryId={456}
+						season="2026-27"
+						picks={squad}
+						formPlayers={[]}
+						currentPlayers={[]}
+						defconPlayers={[]}
+						window={5}
+						asOfGw={38}
+						latestGw={38}
+						nextGw={null}
+						loading={false}
+						error={false}
+						onPlayerClick={onPlayerClick}
+						onFindReplacement={() => {}}
+					/>,
+				);
+				expect(
+					screen.queryByRole("button", { name: /Plan transfer out for/ }),
+				).not.toBeInTheDocument();
+			} finally {
+				if (originalLocalStorage) {
+					Object.defineProperty(window, "localStorage", originalLocalStorage);
+				} else {
+					Reflect.deleteProperty(window, "localStorage");
+				}
+				if (originalScrollIntoView) {
+					Object.defineProperty(
+						Element.prototype,
+						"scrollIntoView",
+						originalScrollIntoView,
+					);
+				} else {
+					Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+				}
+			}
+		});
+
+		test("keeps local Plan nonces disjoint from positive external pendingTransfer nonces", () => {
+			const onPendingTransferHandled = vi.fn();
+			const formPlayers = market.map((player) =>
+				makeForm({
+					...player,
+					web_name: player.web_name ?? "",
+					expected_points: player.element === 20 ? 8 : 3,
+					expected_points_gw: 18,
+				}),
+			);
+			const currentPlayers = market.map((player) =>
+				makeCurrent({
+					...player,
+					price: player.element === 20 ? 8.2 : 7.5,
+					next_fixture_gw: 18,
+					scheduled_fixture_gws: [18],
+				}),
+			);
+			const baseProps = {
+				picks: squad,
+				formPlayers,
+				currentPlayers,
+				defconPlayers: [],
+				window: 5,
+				asOfGw: null,
+				latestGw: 17,
+				picksGw: 17,
+				nextGw: 18,
+				importedBank: 0.5,
+				freeTransfers: 2,
+				onPendingTransferHandled,
+				loading: false,
+				error: false,
+				onPlayerClick: () => {},
+				onFindReplacement: () => {},
+			};
+
+			// External transfer with nonce 1.
+			const { rerender } = render(
+				<SquadInspection
+					{...baseProps}
+					pendingTransfer={{
+						outElement: 8,
+						inElement: 20,
+						nonce: 1,
+					}}
+				/>,
+			);
+			const planner = within(
+				screen.getByRole("region", { name: "Transfer Planner" }),
+			);
+			expect(onPendingTransferHandled).toHaveBeenCalledTimes(1);
+			expect(planner.getByRole("combobox", { name: "Out 1" })).toHaveValue(
+				"Player 8 - Club 8 - MID",
+			);
+
+			// Clear external pendingTransfer, then click local Squad Overview Plan button.
+			rerender(<SquadInspection {...baseProps} pendingTransfer={null} />);
+			fireEvent.click(
+				screen.getByRole("button", { name: "Plan transfer out for Player 9" }),
+			);
+			expect(planner.getByRole("combobox", { name: "Out 2" })).toHaveValue(
+				"Player 9 - Club 9 - MID",
+			);
+
+			// Subsequent external transfer with nonce 2 must not collide with the local click.
+			rerender(
+				<SquadInspection
+					{...baseProps}
+					pendingTransfer={{
+						outElement: 10,
+						inElement: 21,
+						nonce: 2,
+					}}
+				/>,
+			);
+			expect(onPendingTransferHandled).toHaveBeenCalledTimes(2);
+			expect(planner.getByRole("combobox", { name: "Out 3" })).toHaveValue(
+				"Player 10 - Club 10 - MID",
+			);
+			expect(planner.getByRole("combobox", { name: "In 3" })).toHaveValue(
+				"Budget - Fulham - MID",
+			);
+		});
+
 		test("hides the planner once the season is over", () => {
 			render(
 				<SquadInspection
@@ -4378,6 +4683,164 @@ describe("SquadInspection", () => {
 			expect(cellText("Salah", xptsIdx)).toBe("-");
 			expect(cellText("Salah", xptsPerMIdx)).toBe("-");
 			expect(cellText("InjuredStar", xptsIdx)).toBe("-");
+		});
+
+		test("shows xPts breakdown tooltips only when xPts matches projectionGw and season is active", () => {
+			const breakdownPicks: FplTeamPick[] = [
+				makePick({
+					element: 1,
+					web_name: "Salah",
+					position: "MID",
+					squad_position: 1,
+				}),
+				makePick({
+					element: 2,
+					web_name: "InjuredStar",
+					position: "FWD",
+					squad_position: 2,
+				}),
+				makePick({
+					element: 3,
+					web_name: "StaleGw",
+					position: "DEF",
+					squad_position: 3,
+				}),
+			];
+			const breakdownCurrent: CurrentPlayerContext[] = [
+				makeCurrent({
+					element: 1,
+					web_name: "Salah",
+					position: "MID",
+					next_fixture_gw: 11,
+					scheduled_fixture_gws: [11],
+				}),
+				makeCurrent({
+					element: 2,
+					web_name: "InjuredStar",
+					position: "FWD",
+					status: "i",
+					next_fixture_gw: 11,
+					scheduled_fixture_gws: [11],
+				}),
+				makeCurrent({
+					element: 3,
+					web_name: "StaleGw",
+					position: "DEF",
+					next_fixture_gw: 11,
+					scheduled_fixture_gws: [11],
+				}),
+			];
+			const breakdownForm: FormPlayer[] = [
+				makeForm({
+					element: 1,
+					web_name: "Salah",
+					expected_points: 6.7,
+					expected_points_gw: 11,
+					expected_points_breakdown: {
+						appearance: 1.9,
+						goals: 2.4,
+						assists: 1.1,
+						clean_sheet: 0.4,
+						conceded: -0.3,
+						defcon: 0.5,
+						bonus: 0.7,
+						saves: 0,
+					},
+				}),
+				makeForm({
+					element: 2,
+					web_name: "InjuredStar",
+					position: "FWD",
+					expected_points: 5.5,
+					expected_points_gw: 11,
+					expected_points_breakdown: {
+						appearance: 2.0,
+						goals: 2.5,
+						assists: 0.5,
+						clean_sheet: 0,
+						conceded: 0,
+						defcon: 0,
+						bonus: 0.5,
+						saves: 0,
+					},
+				}),
+				makeForm({
+					element: 3,
+					web_name: "StaleGw",
+					position: "DEF",
+					expected_points: 4.5,
+					expected_points_gw: 10,
+					expected_points_breakdown: {
+						appearance: 2.0,
+						goals: 0.2,
+						assists: 0.3,
+						clean_sheet: 1.6,
+						conceded: -0.4,
+						defcon: 0.5,
+						bonus: 0.3,
+						saves: 0,
+					},
+				}),
+			];
+
+			const { rerender } = render(
+				<SquadInspection
+					picks={breakdownPicks}
+					formPlayers={breakdownForm}
+					currentPlayers={breakdownCurrent}
+					defconPlayers={[]}
+					window={5}
+					asOfGw={10}
+					latestGw={10}
+					nextGw={11}
+					loading={false}
+					error={false}
+					onPlayerClick={() => {}}
+					onFindReplacement={() => {}}
+				/>,
+			);
+
+			const squadTable = screen
+				.getByRole("rowgroup", { name: "Starting XI" })
+				.closest("table") as HTMLElement;
+			const xptsIdx = within(squadTable)
+				.getAllByRole("columnheader")
+				.findIndex((header) => header.textContent === "xPts");
+			const xptsCell = (name: string) => {
+				const row = within(squadTable)
+					.getByRole("button", { name })
+					.closest("tr") as HTMLElement;
+				return within(row).getAllByRole("cell")[xptsIdx];
+			};
+
+			expect(xptsCell("Salah")).toHaveAttribute(
+				"title",
+				"xPts breakdown: App 1.9, Goals 2.4, Assists 1.1, CS 0.4, Conceded -0.3, DefCon 0.5, Bonus 0.7",
+			);
+			expect(xptsCell("InjuredStar")).toHaveAttribute(
+				"title",
+				"0.0 xPts (blank or ruled out)",
+			);
+			expect(xptsCell("StaleGw")).not.toHaveAttribute("title");
+
+			// Post-season hides both xPts and its breakdown tooltip.
+			rerender(
+				<SquadInspection
+					picks={breakdownPicks}
+					formPlayers={breakdownForm}
+					currentPlayers={breakdownCurrent}
+					defconPlayers={[]}
+					window={5}
+					asOfGw={38}
+					latestGw={38}
+					nextGw={null}
+					loading={false}
+					error={false}
+					onPlayerClick={() => {}}
+					onFindReplacement={() => {}}
+				/>,
+			);
+			expect(xptsCell("Salah")).not.toHaveAttribute("title");
 		});
 	});
 });
