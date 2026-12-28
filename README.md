@@ -212,14 +212,16 @@ twice and blanks score zero. The API exposes `xPts/£m` and the eight-component
 Venue and club factors compare past xG with the league mean and shrink towards
 1.0 on small samples. Cards, own goals, and penalties saved or missed are left
 out. The live view covers the next gameweek managers can still plan for, zeroes
-unavailable players across all horizons, and scales doubtful players on GW1 by
-`chance_of_playing_next_round` (defaulting to 50% when null).
+unavailable players across all horizons, and scales doubtful players in the
+first gameweek of the horizon by `chance_of_playing_next_round` (defaulting to
+50% when null).
 
 #### Expected Points Backtest Results
 
 Each gameweek from GW6 is replayed for players with 450+ season minutes,
 including goalkeepers, and scored on their realised points over the horizon.
 Pair accuracy is how often a signal orders a defender and an attacker correctly.
+The table below covers the `1-GW` (next-gameweek) horizon:
 
 | Season | Signal | Rank Correlation | Top 11 Points | Defender-Attacker Pairs |
 | --- | --- | ---: | ---: | ---: |
@@ -241,7 +243,7 @@ seasons:
 | Season | Horizon | Rank Correlation – xPts / Projected xGI | Top 11 Points – xPts / Projected xGI | Defender-Attacker Pairs – xPts / Projected xGI |
 | --- | --- | ---: | ---: | ---: |
 | 2023-24 | 3-GW | 0.484 / 0.338 | 14.68 / 14.34 | 70.0% / 67.2% |
-| | 5-GW | 0.495 / 0.357 | 23.55 / 23.25 | 69.9% / 67.5% |
+| | 5-GW | 0.495 / 0.356 | 23.55 / 23.25 | 69.9% / 67.5% |
 | 2024-25 | 3-GW | 0.518 / 0.355 | 15.59 / 14.58 | 70.3% / 65.7% |
 | | 5-GW | 0.542 / 0.387 | 25.30 / 24.05 | 71.0% / 66.8% |
 | 2025-26 | 3-GW | 0.421 / 0.255 | 12.64 / 11.91 | 67.0% / 60.8% |
@@ -443,7 +445,7 @@ non-commercial use.
 | FDR and fixture strips in analytical views | That gameweek's snapshot, or the latest fixtures for seasons without snapshots | Yes, gaps in a snapshot archive show no FDR or fixtures |
 | Club and fixtures in player detail before a player's first archived gameweek | Live FPL data by default, or left blank when `as_of_gw` is set | Yes |
 | Prices and value ratios in player tables | Live FPL data by default, or the archived price when `as_of_gw` is set | Yes |
-| Expected points (`expected_points`, `expected_points_3gw`, `expected_points_5gw`, `expected_points_breakdown`) in player form and player detail | Archived stats for the next unlocked gameweek with live club and availability by default, or `as_of_gw + 1` from its fixture snapshot when set | Yes – live availability zeroes unavailable players across all horizons and scales doubtful players on GW1 only when `as_of_gw` is omitted |
+| Expected points (`expected_points`, `expected_points_3gw`, `expected_points_5gw`, `expected_points_breakdown`) in player form and player detail | Archived stats for the next unlocked gameweek with live club and availability by default, or `as_of_gw + 1` from its fixture snapshot when set | Yes – live availability zeroes unavailable players across all horizons and scales doubtful players in the first gameweek of the horizon only when `as_of_gw` is omitted |
 | Ownership, availability, news, yellow cards, and set-piece duties | Live FPL data | No – always present-day |
 | Next gameweek and deadline | Live FPL data | No – always present-day |
 | Squad Inspection fixtures and club match counts | Latest archived fixtures | No |
