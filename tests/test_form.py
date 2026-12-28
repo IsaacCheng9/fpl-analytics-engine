@@ -1,7 +1,13 @@
 """Tests for point-in-time form computation and back-testing."""
 
+import json
+import os
+import subprocess
+import sys
+
 import polars as pl
 import pytest
+from polars.testing import assert_frame_equal
 
 from fpl_analytics_engine import form
 
@@ -348,15 +354,18 @@ def test_estimated_rate_equals_season_rate_without_prior() -> None:
     assert table["est_xgi90"].to_list() == table["season_xgi90"].to_list()
 
 
-def test_projection_blends_window_and_season_minutes() -> None:
+def test_projection_uses_season_anchored_recency_blend() -> None:
     rows = [_game(1, r, minutes=0) for r in (1, 2)]
     rows += [_game(1, r, minutes=90, xgi=0.6) for r in (3, 4)]
     table = form.compute_form_table(_frame(rows), as_of_gw=4, window=2)
     row = table.to_dicts()[0]
 
-    # Window 180 / 2 matches and season 180 / 4 matches, blended evenly.
-    assert row["projected_minutes"] == pytest.approx(0.5 * 90 + 0.5 * 45)
-    assert row["projected_xgi"] == pytest.approx(0.6 * 67.5 / 90)
+    # Minutes [0, 0, 90, 90]: last=90, EWMA(0.3)=45.9, season=45.0.
+    expected_minutes = 0.20 * 90.0 + 0.55 * 45.9 + 0.25 * 45.0
+    assert row["window_mpg"] == pytest.approx(90.0)
+    assert row["season_mpg"] == pytest.approx(45.0)
+    assert row["projected_minutes"] == pytest.approx(expected_minutes)
+    assert row["projected_xgi"] == pytest.approx(0.6 * expected_minutes / 90)
 
 
 def test_projection_window_never_exceeds_matches_played() -> None:
@@ -373,8 +382,10 @@ def test_projection_averages_a_mid_season_signing_over_their_own_matches() -> No
     rows_by_element = {row["element"]: row for row in table.to_dicts()}
 
     assert rows_by_element[1]["projected_minutes"] == pytest.approx(90.0)
-    # Window 180 / 3 matches and season 180 / 4 matches.
-    assert rows_by_element[2]["projected_minutes"] == pytest.approx(0.5 * 60 + 0.5 * 45)
+    # Minutes [0, 0, 90, 90]: last=90, EWMA(0.3)=45.9, season=45.0.
+    assert rows_by_element[2]["projected_minutes"] == pytest.approx(
+        0.20 * 90.0 + 0.55 * 45.9 + 0.25 * 45.0
+    )
 
 
 def test_projection_averages_double_gameweek_minutes_per_match() -> None:
@@ -390,10 +401,120 @@ def test_projection_averages_double_gameweek_minutes_per_match() -> None:
 
     assert rows_by_element[1]["projected_minutes"] == pytest.approx(90.0)
     assert rows_by_element[1]["projected_xgi"] == pytest.approx(0.6)
-    # Window 180 / 3 matches and season 270 / 4 matches.
+    # Minutes [90, 90, 90, 0]: last=0, EWMA(0.3)=63.0, season=67.5.
     assert rows_by_element[2]["projected_minutes"] == pytest.approx(
-        0.5 * 60 + 0.5 * 67.5
+        0.20 * 0.0 + 0.55 * 63.0 + 0.25 * 67.5
     )
+
+
+def test_playing_time_blend_math_bounds_and_dgw_ordering() -> None:
+    # P1: single match (N == 1 -> blend equals the single observation).
+    # P2: mixed minutes [0, 30, 90, 90] including a blank recent window.
+    # P3: DGW in GW2 ordered by kickoff_time and fixture tie-breaker.
+    rows = [
+        {**_game(1, 1, minutes=45), "fixture": 1},
+        {**_game(2, 1, minutes=0), "fixture": 10},
+        {**_game(2, 2, minutes=30), "fixture": 20},
+        {**_game(2, 3, minutes=90), "fixture": 30},
+        {**_game(2, 4, minutes=90), "fixture": 40},
+        # Later GW5 row must be excluded at as_of_gw=4.
+        {**_game(2, 5, minutes=0), "fixture": 50},
+        {**_game(3, 1, minutes=90), "fixture": 100},
+        {
+            **_game(3, 2, minutes=0),
+            "kickoff_time": "2025-08-02T20:00:00Z",
+            "fixture": 202,
+        },
+        {
+            **_game(3, 2, minutes=90),
+            "kickoff_time": "2025-08-02T15:00:00Z",
+            "fixture": 201,
+        },
+    ]
+    blend = form.compute_playing_time_blend(_frame(rows), as_of_gw=4)
+    by_el = {row["element"]: row for row in blend.to_dicts()}
+
+    assert by_el[1]["projected_minutes"] == pytest.approx(45.0)
+    assert by_el[1]["p_appear"] == pytest.approx(1.0)
+    assert by_el[1]["p_60"] == pytest.approx(0.0)
+
+    # P2 minutes [0, 30, 90, 90]: e1=0, e2=9, e3=33.3, e4=50.31; mean=52.5.
+    assert by_el[2]["projected_minutes"] == pytest.approx(
+        0.20 * 90.0 + 0.55 * 50.31 + 0.25 * 52.5
+    )
+    # P2 appear [0, 1, 1, 1]: e1=0, e2=0.3, e3=0.51, e4=0.657; mean=0.75.
+    assert by_el[2]["p_appear"] == pytest.approx(
+        0.20 * 1.0 + 0.55 * 0.657 + 0.25 * 0.75
+    )
+    # P2 60+ [0, 0, 1, 1]: e1=0, e2=0, e3=0.3, e4=0.51; mean=0.50.
+    assert by_el[2]["p_60"] == pytest.approx(0.20 * 1.0 + 0.55 * 0.51 + 0.25 * 0.50)
+
+    # P3 chronological order is [90, 90, 0]: e3=63.0, mean=60.0, last=0.
+    assert by_el[3]["projected_minutes"] == pytest.approx(
+        0.20 * 0.0 + 0.55 * 63.0 + 0.25 * 60.0
+    )
+    for row in by_el.values():
+        assert 0.0 <= row["projected_minutes"] <= 90.0
+        assert 0.0 <= row["p_60"] <= row["p_appear"] <= 1.0
+
+    # Blank recent window at as_of_gw=10 still matches as_of_gw=4 for P1 and P3.
+    at_gw10 = form.compute_playing_time_blend(
+        _frame(rows).filter(pl.col("round") <= 4), as_of_gw=10
+    )
+    assert_frame_equal(blend.sort("element"), at_gw10.sort("element"), check_exact=True)
+
+
+def test_playing_time_blend_is_bit_deterministic_across_shuffles_and_threads() -> None:
+    rows = []
+    for element in range(1, 25):
+        for round_ in range(1, 9):
+            minutes = (element * 17 + round_ * 23) % 91
+            rows.append(
+                {
+                    **_game(element, round_, minutes=minutes),
+                    "fixture": round_ * 100 + element,
+                }
+            )
+            if round_ == 5:
+                rows.append(
+                    {
+                        **_game(element, round_, minutes=(minutes + 35) % 91),
+                        "kickoff_time": "2025-08-05T20:00:00Z",
+                        "fixture": round_ * 100 + 50 + element,
+                    }
+                )
+    history = _frame(rows)
+    baseline = form.compute_playing_time_blend(history, as_of_gw=8)
+    for seed in range(5):
+        shuffled = history.sample(fraction=1.0, shuffle=True, seed=seed)
+        recomputed = form.compute_playing_time_blend(shuffled, as_of_gw=8)
+        assert_frame_equal(
+            baseline.sort("element"), recomputed.sort("element"), check_exact=True
+        )
+
+    probe = """
+import json
+from pathlib import Path
+import polars as pl
+from fpl_analytics_engine import data, form
+
+history = data.load_enriched(Path("data/2026-27")).filter(pl.col("round") <= 12)
+blend = form.compute_playing_time_blend(history, as_of_gw=12).sort("element")
+print(json.dumps(blend.to_dicts(), sort_keys=True))
+"""
+    outputs: dict[str, list[dict[str, object]]] = {}
+    for threads in ("1", "4", "8"):
+        env = {**os.environ, "POLARS_MAX_THREADS": threads}
+        completed = subprocess.run(
+            [sys.executable, "-c", probe],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        outputs[threads] = json.loads(completed.stdout)
+    assert outputs["1"] == outputs["4"]
+    assert outputs["1"] == outputs["8"]
 
 
 @pytest.mark.parametrize("window", [1, 2])
@@ -523,6 +644,7 @@ def _scored_slate(
                 "window_xgi90": window,
                 "delta_xgi90": None if window is None else 0.0,
                 "window_minutes": 0 if window is None else 450,
+                "projected_minutes": 90.0,
                 "window_mpg": 90.0,
                 "season_mpg": 90.0,
                 "future_xgi": future_xgi,
@@ -562,6 +684,7 @@ def test_summarise_form_validation_scores_each_minutes_forecast() -> None:
         [(1, 0.5, 0.5, 1.0, 4), (2, 0.4, None, 0.0, 0)]
     ).with_columns(
         # P1 has returned to the side; P2 has dropped out of it.
+        pl.Series("projected_minutes", [72.0, 18.0]),
         pl.Series("window_mpg", [90.0, 0.0]),
         pl.Series("season_mpg", [30.0, 60.0]),
         pl.Series("future_mpg", [90.0, 0.0]),
@@ -569,11 +692,11 @@ def test_summarise_form_validation_scores_each_minutes_forecast() -> None:
 
     forecasts = form.summarise_form_validation(scored)["minutes_forecast"]
 
-    # Both players miss by 60 on season minutes and 30 on the even blend,
+    # Both players miss by 60 on season minutes and 18 on the recency blend,
     # and the player without window minutes still counts.
     assert forecasts == [
         {"forecast": "season_mpg", "mean_absolute_error": pytest.approx(60.0)},
-        {"forecast": "projected_minutes", "mean_absolute_error": pytest.approx(30.0)},
+        {"forecast": "projected_minutes", "mean_absolute_error": pytest.approx(18.0)},
         {"forecast": "window_mpg", "mean_absolute_error": pytest.approx(0.0)},
     ]
 
@@ -731,6 +854,7 @@ def test_summarise_form_validation_forwards_block_size() -> None:
                 "season_xgi90": 0.5,
                 "delta_xgi90": 1.0,
                 "window_minutes": 450,
+                "projected_minutes": 75.0,
                 "window_mpg": 90.0,
                 "season_mpg": 60.0,
                 "future_xgi": (0.5 + change) * 4.0,

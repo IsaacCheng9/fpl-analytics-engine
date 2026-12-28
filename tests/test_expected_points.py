@@ -144,6 +144,34 @@ def test_expected_points_scale_with_playing_time() -> None:
     assert points[12] == pytest.approx(1 + 5 * 0.5)
 
 
+def test_expected_points_playing_time_uses_recency_blend() -> None:
+    # Midfielder 12 ramps up [0, 30, 90, 90] over GW1-4.
+    ramp = {1: 0, 2: 30, 3: 90, 4: 90}
+    history = _history(rounds=4).with_columns(
+        pl.when(pl.col("element") == 12)
+        .then(pl.col("round").replace_strict(ramp))
+        .otherwise(pl.col("minutes"))
+        .alias("minutes")
+    )
+    breakdown = (
+        expected_points.compute_expected_points(
+            history, 4, _schedule(5), include_breakdown=True
+        )
+        .filter(pl.col("element") == 12)
+        .row(0, named=True)
+    )
+    expected_p_appear = 0.20 * 1.0 + 0.55 * 0.657 + 0.25 * 0.75
+    expected_p_60 = 0.20 * 1.0 + 0.55 * 0.51 + 0.25 * 0.50
+    expected_mins = 0.20 * 90.0 + 0.55 * 50.31 + 0.25 * 52.5
+
+    assert breakdown["appearance"] == pytest.approx(expected_p_appear + expected_p_60)
+    assert breakdown["clean_sheet"] == pytest.approx(math.exp(-1.0) * expected_p_60)
+    # 0.5 xG per 90 * 5 goal points * expected_mins / 90 (with neutral fixture).
+    # Note: element 12's xG is 0.5 across 210 minutes (3*0.5 + 0.5 = 2.0 / 210 * 90).
+    est_xg90 = 2.0 / 210 * 90
+    assert breakdown["goals"] == pytest.approx(5 * est_xg90 * expected_mins / 90)
+
+
 def test_expected_points_follow_a_club_override() -> None:
     history = _history()
     schedule = _schedule(5).filter(pl.col("team") == 2)

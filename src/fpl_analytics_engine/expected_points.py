@@ -132,38 +132,17 @@ def gameweek_schedule(fixtures_data: pl.DataFrame, gw: int) -> pl.DataFrame:
     return horizon_schedule(fixtures_data, gw, 1)
 
 
-def _playing_time(history: pl.DataFrame, as_of_gw: int, window: int) -> pl.DataFrame:
-    """Estimate each player's chance of appearing and of reaching 60 minutes.
+def _playing_time(history: pl.DataFrame, as_of_gw: int) -> pl.DataFrame:
+    """Estimate projected minutes and appearance chances via the recency blend.
 
-    Blend the window and season shares of club matches evenly, matching how
-    projected minutes are blended.
+    Reuses :func:`form.compute_playing_time_blend` so ``projected_minutes``,
+    ``p_appear``, and ``p_60`` share the exact same season-anchored recency
+    blend and deterministic match ordering.
     """
-    season = history.filter(pl.col("round") <= as_of_gw)
-    shares = [
-        (pl.col("minutes") > 0).mean().alias("p_appear"),
-        (pl.col("minutes") >= FULL_APPEARANCE_MINUTES).mean().alias("p_60"),
-    ]
-    recent = season.filter(pl.col("round") > as_of_gw - window)
-    weight = form.PROJECTED_MINUTES_WINDOW_WEIGHT
-    return (
-        season.group_by("element")
-        .agg(shares)
-        .join(
-            recent.group_by("element").agg(shares),
-            on="element",
-            how="left",
-            suffix="_window",
-        )
-        .select(
-            "element",
-            *(
-                (
-                    weight * pl.col(f"{name}_window").fill_null(pl.col(name))
-                    + (1 - weight) * pl.col(name)
-                ).alias(name)
-                for name in ("p_appear", "p_60")
-            ),
-        )
+    return form.compute_playing_time_blend(
+        history,
+        as_of_gw,
+        full_appearance_minutes=FULL_APPEARANCE_MINUTES,
     )
 
 
@@ -227,9 +206,9 @@ def _prepare_players(
         else form_table
     )
     return (
-        base.select("element", "position", "est_xg90", "est_xa90", "projected_minutes")
+        base.select("element", "position", "est_xg90", "est_xa90")
         .join(clubs, on="element")
-        .join(_playing_time(history, as_of_gw, window), on="element")
+        .join(_playing_time(history, as_of_gw), on="element")
         .join(_shrunk_rates(history, as_of_gw), on="element")
     )
 
