@@ -22,7 +22,8 @@ import {
 	DEFAULT_FORM_HORIZON,
 	defaultEvidenceSeason,
 	evidenceSeasons,
-	seasonHasDefconAndClub,
+	seasonHasDefcon,
+	seasonHasMatchContext,
 } from "../lib/evidenceSeason";
 import { resolvePlanningSquad } from "../lib/planningSquad";
 import {
@@ -241,7 +242,8 @@ export function useDashboardQueries(
 			? evidenceSeasonChoice
 			: defaultEvidenceSeason(liveSeason, latestGw);
 	const validationSnapshotGw = evidenceSeason === liveSeason ? latestGw : null;
-	const hasDefconAndClub = seasonHasDefconAndClub(evidenceSeason);
+	const hasDefcon = seasonHasDefcon(evidenceSeason);
+	const hasMatchContext = seasonHasMatchContext(evidenceSeason);
 	const formHorizon = options.formHorizon ?? DEFAULT_FORM_HORIZON;
 	const expectedPointsHorizon =
 		options.expectedPointsHorizon ?? DEFAULT_EXPECTED_POINTS_HORIZON;
@@ -253,7 +255,7 @@ export function useDashboardQueries(
 		queryKey: ["defconValidation", evidenceSeason, validationSnapshotGw],
 		queryFn: ({ signal }) =>
 			fetchDefconProbabilityValidation({ season: evidenceSeason }, signal),
-		enabled: analyticsReady && tab === "evidence" && hasDefconAndClub,
+		enabled: analyticsReady && tab === "evidence" && hasDefcon,
 		placeholderData: keepPreviousData,
 		...SNAPSHOT_QUERY_OPTIONS,
 	});
@@ -277,7 +279,7 @@ export function useDashboardQueries(
 		queryKey: ["clubValidation", evidenceSeason, validationSnapshotGw],
 		queryFn: ({ signal }) =>
 			fetchClubFormValidation({ season: evidenceSeason }, signal),
-		enabled: analyticsReady && tab === "evidence" && hasDefconAndClub,
+		enabled: analyticsReady && tab === "evidence" && hasMatchContext,
 		placeholderData: keepPreviousData,
 		...SNAPSHOT_QUERY_OPTIONS,
 	});
@@ -293,7 +295,7 @@ export function useDashboardQueries(
 				{ season: evidenceSeason, horizon: expectedPointsHorizon },
 				signal,
 			),
-		enabled: analyticsReady && tab === "evidence" && hasDefconAndClub,
+		enabled: analyticsReady && tab === "evidence" && hasMatchContext,
 		placeholderData: keepPreviousData,
 		...SNAPSHOT_QUERY_OPTIONS,
 	});

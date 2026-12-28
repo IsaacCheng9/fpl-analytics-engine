@@ -8,12 +8,13 @@ import type {
 import {
 	DEFAULT_EXPECTED_POINTS_HORIZON,
 	DEFAULT_FORM_HORIZON,
-	DEFCON_CLUB_EVIDENCE_START_SEASON,
+	DEFCON_EVIDENCE_START_SEASON,
 	EVIDENCE_MIN_LIVE_GW,
 	EXPECTED_POINTS_HORIZONS,
 	FORM_EVIDENCE_START_SEASON,
 	FORM_HORIZONS,
-	seasonHasDefconAndClub,
+	seasonHasDefcon,
+	seasonHasMatchContext,
 } from "../lib/evidenceSeason";
 import { fmtDelta, fmtNum } from "../lib/format";
 import { fieldClass, labelClass } from "../styles";
@@ -153,14 +154,16 @@ function EmptyTableRow({
 function UnavailableSeasonNote({
 	season,
 	reason,
+	startSeason = DEFCON_EVIDENCE_START_SEASON,
 }: {
 	season: string;
 	reason: string;
+	startSeason?: string;
 }) {
 	return (
 		<p className="rounded-md border border-zinc-300 border-dashed px-3 py-6 text-center text-sm text-zinc-500 dark:border-zinc-700 dark:text-zinc-400">
-			Not available for {season}. {reason} Choose{" "}
-			{DEFCON_CLUB_EVIDENCE_START_SEASON} or later to see this backtest.
+			Not available for {season}. {reason} Choose {startSeason} or later to see
+			this backtest.
 		</p>
 	);
 }
@@ -438,7 +441,8 @@ function ExpectedPointsSignalTable({
 function ExpectedPointsSection({
 	validation,
 	season,
-	hasDefconAndClub,
+	hasMatchContext,
+	hasDefcon,
 	className,
 	isLoading,
 	selectedHorizon,
@@ -446,7 +450,8 @@ function ExpectedPointsSection({
 }: {
 	validation: ExpectedPointsValidation | undefined;
 	season: string;
-	hasDefconAndClub: boolean;
+	hasMatchContext: boolean;
+	hasDefcon: boolean;
 	className: string;
 	isLoading: boolean;
 	selectedHorizon: number;
@@ -475,7 +480,7 @@ function ExpectedPointsSection({
 					<h3 className="font-semibold text-base">
 						Expected Points (xPts) Model
 					</h3>
-					{hasDefconAndClub ? (
+					{hasMatchContext ? (
 						<fieldset className="flex items-center gap-1">
 							<legend className="sr-only">
 								Expected Points Backtest Horizon
@@ -506,13 +511,12 @@ function ExpectedPointsSection({
 					) : null}
 				</div>
 				<p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-					After each as-of gameweek from GW6, every player with 450+ season
-					minutes is projected across the {nextGameweeks} from point-in-time
-					attacking rates, club xG/xGC, playing-time odds, and calibrated DefCon
-					probabilities, then scored against realised FPL points.
+					{hasDefcon
+						? `After each as-of gameweek from GW6, every player with 450+ season minutes is projected across the ${nextGameweeks} from point-in-time attacking rates, club xG/xGC, playing-time odds, and calibrated DefCon probabilities, then scored against realised FPL points.`
+						: `After each as-of gameweek from GW6, every player with 450+ season minutes is projected across the ${nextGameweeks} from point-in-time attacking rates, club xG/xGC, and playing-time odds, then scored against realised FPL points. DefCon points are excluded because FPL introduced defensive contribution scoring in ${DEFCON_EVIDENCE_START_SEASON}.`}
 				</p>
 			</div>
-			{hasDefconAndClub ? (
+			{hasMatchContext ? (
 				<>
 					<div className="grid gap-3 sm:grid-cols-3">
 						<MetricCard
@@ -574,7 +578,8 @@ function ExpectedPointsSection({
 			) : (
 				<UnavailableSeasonNote
 					season={season}
-					reason="Per-fixture match and club data start in 2025-26."
+					reason={`Per-fixture match and club data start in ${FORM_EVIDENCE_START_SEASON}.`}
+					startSeason={FORM_EVIDENCE_START_SEASON}
 				/>
 			)}
 		</section>
@@ -610,7 +615,8 @@ export function ModelEvidence({
 	expectedPointsHorizon: number;
 	onExpectedPointsHorizonChange: (horizon: number) => void;
 }) {
-	const hasDefconAndClub = seasonHasDefconAndClub(season);
+	const hasDefcon = seasonHasDefcon(season);
+	const hasMatchContext = seasonHasMatchContext(season);
 	const clubRows = [...clubValidation].sort((left, right) =>
 		targetLabel(left.target).localeCompare(targetLabel(right.target)),
 	);
@@ -651,16 +657,17 @@ export function ModelEvidence({
 				<p className="mt-2 max-w-3xl text-xs text-zinc-500 dark:text-zinc-400">
 					Defaults to the last complete season until the live season reaches GW
 					{EVIDENCE_MIN_LIVE_GW} (halfway), because earlier samples are too
-					small to judge the models. Player form evidence starts in{" "}
-					{FORM_EVIDENCE_START_SEASON}, while expected points, DefCon, and club
-					evidence start in {DEFCON_CLUB_EVIDENCE_START_SEASON}.
+					small to judge the models. Expected points, player form, and club
+					evidence start in {FORM_EVIDENCE_START_SEASON}, while DefCon evidence
+					starts in {DEFCON_EVIDENCE_START_SEASON}.
 				</p>
 			</section>
 
 			<ExpectedPointsSection
 				validation={expectedPointsValidation}
 				season={season}
-				hasDefconAndClub={hasDefconAndClub}
+				hasMatchContext={hasMatchContext}
+				hasDefcon={hasDefcon}
 				className={resultSectionClass}
 				isLoading={isLoadingSeason}
 				selectedHorizon={expectedPointsHorizon}
@@ -684,7 +691,7 @@ export function ModelEvidence({
 						gameweek among appearances of at least 60 minutes.
 					</p>
 				</div>
-				{hasDefconAndClub ? (
+				{hasDefcon ? (
 					<>
 						<div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
 							<MetricCard
@@ -807,7 +814,7 @@ export function ModelEvidence({
 						rating snapshots are unavailable.
 					</p>
 				</div>
-				{hasDefconAndClub ? (
+				{hasMatchContext ? (
 					<div className="overflow-x-auto rounded-md border border-zinc-200 dark:border-zinc-800">
 						<table className="w-full min-w-[46rem] border-collapse text-sm">
 							<thead className="bg-zinc-100 text-left text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
@@ -871,6 +878,7 @@ export function ModelEvidence({
 					<UnavailableSeasonNote
 						season={season}
 						reason="Earlier archives have no per-fixture club data."
+						startSeason={FORM_EVIDENCE_START_SEASON}
 					/>
 				)}
 			</section>

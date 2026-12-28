@@ -2,6 +2,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { expect, test, vi } from "vitest";
 import type {
+	ClubFormValidation,
 	DefconProbabilityValidation,
 	ExpectedPointsValidation,
 	FormValidation,
@@ -184,24 +185,66 @@ const emptyFormValidation: FormValidation = {
 	signals: [],
 };
 
-test("explains missing DefCon and club backtests for earlier seasons", () => {
+const sampleClubValidation: ClubFormValidation[] = [
+	{
+		target: "future_xg_per_match",
+		n_predictions: 460,
+		baseline_mae: 0.342,
+		baseline_plus_form_mae: 0.35,
+		mae_improvement: -0.008,
+		mae_improvement_pct: -0.025,
+		baseline_rmse: 0.428,
+		baseline_plus_form_rmse: 0.439,
+		rmse_improvement: -0.011,
+		rmse_improvement_pct: -0.025,
+	},
+];
+
+test.each([
+	"2023-24",
+	"2024-25",
+])("renders Expected Points and Club Form for %s while marking only DefCon unavailable", (season) => {
 	renderEvidence(undefined, emptyFormValidation, {
-		season: "2024-25",
+		season,
 		seasons: ["2026-27", "2025-26", "2024-25", "2023-24"],
+		expectedPointsValidation: {
+			...expectedPoints1Gw,
+			ep_next_n_predictions: 0,
+			ep_next_n_gameweeks: 0,
+			ep_next_signals: [],
+		},
+		clubValidation: sampleClubValidation,
 	});
 
 	expect(screen.getByText("Player Form Signals")).toBeInTheDocument();
 	expect(
-		screen.getAllByText(/Not available for 2024-25\./).map((note) => {
-			return note.closest("section")?.querySelector("h3")?.textContent;
-		}),
-	).toEqual([
-		"Expected Points (xPts) Model",
-		"DefCon Probability Model",
-		"Recent Club Form",
-	]);
+		screen
+			.getAllByText(new RegExp(`Not available for ${season}\\.`))
+			.map((note) => note.closest("section")?.querySelector("h3")?.textContent),
+	).toEqual(["DefCon Probability Model"]);
 	expect(screen.queryByText("Calibrated Count Brier")).not.toBeInTheDocument();
-	expect(screen.queryByText("Baseline MAE")).not.toBeInTheDocument();
+
+	const xptsSection = screen
+		.getByText("Expected Points (xPts) Model")
+		.closest("section") as HTMLElement;
+	expect(
+		within(xptsSection).getByText("xPts Rank Correlation"),
+	).toBeInTheDocument();
+	expect(
+		within(xptsSection).getByText(/DefCon points are excluded/),
+	).toBeInTheDocument();
+	expect(
+		within(xptsSection).queryByText(/calibrated DefCon probabilities/),
+	).not.toBeInTheDocument();
+	expect(
+		within(xptsSection).queryByText("Vs FPL ep_next (Snapshot-Matched Subset)"),
+	).not.toBeInTheDocument();
+
+	const clubSection = screen
+		.getByText("Recent Club Form")
+		.closest("section") as HTMLElement;
+	expect(within(clubSection).getByText("Baseline MAE")).toBeInTheDocument();
+	expect(within(clubSection).getByText("Future Club xG")).toBeInTheDocument();
 });
 
 test("switches the form horizon and describes a single gameweek", () => {
