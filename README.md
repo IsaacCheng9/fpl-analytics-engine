@@ -7,9 +7,10 @@
 
 **Live dashboard:** [fpl-analytics-engine.vercel.app](https://fpl-analytics-engine.vercel.app)
 
-A Fantasy Premier League (FPL) analytics engine that ranks players by projected
-expected goal involvement (xGI) per match, and estimates how likely each
-player is to earn defensive contribution (DefCon) points.
+A Fantasy Premier League (FPL) analytics engine that projects expected points
+(xPts) across one-, three-, and five-gameweek horizons, ranks players by
+projected expected goal involvement (xGI), and estimates how likely each player
+is to earn defensive contribution (DefCon) points.
 
 Every metric is point-in-time: as of any gameweek, it uses only results from
 that gameweek and earlier. Past rankings can therefore be replayed and scored
@@ -17,25 +18,35 @@ against what happened next, and the backtests below include ideas that failed.
 
 ## Key Features
 
+- **Expected points (xPts)** – `1-GW`, `3-GW`, and `5-GW` projections across all
+  scoring routes, with `xPts/£m`, per-component breakdowns, venue and opponent
+  adjustments, and doubtful-player probability scaling
 - **Projected xGI rankings** – estimated xGI per 90 times expected minutes
-- **Expected points (xPts)** – next-gameweek points across all scoring routes,
-  adjusted for venue and opponent
 - **DefCon probabilities** – a calibrated model of clearing the defensive
   threshold, given 60+ minutes
 - **Club form** – recent attacking and defensive expected output against each
   club's season baseline
-- **Built-in backtests** – a Research view that scores models on later results
-- **Transfer screening** – filters, presets, a shortlist, a scatter plot, and
-  five-gameweek fixture strips with fixture difficulty ratings (FDR)
-- **Squad import** – captaincy options, start or sit swaps, transfer plans, risk
-  flags, and replacements for a public FPL team
-- **Player detail and comparison** – rolling trends and cross-season history,
-  with two players side by side
+- **Built-in backtests** – a Research view covering `Expected Points (xPts)
+  Model` (`1/3/5 GW`), `Player Form Signals`, `DefCon Probability Model`, and
+  `Recent Club Form`, with full three-season (`2023-24` to `2025-26`) coverage
+  for form, `xPts`, and club form
+- **Transfer screening** – filters, presets, a shortlist, an `xPts vs Price`
+  value-frontier scatter plot (`1/3/5 GW` horizons) alongside `Projected xGI vs
+  Price`, and five-gameweek fixture strips with fixture difficulty ratings (FDR)
+- **Squad inspection** – captaincy ranked by `xPts` (with projected xGI
+  fallback), start or sit swaps, risk flags, replacements with one-click `Plan`,
+  and a transfer planner with optimal captaincy, chips (`Wildcard`, `Free Hit`,
+  `Bench Boost`, `Triple Captain`), `1/3/5 GW` horizons, `localStorage` plan
+  persistence, and automated 1- and 2-transfer suggestions
+- **Player detail and comparison** – rolling trends, cross-season history, an
+  `Expected Points` card with `1/3/5 GW` KPIs and visual per-component
+  breakdown, and side-by-side comparison including `xPts`, `xPts/£m`, `3-GW`,
+  and `5-GW` rows
 - **Automated data pipeline** – validated snapshots, refreshed by pull request
 
 ## Screenshots
 
-<img width="3840" height="2242" alt="Attacking Form table" src="https://github.com/user-attachments/assets/9c1f67dd-e57a-4a82-af27-7d3910b0eb5f" />
+<img width="3840" height="3552" alt="Attacking Form table" src="https://github.com/user-attachments/assets/0b9cc474-5cce-4935-b1f2-c0da0d60f684" />
 
 <details>
 <summary>DefCon Form</summary>
@@ -61,35 +72,35 @@ against what happened next, and the backtests below include ideas that failed.
 <details>
 <summary>Squad Inspection</summary>
 
-<img width="3840" height="3170" alt="Squad Inspection view" src="https://github.com/user-attachments/assets/b25d4d73-a8f3-4e58-a5fd-d4130abfe3dc" />
+<img width="3840" height="4862" alt="Squad Inspection view" src="https://github.com/user-attachments/assets/03576162-378a-4dc6-9b80-2830038a8cab" />
 
 </details>
 
 <details>
 <summary>Research</summary>
 
-<img width="3840" height="3710" alt="Research view" src="https://github.com/user-attachments/assets/76cef758-7634-442b-99d4-3bdcf7793bb4" />
+<img width="3840" height="4530" alt="Research view" src="https://github.com/user-attachments/assets/0238f1f3-85e2-445d-bb26-40ee81faceba" />
 
 </details>
 
 <details>
 <summary>Detailed Player View</summary>
 
-<img width="3840" height="2680" alt="Detailed Player View panel" src="https://github.com/user-attachments/assets/9cb59484-055f-4d73-a289-f61f78f9f774" />
+<img width="3840" height="2680" alt="Detailed Player View panel" src="https://github.com/user-attachments/assets/9283e00c-7e42-40f0-8dad-d1095ddc49c2" />
 
 </details>
 
 <details>
 <summary>Compare Players</summary>
 
-<img width="3840" height="2680" alt="Compare Players panel" src="https://github.com/user-attachments/assets/7e973211-012d-4fae-aa4a-7a28eee3f45c" />
+<img width="3840" height="2680" alt="Compare Players panel" src="https://github.com/user-attachments/assets/e74cc673-a3b1-4e53-9b98-85476115b9c0" />
 
 </details>
 
 <details>
 <summary>Dark Mode</summary>
 
-<img width="3840" height="3034" alt="Attacking Form in dark mode with scatter chart" src="https://github.com/user-attachments/assets/9b39aad0-c7ad-4f0b-b28e-5c134513ae53" />
+<img width="3840" height="4344" alt="Attacking Form in dark mode with xPts vs Price scatter chart" src="https://github.com/user-attachments/assets/e5197b71-39d3-4ecf-8300-0c27d7a0af5d" />
 
 </details>
 
@@ -185,7 +196,9 @@ absolute error (MAE) in minutes per club match over the next four gameweeks:
 
 Projected xGI ignores clean sheets, DefCon, bonus, and saves, so it undervalues
 defenders. Expected points add up every main scoring route for each of a
-player's fixtures in the gameweek, so doubles count twice and blanks score zero:
+player's fixtures across `1-GW`, `3-GW`, and `5-GW` horizons, so doubles count
+twice and blanks score zero. The API exposes `xPts/£m` and the eight-component
+1-GW breakdown alongside the multi-gameweek totals:
 
 - **Goals and assists** – estimated xG and xA over projected minutes, scaled by
   a venue factor and the opponent's defence, then by position points
@@ -198,14 +211,17 @@ player's fixtures in the gameweek, so doubles count twice and blanks score zero:
 
 Venue and club factors compare past xG with the league mean and shrink towards
 1.0 on small samples. Cards, own goals, and penalties saved or missed are left
-out. The live view scores unavailable players zero and covers the next gameweek
-managers can still plan for.
+out. The live view covers the next gameweek managers can still plan for, zeroes
+unavailable players across all horizons, and scales doubtful players in the
+first gameweek of the horizon by `chance_of_playing_next_round` (defaulting to
+50% when null).
 
 #### Expected Points Backtest Results
 
 Each gameweek from GW6 is replayed for players with 450+ season minutes,
-including goalkeepers, and scored on their points in the next gameweek. Pair
-accuracy is how often a signal orders a defender and an attacker correctly.
+including goalkeepers, and scored on their realised points over the horizon.
+Pair accuracy is how often a signal orders a defender and an attacker correctly.
+The table below covers the `1-GW` (next-gameweek) horizon:
 
 | Season | Signal | Rank Correlation | Top 11 Points | Defender-Attacker Pairs |
 | --- | --- | ---: | ---: | ---: |
@@ -219,30 +235,42 @@ accuracy is how often a signal orders a defender and an attacker correctly.
 | | Projected xGI | 0.250 | 4.26 | 62.9% |
 | | **xPts** | **0.400** | **4.91** | **67.7%** |
 
+The advantage holds across multi-gameweek horizons as well, with `xPts` beating
+`projected_xgi` on rank correlation, top-11 points, and defender-attacker pair
+accuracy across `1-GW`, `3-GW`, and `5-GW` horizons in all three complete
+seasons:
+
+| Season | Horizon | Rank Correlation – xPts / Projected xGI | Top 11 Points – xPts / Projected xGI | Defender-Attacker Pairs – xPts / Projected xGI |
+| --- | --- | ---: | ---: | ---: |
+| 2023-24 | 3-GW | 0.484 / 0.338 | 14.68 / 14.34 | 70.0% / 67.2% |
+| | 5-GW | 0.495 / 0.356 | 23.55 / 23.25 | 69.9% / 67.5% |
+| 2024-25 | 3-GW | 0.518 / 0.355 | 15.59 / 14.58 | 70.3% / 65.7% |
+| | 5-GW | 0.542 / 0.387 | 25.30 / 24.05 | 71.0% / 66.8% |
+| 2025-26 | 3-GW | 0.421 / 0.255 | 12.64 / 11.91 | 67.0% / 60.8% |
+| | 5-GW | 0.423 / 0.263 | 20.86 / 18.63 | 67.0% / 60.6% |
+
 The 2026-27 archive also holds FPL's own `ep_next` forecast. This comparison
 covers as-of GW6–15, the gameweeks where it was captured before the deadline.
 `ep_next` already reflects injury news, so the fair rival is xPts with
-unavailable players set to zero from the same snapshot:
+unavailable players zeroed and doubtful players scaled by their chance of
+playing from the same snapshot:
 
 | Signal | Rank Correlation | Top 11 Points | Defender-Attacker Pairs |
 | --- | ---: | ---: | ---: |
 | Projected xGI | 0.092 | 4.09 | 56.3% |
 | `ep_next` | 0.285 | 4.32 | 62.9% |
 | xPts, without availability | 0.269 | 5.15 | 61.5% |
-| **xPts, with availability** | **0.327** | **5.15** | **64.3%** |
+| **xPts, with availability** | **0.340** | **5.15** | **64.8%** |
 
 - **xPts beats `ep_next` on this sample** – by 0.83 points per top 11 pick (95%
-  interval +0.06 to +1.53) and 0.042 in rank correlation (+0.014 to +0.076),
+  interval +0.07 to +1.55) and 0.055 in rank correlation (+0.027 to +0.088),
   though ten gameweeks is a small sample
 - **Availability matters** – without it, xPts ranks the full list slightly
-  worse than `ep_next`
+  worse than `ep_next`, while scaling doubtful players lifts rank correlation
+  further and improves defender-attacker pair accuracy to 64.8%
 - **Venue and opponent add a little** – they raise projected xGI's rank
   correlation with next-gameweek xGI by 0.005–0.011 in every season, and with
   next-four-gameweek xGI by 0.002–0.004
-
-The committed 2023-24 and 2024-25 archives lack venues, opponents, bonus, and
-saves, so their xPts and venue/opponent xGI adjustment results use those columns
-from the upstream vaastav files.
 
 ### Defensive Contribution (DefCon)
 
@@ -328,18 +356,23 @@ overperformance.
 
 #### Club Backtest Results
 
-The 2025-26 backtest asks whether adding recent form to a season-to-date
-baseline improves forecasts over the next five gameweeks. It scores 460
-predictions per target, training only on outcomes known at the time.
+The three-season backtest (`2023-24`, `2024-25`, and `2025-26`) asks whether
+adding recent form to a season-to-date baseline improves forecasts over the next
+five gameweeks. Each season scores 460 predictions per target, training only on
+outcomes known at the time.
 
-| Recent Form Added | Target | Change in MAE | Change in RMSE |
-| --- | --- | ---: | ---: |
-| Attacking | Future xG | +2.8% (worse) | +5.5% (worse) |
-| Defensive | Future xGC | -0.1% (better) | +1.0% (worse) |
+| Season | Recent Form Added | Target | Change in MAE | Change in RMSE |
+| --- | --- | --- | ---: | ---: |
+| 2023-24 | Attacking | Future xG | +3.3% (worse) | +3.4% (worse) |
+| | Defensive | Future xGC | +2.2% (worse) | +2.9% (worse) |
+| 2024-25 | Attacking | Future xG | +2.5% (worse) | +2.5% (worse) |
+| | Defensive | Future xGC | +0.9% (worse) | +1.1% (worse) |
+| 2025-26 | Attacking | Future xG | +2.8% (worse) | +5.5% (worse) |
+| | Defensive | Future xGC | -0.1% (better) | +1.0% (worse) |
 
-Recent club form does not reliably improve the forecast, so the dashboard shows
-it only as context. FDR is left out of this test because the 2025-26 archive
-holds only end-of-season fixture ratings.
+Recent club form fails to beat the season baseline across all three seasons, so
+the dashboard shows it only as context. FDR is left out of these tests because
+the historical archives hold only end-of-season fixture ratings.
 
 ## Using the Dashboard
 
@@ -366,19 +399,24 @@ and recent player xG, xA, and xGI swings stay unshaded.
 Enter a public FPL team ID to import its picks, bank balance, chips, and
 estimated free transfers. The view flags risks for each player and suggests:
 
-- **Captaincy** – the top three eligible outfield starters by projected xGI
+- **Captaincy** – the top three eligible outfield starters ranked by next-GW
+  expected points across the Starting XI, falling back to projected xGI
 - **Start or sit** – formation-legal bench swaps that replace unavailable or
   blanking starters first, then look for gains of at least 0.5 expected points
 - **Replacements** – players in the same position within the outgoing player's
-  selling price plus bank, with a direct comparison
-- **Transfer planner** – up to three transfers compared with rolling, showing the
-  best legal XI's projected points, any points hit, bank, and free transfers left,
-  with warnings for breaking the budget or three-per-club limit
+  selling price plus bank, with a direct comparison and one-click `Plan` into
+  the transfer planner
+- **Transfer planner** – compares planned moves against rolling across `1-GW`,
+  `3-GW`, and `5-GW` horizons, including optimal captaincy, chips (`Wildcard`,
+  `Free Hit`, `Bench Boost`, `Triple Captain`), `localStorage` plan persistence,
+  automated 1- and 2-transfer suggestions, one-click `Plan` actions from Squad
+  Overview and replacement mode, points hits, bank, free transfers left, and
+  warnings for breaking the budget or three-per-club limit
 
-The starting XI and transfer planner totals also use expected points, before
-captaincy. When those do not cover the gameweek being planned, such as when
-viewing an earlier `as_of_gw`, the totals and swaps fall back to projected xGI,
-with a 0.10 swap threshold.
+When expected points do not cover the gameweek being planned – such as when
+viewing an earlier `as_of_gw` – captaincy, starting XI totals, start or sit
+swaps, and the transfer planner fall back to projected xGI, with a 0.10 swap
+threshold.
 
 ## Data
 
@@ -407,7 +445,7 @@ non-commercial use.
 | FDR and fixture strips in analytical views | That gameweek's snapshot, or the latest fixtures for seasons without snapshots | Yes, gaps in a snapshot archive show no FDR or fixtures |
 | Club and fixtures in player detail before a player's first archived gameweek | Live FPL data by default, or left blank when `as_of_gw` is set | Yes |
 | Prices and value ratios in player tables | Live FPL data by default, or the archived price when `as_of_gw` is set | Yes |
-| Expected points (`expected_points`) in player form | Archived stats for the next unlocked gameweek with live club and availability by default, or `as_of_gw + 1` from its fixture snapshot when set | Yes – live availability only zeroes `expected_points` when `as_of_gw` is omitted |
+| Expected points (`expected_points`, `expected_points_3gw`, `expected_points_5gw`, `expected_points_breakdown`) in player form and player detail | Archived stats for the next unlocked gameweek with live club and availability by default, or `as_of_gw + 1` from its fixture snapshot when set | Yes – live availability zeroes unavailable players across all horizons and scales doubtful players in the first gameweek of the horizon only when `as_of_gw` is omitted |
 | Ownership, availability, news, yellow cards, and set-piece duties | Live FPL data | No – always present-day |
 | Next gameweek and deadline | Live FPL data | No – always present-day |
 | Squad Inspection fixtures and club match counts | Latest archived fixtures | No |
@@ -439,8 +477,9 @@ non-commercial use.
   five roll over, and a Wildcard or Free Hit gameweek leaves the count unchanged.
 - **Expected stats** – available from GW16 of 2022-23. Rates exclude minutes
   without an observation, and stay null when there are none.
-- **DefCon and match details** – DefCon, opponent, venue, goals, assists, and
-  bonus are available from 2025-26
+- **DefCon and match details** – per-fixture match details (opponent, venue,
+  goals, assists, bonus, and saves) are available from 2023-24, while DefCon is
+  available from 2025-26
 
 ## Architecture
 
@@ -455,11 +494,15 @@ flowchart TD
     enriched --> playermod[player.py<br/>player detail + season history]
     enriched --> clubmod[club.py<br/>club form + validation]
     snap --> fixmod[fixtures.py<br/>per-GW FDR + 5-GW fixture strips]
+    enriched --> epmod[expected_points.py<br/>1/3/5-GW xPts + breakdown + backtest]
+    fixmod --> epmod
+    defconmod --> epmod
     formmod --> api[api.py<br/>FastAPI gateway]
     defconmod --> api
     playermod --> api
     clubmod --> api
     fixmod --> api
+    epmod --> api
     live[FPL API<br/>live bootstrap] -->|15-min cache| api
     snap -.->|players + events fallback| api
     picks[FPL API<br/>public entry picks + transfers + history] -->|squad import| squadmod[squad.py<br/>selling prices + chips + free transfers]
@@ -470,7 +513,7 @@ flowchart TD
 - **Backend** – Python 3.14, Polars, FastAPI, and Pydantic, with `uv`, Ruff,
   Pyrefly, and Pytest
 - **Frontend** – React 19, TypeScript, Vite, TanStack Table and Query, Recharts,
-  and Tailwind CSS, with Bun, Biome, and Vitest
+  and Tailwind CSS, with Bun, Biome, Vitest, and Playwright
 
 ## API Endpoints
 
@@ -481,14 +524,15 @@ Vercel mounts these routes under `/api`, such as `/api/players/form`.
 | `GET /` | Live season, data status, live next deadline, and latest gameweek in the data | – |
 | `GET /fpl-team/{entry_id}` | Deadline-snapshot squad picks with purchase and selling prices, bank balance, chips, estimated free transfers, and the permanent squad behind a Free Hit, for a public FPL entry, defaulting to the live current gameweek | Path: `entry_id`; query: `event` |
 | `GET /players/current-context` | Present-day player metadata, price, availability, set-piece duties, and upcoming fixtures | – |
-| `GET /players/form` | Players ranked by projected xGI per match, with recent-versus-season form | `window`, `position`, `min_minutes`, `min_delta`, `top_k`, `as_of_gw`, `fdr_horizon` |
+| `GET /players/form` | Players ranked by projected xGI per match, with recent-versus-season form and `1/3/5-GW` xPts and breakdown | `window`, `position`, `min_minutes`, `min_delta`, `top_k`, `as_of_gw`, `fdr_horizon` |
 | `GET /players/form-validation` | Backtest of the form ranking signals (2023-24 onward) | `window`, `horizon`, `season` |
+| `GET /players/expected-points-validation` | Backtest of expected points rankings (2023-24 onward) | `horizon`, `season` |
 | `GET /players/defcon` | Players ranked by recent DefCon hit rate | `window`, `position`, `min_minutes`, `min_hit_rate`, `top_k`, `as_of_gw`, `fdr_horizon` |
 | `GET /players/defcon-probability` | Players ranked by calibrated `P(Hit \| 60+ Mins)` | `position`, `min_games`, `min_minutes`, `top_k`, `as_of_gw`, `fdr_horizon` |
 | `GET /players/defcon-probability-validation` | Backtest of the DefCon probability models (2025-26 onward) | `bins`, `min_minutes`, `season` |
 | `GET /clubs/form` | Clubs ranked by recent-versus-season xG and xGC, with upcoming fixtures | `window`, `top_k`, `as_of_gw`, `fdr_horizon` |
-| `GET /clubs/form-validation` | Backtest of club form against a season baseline (2025-26 onward) | `window`, `horizon`, `min_train_rows`, `season` |
-| `GET /players/{element}` | Player gameweeks, cross-season summaries, and live context | Path: `element`; query: `window`, `season`, `as_of_gw` |
+| `GET /clubs/form-validation` | Backtest of club form against a season baseline (2023-24 onward) | `window`, `horizon`, `min_train_rows`, `season` |
+| `GET /players/{element}` | Player gameweeks, cross-season summaries, `1/3/5-GW` xPts and breakdown, and live context | Path: `element`; query: `window`, `season`, `as_of_gw` |
 
 - **Defaults** – `as_of_gw` defaults to the latest gameweek in the data, and
   `season` to the live season
@@ -554,8 +598,10 @@ cd frontend
 bun run lint
 bun run build
 bun run test
+bun run test:e2e
 ```
 
 GitHub Actions runs the backend checks, `data_health`, and `smoke` on pull
-requests and pushes to `main`. The frontend checks run when files under
-`frontend/` change.
+requests and pushes to `main`. The frontend workflow – including Biome, build,
+Vitest, and the Playwright E2E smoke suite – runs when files under `frontend/`,
+`src/fpl_analytics_engine/`, or `data/` change.
