@@ -15,6 +15,7 @@ import {
 	compareTransferScenarios,
 	DEFAULT_PLANNER_HORIZON,
 	horizonProjection,
+	type MinutesOverrides,
 	normaliseSellingPriceOverride,
 	type PlannerChip,
 	type PlannerHorizon,
@@ -79,6 +80,7 @@ export type SuggestTransfersParams = {
 	transferCount?: TransferSuggestionCount;
 	limit?: number;
 	sellingPriceOverrides?: SellingPriceOverrides | null;
+	minutesOverrides?: MinutesOverrides | null;
 };
 
 type FastSquadSlot = {
@@ -627,6 +629,7 @@ export function suggestTransfers({
 	transferCount = 1,
 	limit = DEFAULT_SUGGESTION_LIMIT,
 	sellingPriceOverrides = null,
+	minutesOverrides = null,
 }: SuggestTransfersParams): TransferSuggestion[] {
 	if (
 		squadRows.length === 0 ||
@@ -637,6 +640,11 @@ export function suggestTransfers({
 		return [];
 	}
 
+	const activeMinutesOverrides =
+		minutesOverrides !== null && minutesOverrides.size > 0
+			? minutesOverrides
+			: undefined;
+
 	const baseline = compareTransferScenarios({
 		squadRows,
 		transfers: [],
@@ -645,6 +653,7 @@ export function suggestTransfers({
 		nextGw,
 		chip,
 		horizon,
+		minutesOverrides: activeMinutesOverrides,
 	});
 	if (baseline.roll.projectedTotal === null) {
 		return [];
@@ -692,25 +701,36 @@ export function suggestTransfers({
 			nextGw,
 			baselineMetric,
 			baselineEffectiveHorizon,
+			activeMinutesOverrides,
 		);
 		const status = (row.current ?? row.form)?.status ?? null;
 		const unavailableStatus = isUnavailableStatus(status);
+		const overrideMinutes = activeMinutesOverrides?.get(row.pick.element);
+		const overriddenOut =
+			overrideMinutes !== undefined &&
+			Number.isFinite(overrideMinutes) &&
+			overrideMinutes <= 0;
+		const overriddenAvailable =
+			overrideMinutes !== undefined &&
+			Number.isFinite(overrideMinutes) &&
+			overrideMinutes > 0;
 		const blankNextGw = hasBlankNextGw(row, nextGw);
 		const positionCaptainEligible =
 			baselineMetric === "points" || position !== "GK";
 		const rawGw1 = includeGw1Candidates
-			? horizonProjection(row, nextGw, "points", 1)
+			? horizonProjection(row, nextGw, "points", 1, activeMinutesOverrides)
 			: null;
 		const rawRem =
 			includeGw1Candidates && rawProjection !== null && rawGw1 !== null
 				? Math.max(0, rawProjection - rawGw1)
 				: null;
+		const effectiveAvailable = overriddenAvailable || !unavailableStatus;
 		const squadSlotIndex = baseSquadSlots.length;
 		baseSquadSlots.push({
 			position,
 			value: rawProjection ?? 0,
 			captainEligible:
-				!unavailableStatus &&
+				effectiveAvailable &&
 				(baselineEffectiveHorizon > 1 || !blankNextGw) &&
 				positionCaptainEligible &&
 				rawProjection !== null &&
@@ -718,14 +738,14 @@ export function suggestTransfers({
 			gw1Value: rawGw1 ?? 0,
 			gw1CaptainEligible:
 				includeGw1Candidates &&
-				!unavailableStatus &&
+				effectiveAvailable &&
 				!blankNextGw &&
 				rawGw1 !== null &&
 				rawGw1 > 0,
 			remValue: rawRem ?? 0,
 			remCaptainEligible:
 				includeGw1Candidates &&
-				!unavailableStatus &&
+				effectiveAvailable &&
 				rawRem !== null &&
 				rawRem > 0,
 			hasValidGw1: includeGw1Candidates,
@@ -739,10 +759,12 @@ export function suggestTransfers({
 			continue;
 		}
 		const isUnavailable =
-			unavailableStatus ||
-			row.current?.chance_of_playing_next_round === 0 ||
+			overriddenOut ||
+			(!overriddenAvailable &&
+				(unavailableStatus ||
+					row.current?.chance_of_playing_next_round === 0)) ||
 			(baselineEffectiveHorizon === 1 && blankNextGw);
-		const isDoubtful = !isUnavailable && status === "d";
+		const isDoubtful = !isUnavailable && !overriddenAvailable && status === "d";
 		outgoingCandidates.push({
 			row,
 			squadSlotIndex,
@@ -780,9 +802,15 @@ export function suggestTransfers({
 		}
 		const form = formByElement.get(current.element);
 		const status = current.status ?? form?.status ?? null;
+		const overrideMinutes = activeMinutesOverrides?.get(current.element);
+		const overriddenAvailable =
+			overrideMinutes !== undefined &&
+			Number.isFinite(overrideMinutes) &&
+			overrideMinutes > 0;
 		if (
-			isUnavailableStatus(status) ||
-			current.chance_of_playing_next_round === 0
+			!overriddenAvailable &&
+			(isUnavailableStatus(status) ||
+				current.chance_of_playing_next_round === 0)
 		) {
 			continue;
 		}
@@ -791,13 +819,20 @@ export function suggestTransfers({
 			nextGw,
 			baselineMetric,
 			baselineEffectiveHorizon,
+			activeMinutesOverrides,
 		);
 		if (projection === null || projection <= FLOAT_EPSILON) {
 			continue;
 		}
 		const blankNextGw = hasBlankNextGw({ current, form }, nextGw);
 		const rawGw1 = includeGw1Candidates
-			? horizonProjection({ current, form }, nextGw, "points", 1)
+			? horizonProjection(
+					{ current, form },
+					nextGw,
+					"points",
+					1,
+					activeMinutesOverrides,
+				)
 			: null;
 		const rawRem =
 			includeGw1Candidates && rawGw1 !== null
@@ -904,6 +939,7 @@ export function suggestTransfers({
 			nextGw,
 			chip,
 			horizon,
+			minutesOverrides: activeMinutesOverrides,
 		});
 		const { planned } = comparison;
 		if (

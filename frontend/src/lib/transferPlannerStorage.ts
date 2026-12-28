@@ -6,10 +6,13 @@ import {
 import {
 	DEFAULT_PLANNER_HORIZON,
 	isPlannerHorizon,
+	MINUTES_OVERRIDE_MAX,
+	MINUTES_OVERRIDE_MIN,
 	type PlannerHorizon,
 } from "./transferPlannerLineup";
 
 export const MAX_CHIP_TRANSFERS = 15;
+export const MAX_MINUTES_OVERRIDES = 30;
 
 export type PlannerChip = "none" | "wildcard" | "freehit" | "bboost" | "3xc";
 
@@ -32,12 +35,14 @@ export type PersistedTransferPlan = {
 	drafts: TransferDraft[];
 	chip: PlannerChip;
 	horizon?: PlannerHorizon;
+	minutesOverrides?: Record<string, number>;
 };
 
 export type LoadedTransferPlan = {
 	drafts: TransferDraft[];
 	chip: PlannerChip;
 	horizon: PlannerHorizon;
+	minutesOverrides?: Record<string, number>;
 };
 
 export function isPlannerChip(value: unknown): value is PlannerChip {
@@ -71,6 +76,60 @@ export function setTransferSellingPriceOverride<
 	return { ...transfer, sellingPriceOverride: normalised };
 }
 
+const POSITIVE_INT_KEY_PATTERN = /^[1-9]\d*$/;
+
+export function normaliseMinutesOverride(
+	value: number | null | undefined,
+): number | null {
+	if (typeof value !== "number" || !Number.isFinite(value)) {
+		return null;
+	}
+	const clamped = Math.min(
+		Math.max(Math.round(value), MINUTES_OVERRIDE_MIN),
+		MINUTES_OVERRIDE_MAX,
+	);
+	return clamped === 0 ? 0 : clamped;
+}
+
+function isValidStoredMinutesOverride(value: unknown): value is number {
+	return (
+		typeof value === "number" &&
+		Number.isInteger(value) &&
+		value >= MINUTES_OVERRIDE_MIN &&
+		value <= MINUTES_OVERRIDE_MAX
+	);
+}
+
+export function sanitiseMinutesOverrides(
+	value: unknown,
+): Record<string, number> {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		return {};
+	}
+	const clean: Record<string, number> = {};
+	let count = 0;
+	for (const [key, rawMinutes] of Object.entries(
+		value as Record<string, unknown>,
+	)) {
+		if (count >= MAX_MINUTES_OVERRIDES) {
+			break;
+		}
+		if (!POSITIVE_INT_KEY_PATTERN.test(key)) {
+			continue;
+		}
+		const element = Number(key);
+		if (!Number.isSafeInteger(element) || element <= 0) {
+			continue;
+		}
+		if (!isValidStoredMinutesOverride(rawMinutes)) {
+			continue;
+		}
+		clean[key] = rawMinutes === 0 ? 0 : rawMinutes;
+		count += 1;
+	}
+	return clean;
+}
+
 function sanitiseElementId(value: unknown): number | null {
 	return typeof value === "number" && Number.isInteger(value) && value > 0
 		? value
@@ -98,9 +157,21 @@ export function isDefaultTransferPlan(
 	drafts: readonly TransferDraft[],
 	chip: PlannerChip,
 	horizon: PlannerHorizon = DEFAULT_PLANNER_HORIZON,
+	minutesOverrides?:
+		| ReadonlyMap<number, number>
+		| Readonly<Record<string, number>>,
 ): boolean {
 	if (chip !== "none" || horizon !== DEFAULT_PLANNER_HORIZON) {
 		return false;
+	}
+	if (minutesOverrides !== undefined) {
+		const hasOverrides =
+			minutesOverrides instanceof Map
+				? minutesOverrides.size > 0
+				: Object.keys(sanitiseMinutesOverrides(minutesOverrides)).length > 0;
+		if (hasOverrides) {
+			return false;
+		}
 	}
 	if (drafts.length === 0) {
 		return true;
@@ -158,7 +229,10 @@ export function loadTransferPlan(
 			drafts.push(clean);
 		}
 	}
-	return { drafts, chip, horizon };
+	const minutesOverrides = sanitiseMinutesOverrides(record.minutesOverrides);
+	return Object.keys(minutesOverrides).length > 0
+		? { drafts, chip, horizon, minutesOverrides }
+		: { drafts, chip, horizon };
 }
 
 export function saveTransferPlan(
@@ -182,11 +256,13 @@ export function saveTransferPlan(
 			drafts.push(clean);
 		}
 	}
+	const minutesOverrides = sanitiseMinutesOverrides(plan.minutesOverrides);
+	const payload: PersistedTransferPlan =
+		Object.keys(minutesOverrides).length > 0
+			? { drafts, chip, horizon, minutesOverrides }
+			: { drafts, chip, horizon };
 	try {
-		window.localStorage.setItem(
-			storageKey,
-			JSON.stringify({ drafts, chip, horizon }),
-		);
+		window.localStorage.setItem(storageKey, JSON.stringify(payload));
 	} catch {
 		// Ignore storage quota or security errors.
 	}

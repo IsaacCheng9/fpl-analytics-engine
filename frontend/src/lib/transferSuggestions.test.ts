@@ -23,6 +23,7 @@ type RowOptions = {
 	points3gw?: number | null;
 	points5gw?: number | null;
 	xgi?: number | null;
+	projectedMinutes?: number;
 	status?: string;
 	chance?: number | null;
 	scheduledGws?: number[];
@@ -40,6 +41,7 @@ function makeRow(element: number, options: RowOptions = {}): SquadInsightRow {
 		points3gw,
 		points5gw,
 		xgi = 0.3,
+		projectedMinutes,
 		status = "a",
 		chance = null,
 		scheduledGws,
@@ -73,7 +75,11 @@ function makeRow(element: number, options: RowOptions = {}): SquadInsightRow {
 			...identity,
 			price: price ?? 0,
 			status,
+			chance_of_playing_next_round: chance,
 			projected_xgi: xgi,
+			...(projectedMinutes !== undefined
+				? { projected_minutes: projectedMinutes }
+				: {}),
 			expected_points: points,
 			expected_points_gw: points === null ? null : nextGw,
 			...(points3gw !== undefined ? { expected_points_3gw: points3gw } : {}),
@@ -1838,5 +1844,180 @@ describe("suggestTransfers", () => {
 			9,
 		);
 		expect(suggestions[0].bankAfter).toBe(comparison.planned?.bank);
+	});
+
+	test("respects minutesOverrides with exact compareTransferScenarios parity", () => {
+		const squadRows = makeSquad(
+			{
+				8: {
+					webName: "RestedStar",
+					price: 9.0,
+					sell: 9.0,
+					points: 8.5,
+					projectedMinutes: 85,
+				},
+				9: {
+					webName: "BenchMid",
+					price: 5.5,
+					sell: 5.5,
+					points: 3.0,
+					projectedMinutes: 75,
+				},
+				13: {
+					webName: "SteadyFwd",
+					price: 8.0,
+					sell: 8.0,
+					points: 6.0,
+					projectedMinutes: 85,
+				},
+			},
+			{ price: 6.0, sell: 6.0, points: 3.0, projectedMinutes: 80 },
+		);
+		const extras = [
+			makeRow(20, {
+				webName: "FitReplacement",
+				position: "MID",
+				team: "Leeds",
+				price: 9.0,
+				points: 7.5,
+				projectedMinutes: 85,
+			}),
+			makeRow(21, {
+				webName: "DoubtfulStar",
+				position: "MID",
+				team: "Fulham",
+				price: 8.5,
+				status: "d",
+				chance: 50,
+				points: 4.5,
+				projectedMinutes: 80,
+			}),
+			makeRow(22, {
+				webName: "TargetFwd",
+				position: "FWD",
+				team: "Wolves",
+				price: 6.5,
+				points: 6.5,
+				projectedMinutes: 85,
+			}),
+		];
+		const market = toMarket(squadRows, extras);
+		const currentByElement = new Map(
+			market.currentPlayers.map((player) => [player.element, player]),
+		);
+		const formByElement = new Map(
+			market.formPlayers.map((player) => [player.element, player]),
+		);
+
+		// Overriding RestedStar (8) to 0m makes selling them for FitReplacement #1.
+		const restedOverrides = new Map<number, number>([[8, 0]]);
+		const restedSuggestions = suggestTransfers({
+			...market,
+			bank: 0.5,
+			freeTransfers: 1,
+			nextGw: NEXT_GW,
+			minutesOverrides: restedOverrides,
+		});
+		expect(restedSuggestions.length).toBeGreaterThan(0);
+		expect(restedSuggestions[0].legs[0].outElement).toBe(8);
+		expect(restedSuggestions[0].legs[0].inElement).toBe(20);
+
+		const restedCheck = compareTransferScenarios({
+			squadRows,
+			transfers: resolveTransfers(
+				restedSuggestions[0].drafts,
+				squadRows,
+				currentByElement,
+				formByElement,
+			),
+			bank: 0.5,
+			freeTransfers: 1,
+			nextGw: NEXT_GW,
+			minutesOverrides: restedOverrides,
+		});
+		expect(restedSuggestions[0].grossDelta).toBeCloseTo(
+			restedCheck.planned?.grossDelta ?? 0,
+			9,
+		);
+		expect(restedSuggestions[0].netDelta).toBeCloseTo(
+			restedCheck.planned?.netDelta ?? 0,
+			9,
+		);
+
+		// Also overriding DoubtfulStar (21) to 80m recovers their fit 9.0 xPts,
+		// vaulting them above FitReplacement (7.5) as #1 target.
+		const confirmedOverrides = new Map<number, number>([
+			[8, 0],
+			[21, 80],
+		]);
+		const confirmedSuggestions = suggestTransfers({
+			...market,
+			bank: 0.5,
+			freeTransfers: 1,
+			nextGw: NEXT_GW,
+			minutesOverrides: confirmedOverrides,
+		});
+		expect(confirmedSuggestions[0].legs[0].outElement).toBe(8);
+		expect(confirmedSuggestions[0].legs[0].inElement).toBe(21);
+
+		const confirmedCheck = compareTransferScenarios({
+			squadRows,
+			transfers: resolveTransfers(
+				confirmedSuggestions[0].drafts,
+				squadRows,
+				currentByElement,
+				formByElement,
+			),
+			bank: 0.5,
+			freeTransfers: 1,
+			nextGw: NEXT_GW,
+			minutesOverrides: confirmedOverrides,
+		});
+		expect(confirmedSuggestions[0].grossDelta).toBeCloseTo(
+			confirmedCheck.planned?.grossDelta ?? 0,
+			9,
+		);
+		expect(confirmedSuggestions[0].netDelta).toBeCloseTo(
+			confirmedCheck.planned?.netDelta ?? 0,
+			9,
+		);
+
+		// Also verify 2-transfer fast scorer parity when overriding an incoming candidate to 0m.
+		const excludeFitReplacement = new Map<number, number>([
+			[8, 0],
+			[20, 0],
+			[21, 80],
+		]);
+		const twoTransferSuggestions = suggestTransfers({
+			...market,
+			bank: 0.5,
+			freeTransfers: 2,
+			nextGw: NEXT_GW,
+			transferCount: 2,
+			minutesOverrides: excludeFitReplacement,
+		});
+		expect(twoTransferSuggestions.length).toBeGreaterThan(0);
+		for (const item of twoTransferSuggestions) {
+			expect(item.legs.some((leg) => leg.inElement === 20)).toBe(false);
+		}
+		const topTwo = twoTransferSuggestions[0];
+		expect(topTwo.legs.some((leg) => leg.outElement === 8)).toBe(true);
+		expect(topTwo.legs.some((leg) => leg.inElement === 21)).toBe(true);
+		expect(topTwo.legs.some((leg) => leg.inElement === 22)).toBe(true);
+		const twoCheck = compareTransferScenarios({
+			squadRows,
+			transfers: resolveTransfers(
+				topTwo.drafts,
+				squadRows,
+				currentByElement,
+				formByElement,
+			),
+			bank: 0.5,
+			freeTransfers: 2,
+			nextGw: NEXT_GW,
+			minutesOverrides: excludeFitReplacement,
+		});
+		expect(topTwo.grossDelta).toBeCloseTo(twoCheck.planned?.grossDelta ?? 0, 9);
+		expect(topTwo.netDelta).toBeCloseTo(twoCheck.planned?.netDelta ?? 0, 9);
 	});
 });
