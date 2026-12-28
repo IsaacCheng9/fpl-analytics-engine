@@ -174,10 +174,14 @@ def fixture_factors(
         columns are neutral (1.0 and null) when no club xG is available.
     """
     required = {"fixture", "team", "was_home", "expected_goals"}
+    match_order = ["fixture", "team", "was_home"]
+    if "element" in history.columns:
+        match_order.append("element")
     matches = (
         history.filter(pl.col("round") <= as_of_gw)
         .drop_nulls(["fixture", "team", "was_home"])
-        .group_by("fixture", "team", "was_home")
+        .sort(match_order)
+        .group_by("fixture", "team", "was_home", maintain_order=True)
         .agg(pl.col("expected_goals").sum().alias("xg"))
         if required.issubset(history.columns)
         else pl.DataFrame()
@@ -192,13 +196,14 @@ def fixture_factors(
     conceded = matches.select("fixture", ~pl.col("was_home"), pl.col("xg").alias("xgc"))
     clubs = (
         matches.join(conceded, on=["fixture", "was_home"])
-        .group_by("team")
+        .sort("fixture", "team", "was_home")
+        .group_by("team", maintain_order=True)
         .agg(
             _shrunk_ratio("xg", mean, CLUB_PRIOR_MATCHES).alias("attack"),
             _shrunk_ratio("xgc", mean, CLUB_PRIOR_MATCHES).alias("defence"),
         )
     )
-    venue_attack = matches.group_by("was_home").agg(
+    venue_attack = matches.group_by("was_home", maintain_order=True).agg(
         _shrunk_ratio("xg", mean, VENUE_PRIOR_MATCHES).alias("venue")
     )
     return (

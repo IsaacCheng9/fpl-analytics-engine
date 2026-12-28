@@ -1,11 +1,12 @@
 """FastAPI gateway exposing point-in-time form and DefCon player views."""
 
 import re
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from functools import lru_cache
+from functools import _CacheInfo, lru_cache
 from pathlib import Path
 from typing import Annotated, cast
 
@@ -220,6 +221,51 @@ DEFAULT_DEFCON_PROBABILITY_MIN_MINUTES = 60
 SeasonTeamsLoader = Callable[[str], pl.DataFrame]
 
 
+class _SingleFlightLRUCache[**P, R]:
+    """Wrap ``lru_cache`` so concurrent cold misses for the same key coalesce."""
+
+    def __init__(self, func: Callable[P, R], *, maxsize: int | None = 128) -> None:
+        self._condition = threading.Condition()
+        self._in_flight: set[tuple[object, ...]] = set()
+        self._cached = lru_cache(maxsize=maxsize)(func)
+        self.__name__ = getattr(func, "__name__", type(self).__name__)
+        self.__doc__ = func.__doc__
+
+    def __call__(self, *args: P.args, **kwargs: P.kwargs) -> R:
+        key: tuple[object, ...] = (
+            args if not kwargs else (args, tuple(sorted(kwargs.items())))
+        )
+        with self._condition:
+            while key in self._in_flight:
+                self._condition.wait()
+            self._in_flight.add(key)
+        try:
+            return self._cached(*args, **kwargs)
+        finally:
+            with self._condition:
+                self._in_flight.discard(key)
+                self._condition.notify_all()
+
+    def cache_info(self) -> _CacheInfo:
+        """Return statistics from the underlying LRU cache."""
+        return self._cached.cache_info()
+
+    def cache_clear(self) -> None:
+        """Clear all entries from the underlying LRU cache."""
+        self._cached.cache_clear()
+
+
+def _single_flight_lru_cache[**P, R](
+    maxsize: int | None = 128,
+) -> Callable[[Callable[P, R]], _SingleFlightLRUCache[P, R]]:
+    """Build a single-flight LRU cache decorator for expensive read-only loaders."""
+
+    def decorator(func: Callable[P, R]) -> _SingleFlightLRUCache[P, R]:
+        return _SingleFlightLRUCache(func, maxsize=maxsize)
+
+    return decorator
+
+
 @lru_cache
 def _current_season() -> str:
     """Return the latest live-archived season available to serve."""
@@ -231,7 +277,7 @@ def _current_data_dir() -> Path:
     return DATA_ROOT / _current_season()
 
 
-@lru_cache
+@_single_flight_lru_cache()
 def _load_history() -> pl.DataFrame:
     """Load and cache current-season history when analytics are available."""
     path = _current_data_dir() / "enriched.parquet"
@@ -240,13 +286,13 @@ def _load_history() -> pl.DataFrame:
     return pl.read_parquet(path)
 
 
-@lru_cache
+@_single_flight_lru_cache()
 def _load_fixtures() -> pl.DataFrame:
     """Load and cache the archived fixtures (empty if not yet captured)."""
     return data.load_fixtures(_current_data_dir())
 
 
-@lru_cache
+@_single_flight_lru_cache()
 def _load_fixture_snapshots() -> pl.DataFrame:
     """Load and cache historical fixture snapshots (empty if not captured)."""
     return data.load_fixture_snapshots(_current_data_dir())
@@ -306,7 +352,7 @@ def _load_players_snapshot() -> pl.DataFrame:
     return data.load_players(_current_data_dir())
 
 
-@lru_cache
+@_single_flight_lru_cache()
 def _load_all_seasons() -> pl.DataFrame:
     """Load and cache every archived season's enriched snapshot."""
     return data.load_all_seasons(DATA_ROOT)
@@ -683,7 +729,7 @@ def _live_teams_cache_key(
     return tuple(live_teams.sort("element").iter_rows())
 
 
-@lru_cache(maxsize=32)
+@_single_flight_lru_cache(maxsize=32)
 def _cached_expected_points_horizons(
     data_root: Path,
     season: str,
@@ -852,8 +898,10 @@ def players_form(
     )
     is_live = as_of_gw is None
     planning_gw = _resolve_planning_start_gw(events, now) if is_live else None
-    use_default_fixtures = fixtures_data is _load_fixtures() and (
-        is_live or fixture_snapshots is _load_fixture_snapshots()
+    use_default_fixtures = (
+        not app.dependency_overrides
+        and fixtures_data is _load_fixtures()
+        and (is_live or fixture_snapshots is _load_fixture_snapshots())
     )
     flagged = _attach_expected_points(
         flagged,
@@ -1649,8 +1697,10 @@ def player_detail(
     ):
         is_live = as_of_gw is None
         planning_gw = _resolve_planning_start_gw(events, now) if is_live else None
-        use_default_fixtures = fixtures_data is _load_fixtures() and (
-            is_live or fixture_snapshots is _load_fixture_snapshots()
+        use_default_fixtures = (
+            not app.dependency_overrides
+            and fixtures_data is _load_fixtures()
+            and (is_live or fixture_snapshots is _load_fixture_snapshots())
         )
         ep_fixtures = (
             fixtures_data

@@ -278,7 +278,12 @@ def _score_per_fixture(
         "saves": pl.col("saves90") / SAVES_PER_POINT * nineties,
     }
     leading = ["element", "event"] if include_event else ["element"]
-    return per_fixture.select(
+    sort_cols = (
+        ["element", "event", "opponent", "was_home"]
+        if include_event
+        else ["element", "opponent", "was_home"]
+    )
+    return per_fixture.sort(sort_cols).select(
         *leading,
         *(expr.fill_null(0.0).alias(name) for name, expr in components.items()),
     )
@@ -292,7 +297,7 @@ def _aggregate_expected_points(
 ) -> pl.DataFrame:
     """Sum per-fixture components by player and zero-fill blanking clubs."""
     totals = (
-        per_fixture.group_by("element")
+        per_fixture.group_by("element", maintain_order=True)
         .agg(
             pl.len().alias("fixtures"),
             *(pl.col(name).sum() for name in BREAKDOWN_COMPONENTS),

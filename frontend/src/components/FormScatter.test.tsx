@@ -1067,9 +1067,15 @@ test("renders safely during SSR when window is undefined", () => {
 	}
 });
 
-test("rejects negative prices, supports negative xPts domains, and prefers explicit 1-GW xPts per million", async () => {
+test.each([
+	{ mode: "value" as const, axisLabel: "Projected xGI" },
+	{ mode: "xpts" as const, axisLabel: "Expected Points (1 GW)" },
+])("rejects negative prices while preserving zero-price rows in $mode mode", async ({
+	mode,
+	axisLabel,
+}) => {
 	window.localStorage.setItem("fpl-form-scatter-collapsed", "false");
-	window.localStorage.setItem("fpl-form-scatter-mode", "xpts");
+	window.localStorage.setItem("fpl-form-scatter-mode", mode);
 
 	render(
 		<FormScatter
@@ -1078,8 +1084,44 @@ test("rejects negative prices, supports negative xPts domains, and prefers expli
 					element: 70,
 					web_name: "NegativePrice",
 					price: -1.5,
+					projected_xgi: 0.5,
 					expected_points: 4.0,
 				}),
+				makePlayer({
+					element: 73,
+					web_name: "ZeroPrice",
+					price: 0,
+					projected_xgi: 0.25,
+					expected_points: 2.0,
+				}),
+				makePlayer({
+					element: 74,
+					web_name: "ValidPrice",
+					price: 8.0,
+					projected_xgi: 0.65,
+					expected_points: 6.0,
+				}),
+			]}
+		/>,
+	);
+	await waitFor(() => {
+		expect(screen.getByText(axisLabel)).toBeInTheDocument();
+	});
+
+	const plotted =
+		scatterPlotState.lastProps?.series.flatMap((s) => s.points) ?? [];
+	expect(plotted.map((p) => p.name)).not.toContain("NegativePrice");
+	expect(plotted.map((p) => p.name)).toContain("ZeroPrice");
+	expect(plotted.map((p) => p.name)).toContain("ValidPrice");
+});
+
+test("supports negative xPts domains and prefers explicit 1-GW xPts per million", async () => {
+	window.localStorage.setItem("fpl-form-scatter-collapsed", "false");
+	window.localStorage.setItem("fpl-form-scatter-mode", "xpts");
+
+	render(
+		<FormScatter
+			players={[
 				makePlayer({
 					element: 71,
 					web_name: "NegativeXpts",
@@ -1103,7 +1145,6 @@ test("rejects negative prices, supports negative xPts domains, and prefers expli
 
 	const plotted =
 		scatterPlotState.lastProps?.series.flatMap((s) => s.points) ?? [];
-	expect(plotted.map((p) => p.name)).not.toContain("NegativePrice");
 	expect(plotted.map((p) => p.name)).toContain("NegativeXpts");
 	expect(scatterPlotState.lastProps?.yDomain).toEqual([-1, 7]);
 	expect(plotted.find((p) => p.name === "ExplicitRatio")?.xptsPerMillion).toBe(

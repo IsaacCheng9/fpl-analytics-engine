@@ -233,6 +233,9 @@ function buildScatterPoints(
 			x = player.price;
 			y = getExpectedPointsForHorizon(player, xptsHorizon);
 		} else if (mode === "value") {
+			if (player.price < 0) {
+				continue;
+			}
 			x = player.price;
 			y = player.projected_xgi;
 		} else if (mode === "role") {

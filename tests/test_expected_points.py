@@ -668,3 +668,40 @@ def test_backtest_available_expected_points_scales_doubtful_snapshots() -> None:
     )
     # Missing snapshot row stays null in available_expected_points.
     assert gw6[23]["available_expected_points"] is None
+
+
+def test_compute_expected_points_horizons_is_bit_deterministic() -> None:
+    history = _history(rounds=6)
+    fixtures_data = pl.DataFrame(
+        {
+            "event": [7, 7, 8, 9, 10, 11],
+            "team_h": [1, 2, 1, 2, 1, 2],
+            "team_a": [2, 1, 2, 1, 2, 1],
+        }
+    )
+    baseline = expected_points.compute_expected_points_horizons(
+        history, 6, fixtures_data, 7, (1, 3, 5), breakdown_horizons=(1,)
+    )
+    for seed in range(5):
+        shuffled_history = history.sample(fraction=1.0, shuffle=True, seed=seed)
+        shuffled_fixtures = fixtures_data.sample(
+            fraction=1.0, shuffle=True, seed=seed + 100
+        )
+        recomputed = expected_points.compute_expected_points_horizons(
+            shuffled_history,
+            6,
+            shuffled_fixtures,
+            7,
+            (1, 3, 5),
+            breakdown_horizons=(1,),
+        )
+        for horizon in (1, 3, 5):
+            base_frame = baseline[horizon]
+            cur_frame = recomputed[horizon]
+            assert base_frame is not None
+            assert cur_frame is not None
+            assert_frame_equal(
+                base_frame.sort("element"),
+                cur_frame.sort("element"),
+                check_exact=True,
+            )
