@@ -221,7 +221,11 @@ first gameweek of the horizon by `chance_of_playing_next_round` (defaulting to
 Each gameweek from GW6 is replayed for players with 450+ season minutes,
 including goalkeepers, and scored on their realised points over the horizon.
 Pair accuracy is how often a signal orders a defender and an attacker correctly.
-The table below covers the `1-GW` (next-gameweek) horizon:
+Archived seasons without per-gameweek fixture snapshots (`2023-24` to `2025-26`)
+reconstruct schedules from matches eventually played, so rare post-deadline
+postponements or abandonments appear at their rescheduled gameweek, whereas
+`2026-27` uses pre-deadline fixture snapshots. The table below covers the `1-GW`
+(next-gameweek) horizon:
 
 | Season | Signal | Rank Correlation | Top 11 Points | Defender-Attacker Pairs |
 | --- | --- | ---: | ---: | ---: |

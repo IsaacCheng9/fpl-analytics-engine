@@ -943,6 +943,7 @@ def _write_complete_live_archive(
                         "minutes": minutes,
                         "red_cards": 0,
                         "team": team_id,
+                        "opponent_team": team_a if was_home else team_h,
                         "team_h": team_h,
                         "team_a": team_a,
                         "team_name": team_names[team_id],
@@ -2080,5 +2081,68 @@ def test_validate_data_root_rejects_single_club_fixture_in_match_context(
 
     assert any(
         not check.ok and "Expected exactly two clubs per fixture" in check.message
+        for check in checks
+    ), checks
+
+
+def test_validate_data_root_rejects_partial_match_context_and_still_checks_present_cols(
+    tmp_path: Path,
+) -> None:
+    rows = _match_context_rows("2024-25")
+    rows[0]["bonus"] = None
+    _write_enriched(tmp_path, "2024-25", rows)
+    path = tmp_path / "2024-25" / "enriched.parquet"
+    pl.read_parquet(path).drop("team_h").write_parquet(path)
+
+    checks = data_health.validate_data_root(tmp_path, seasons=("2024-25",))
+
+    assert any(
+        not check.ok
+        and "Incomplete match-context schema; missing core columns: team_h"
+        in check.message
+        for check in checks
+    ), checks
+    assert any(
+        not check.ok and "Expected non-null integer bonus" in check.message
+        for check in checks
+    ), checks
+
+
+def test_validate_data_root_rejects_contradictory_fixture_club_pairs(
+    tmp_path: Path,
+) -> None:
+    rows = _match_context_rows("2024-25")
+    # Row 0 (fixture 1, home) says 1 vs 2; row 1 (fixture 1, away) says 3 vs 2.
+    # Each row is self-consistent with its own team_h/team_a and two distinct
+    # clubs appear in fixture 1, so only the per-fixture pair check catches it.
+    rows[1]["team_h"] = 3
+    rows[1]["opponent_team"] = 3
+    _write_enriched(tmp_path, "2024-25", rows)
+
+    checks = data_health.validate_data_root(tmp_path, seasons=("2024-25",))
+
+    assert any(
+        not check.ok
+        and "Inconsistent team_h/team_a club pair for 1 fixture(s): 1." in check.message
+        for check in checks
+    ), checks
+
+
+@pytest.mark.parametrize("bad_value", [None, "2"])
+def test_validate_data_root_rejects_null_or_non_integer_opponent_team(
+    tmp_path: Path, bad_value: object
+) -> None:
+    rows = _match_context_rows("2024-25")
+    if isinstance(bad_value, str):
+        for row in rows:
+            row["opponent_team"] = str(row["opponent_team"])
+    else:
+        rows[0]["opponent_team"] = None
+    _write_enriched(tmp_path, "2024-25", rows)
+
+    checks = data_health.validate_data_root(tmp_path, seasons=("2024-25",))
+
+    assert any(
+        not check.ok and "Expected non-null integer opponent_team" in check.message
         for check in checks
     ), checks

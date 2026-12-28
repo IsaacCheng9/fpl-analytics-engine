@@ -565,3 +565,28 @@ def test_load_all_seasons_concatenates_backfilled_and_live_schemas_strictly(
     combined = data.load_all_seasons(tmp_path)
     assert strict.height == combined.height == 3
     assert set(combined["season"].to_list()) == {"2022-23", "2024-25", "2025-26"}
+
+
+def test_fetch_vaastav_teams_and_fixtures_request_expected_urls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requested: list[str] = []
+    expected_frame = pl.DataFrame({"id": [1]})
+
+    def fake_fetch_csv(url: str) -> pl.DataFrame:
+        requested.append(url)
+        return expected_frame
+
+    monkeypatch.setattr(backfill, "_fetch_csv", fake_fetch_csv)
+
+    teams = backfill.fetch_vaastav_teams("2023-24")
+    fixtures = backfill.fetch_vaastav_fixtures("2024-25")
+
+    assert teams.equals(expected_frame)
+    assert fixtures.equals(expected_frame)
+    assert requested == [
+        "https://raw.githubusercontent.com/vaastav/Fantasy-Premier-League/"
+        "master/data/2023-24/teams.csv",
+        "https://raw.githubusercontent.com/vaastav/Fantasy-Premier-League/"
+        "master/data/2024-25/fixtures.csv",
+    ]
