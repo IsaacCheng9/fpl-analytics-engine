@@ -1,6 +1,10 @@
 """Tests for the point-in-time expected points model."""
 
+import json
 import math
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import polars as pl
@@ -795,3 +799,67 @@ def test_committed_2026_27_expected_points_horizons_is_bit_deterministic() -> No
                 cur_frame.sort("element"),
                 check_exact=True,
             )
+
+
+def test_committed_2026_27_expected_points_horizons_matches_across_polars_threads() -> (
+    None
+):
+    """Verify xPts horizons match bit-for-bit across Polars thread counts."""
+    probe = """
+import json
+from pathlib import Path
+import polars as pl
+from fpl_analytics_engine import data, defcon, expected_points, form
+
+data_dir = Path("data/2026-27")
+history = data.load_enriched(data_dir).filter(pl.col("round") <= 12)
+previous = data.load_enriched(Path("data/2025-26"))
+fixtures_data = data.load_fixtures(data_dir)
+venues = (
+    history.select("element")
+    .unique()
+    .join(pl.DataFrame({"was_home": [True, False]}), how="cross")
+)
+prior = form.prior_season_rates(previous)
+defcon_prior = defcon.prior_season_defcon(
+    previous, min_minutes=expected_points.FULL_APPEARANCE_MINUTES
+)
+defcon_probs = defcon.calibrated_defcon_count_probabilities(
+    history,
+    12,
+    min_minutes=expected_points.FULL_APPEARANCE_MINUTES,
+    prior=defcon_prior,
+    include_binary=False,
+    venues=venues,
+)
+horizons = expected_points.compute_expected_points_horizons(
+    history,
+    12,
+    fixtures_data,
+    13,
+    (1, 3, 5),
+    breakdown_horizons=(1,),
+    prior=prior,
+    defcon_probabilities=defcon_probs,
+)
+payload = {
+    str(h): horizons[h].sort("element").to_dicts()
+    for h in (1, 3, 5)
+    if horizons[h] is not None
+}
+print(json.dumps(payload, sort_keys=True))
+"""
+    results: dict[str, dict[str, list[dict[str, object]]]] = {}
+    for threads in ("1", "4", "8"):
+        env = {**os.environ, "POLARS_MAX_THREADS": threads}
+        completed = subprocess.run(
+            [sys.executable, "-c", probe],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        results[threads] = json.loads(completed.stdout)
+
+    assert results["1"] == results["4"]
+    assert results["1"] == results["8"]

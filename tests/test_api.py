@@ -7293,6 +7293,30 @@ def test_single_flight_lru_cache_clear_during_in_flight_drops_stale_result() -> 
     assert calls == 2
 
 
+def test_single_flight_lru_cache_evicts_least_recently_used_entry() -> None:
+    calls: list[str] = []
+
+    @api._single_flight_lru_cache(maxsize=2)
+    def loader(key: str) -> str:
+        calls.append(key)
+        return f"{key}:{len(calls)}"
+
+    assert loader("A") == "A:1"
+    assert loader("B") == "B:2"
+    # Promote A so B becomes the least recently used entry.
+    assert loader("A") == "A:1"
+    assert loader("C") == "C:3"
+    # A and C stay cached; B was evicted and must be recomputed.
+    assert loader("A") == "A:1"
+    assert loader("C") == "C:3"
+    assert loader("B") == "B:4"
+    assert calls == ["A", "B", "C", "B"]
+    info = loader.cache_info()
+    assert info.currsize == 2
+    assert info.misses == 4
+    assert info.hits == 3
+
+
 def test_player_detail_attaches_expected_points_for_live_historical_and_archived(
     points_client: TestClient,
 ) -> None:

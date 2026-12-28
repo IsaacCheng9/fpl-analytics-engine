@@ -282,7 +282,7 @@ def _estimate_position_priors(
 
         concentration = fallback_strength
         if empirical_bayes and 0.0 < mean < 1.0:
-            rated = group.filter(pl.col("games") >= min_games_for_prior)
+            rated = group.filter(pl.col("games") >= min_games_for_prior).rechunk()
             if rated.height >= 2:
                 rates = rated["hits"] / rated["games"]
                 observed_var = rates.var()
@@ -645,7 +645,7 @@ def _gamma_position_priors(
         mean = int(group["total_count"].sum()) / total_games
         rate = fallback_strength
         if empirical_bayes and mean > 0:
-            rated = group.filter(pl.col("games") >= min_games_for_prior)
+            rated = group.filter(pl.col("games") >= min_games_for_prior).rechunk()
             if rated.height >= 2:
                 rates = rated["total_count"] / rated["games"]
                 observed_var = rates.var()

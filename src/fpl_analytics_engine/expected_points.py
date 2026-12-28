@@ -5,6 +5,8 @@ goals, assists, minutes, clean sheets, goals conceded, DefCon, bonus and saves,
 then summed. A blank therefore scores zero and a double counts both matches.
 """
 
+from functools import reduce
+from operator import add
 from typing import cast
 
 import polars as pl
@@ -303,7 +305,9 @@ def _aggregate_expected_points(
             *(pl.col(name).sum() for name in BREAKDOWN_COMPONENTS),
         )
         .with_columns(
-            pl.sum_horizontal(BREAKDOWN_COMPONENTS).alias("expected_points"),
+            reduce(add, (pl.col(name) for name in BREAKDOWN_COMPONENTS)).alias(
+                "expected_points"
+            ),
         )
     )
     columns = (

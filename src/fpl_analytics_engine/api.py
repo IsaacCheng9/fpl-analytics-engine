@@ -252,25 +252,24 @@ class _SingleFlightLRUCache[**P, R]:
                     break
                 self._condition.wait()
 
-        value: R | None = None
-        succeeded = False
         try:
             value = self._func(*args, **kwargs)
-            succeeded = True
-        finally:
+        except BaseException:
             with self._condition:
-                if (
-                    succeeded
-                    and self._generation == start_generation
-                    and (self._maxsize is None or self._maxsize > 0)
-                ):
-                    self._cache[key] = cast(R, value)
-                    self._cache.move_to_end(key)
-                    if self._maxsize is not None and len(self._cache) > self._maxsize:
-                        self._cache.popitem(last=False)
                 self._in_flight.discard(key)
                 self._condition.notify_all()
-        return cast(R, value)
+            raise
+        with self._condition:
+            if self._generation == start_generation and (
+                self._maxsize is None or self._maxsize > 0
+            ):
+                self._cache[key] = value
+                self._cache.move_to_end(key)
+                if self._maxsize is not None and len(self._cache) > self._maxsize:
+                    self._cache.popitem(last=False)
+            self._in_flight.discard(key)
+            self._condition.notify_all()
+        return value
 
     def cache_info(self) -> _CacheInfo:
         """Return hit, miss, maxsize, and size statistics for the cache."""
