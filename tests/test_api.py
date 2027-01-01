@@ -34,6 +34,10 @@ def _game(
     round_: int,
     *,
     xgi: float = 0.0,
+    xg: float = 0.0,
+    xa: float = 0.0,
+    goals: int = 0,
+    assists: int = 0,
     defcon_hit: bool | None = False,
     position: str = "MID",
     minutes: int = 90,
@@ -54,8 +58,10 @@ def _game(
         "minutes": minutes,
         "total_points": 0,
         "value": 50,
-        "expected_goals": 0.0,
-        "expected_assists": 0.0,
+        "goals_scored": goals,
+        "assists": assists,
+        "expected_goals": xg,
+        "expected_assists": xa,
         "expected_goal_involvements": xgi,
         "expected_goals_conceded": 0.0,
         "web_name": f"P{element}",
@@ -1831,6 +1837,34 @@ def test_form_endpoint_ranks_every_player_by_projection(client: TestClient) -> N
     assert body[0]["projected_xgi"] == pytest.approx(
         body[0]["est_xgi90"] * body[0]["projected_minutes"] / 90
     )
+
+
+def test_form_endpoint_reports_actual_versus_expected_stats(
+    client: TestClient,
+) -> None:
+    records = [
+        _game(1, 1, xg=0.4, xa=0.1, goals=1),
+        _game(1, 2, xg=1.1, xa=0.2, goals=2, assists=1),
+        _game(1, 3, xg=0.5, xa=0.3),
+        # GW4 stays hidden behind as_of_gw=3.
+        _game(1, 4, xg=1.5, xa=0.4, goals=3, assists=2),
+    ]
+    history = pl.DataFrame(records).with_columns(
+        pl.lit("2025-26").alias("season"),
+        pl.lit(500).alias("code"),
+    )
+    api.app.dependency_overrides[api.get_history] = lambda: history
+    row = client.get("/players/form", params={"as_of_gw": 3, "window": 2}).json()[0]
+    # Window = GW2-3: 2 goals from 1.6 xG, 1 assist from 0.5 xA.
+    assert row["window_goals"] == 2
+    assert row["window_assists"] == 1
+    assert row["window_goals_minus_xg"] == pytest.approx(0.4)
+    assert row["window_assists_minus_xa"] == pytest.approx(0.5)
+    # Season to date = GW1-3: 3 goals from 2.0 xG, 1 assist from 0.6 xA.
+    assert row["season_goals"] == 3
+    assert row["season_assists"] == 1
+    assert row["season_goals_minus_xg"] == pytest.approx(1.0)
+    assert row["season_assists_minus_xa"] == pytest.approx(0.4)
 
 
 def test_form_endpoint_filters_by_delta_when_asked(client: TestClient) -> None:

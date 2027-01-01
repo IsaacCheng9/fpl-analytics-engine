@@ -3,6 +3,8 @@ import type { FormPlayer, Position, UpcomingFixture } from "./api";
 export type Tab = "form" | "defcon" | "defconProb" | "clubs" | "evidence";
 export type AttackingMetric = "xg" | "xa" | "xgi";
 export type AttackingMetricVisibility = Record<AttackingMetric, boolean>;
+export type ActualComparison = "goals" | "assists";
+export type ActualComparisonVisibility = Record<ActualComparison, boolean>;
 export type AttackingMetricColumn =
 	| "est"
 	| "window"
@@ -259,6 +261,15 @@ export const DEFAULT_ATTACKING_METRICS: AttackingMetricVisibility = {
 	xa: false,
 	xgi: true,
 };
+export const ACTUAL_COMPARISONS: ActualComparison[] = ["goals", "assists"];
+export const ACTUAL_COMPARISON_LABELS: Record<ActualComparison, string> = {
+	goals: "Goals vs xG",
+	assists: "Assists vs xA",
+};
+export const DEFAULT_ACTUAL_COMPARISONS: ActualComparisonVisibility = {
+	goals: false,
+	assists: false,
+};
 export const DEFAULT_ATTACKING_THREAT_FILTERS: AttackingThreatFilters = {
 	xg: { window: null, season: null },
 	xa: { window: null, season: null },
@@ -425,6 +436,15 @@ export function metricsMatchDefault(
 ): boolean {
 	return ATTACKING_METRICS.every(
 		(metric) => metrics[metric] === DEFAULT_ATTACKING_METRICS[metric],
+	);
+}
+
+export function actualComparisonsMatchDefault(
+	comparisons: ActualComparisonVisibility,
+): boolean {
+	return ACTUAL_COMPARISONS.every(
+		(comparison) =>
+			comparisons[comparison] === DEFAULT_ACTUAL_COMPARISONS[comparison],
 	);
 }
 

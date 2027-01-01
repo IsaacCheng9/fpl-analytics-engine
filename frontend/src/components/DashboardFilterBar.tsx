@@ -1,5 +1,9 @@
 import type { Position } from "../api";
 import {
+	ACTUAL_COMPARISON_LABELS,
+	ACTUAL_COMPARISONS,
+	type ActualComparison,
+	type ActualComparisonVisibility,
 	ATTACKING_METRIC_LABELS,
 	ATTACKING_METRICS,
 	type AttackingMetric,
@@ -33,6 +37,7 @@ export function DashboardFilterBar({
 	clubColumnCount,
 	attackingMetrics,
 	enabledAttackingMetricCount,
+	actualComparisons,
 	minHitRate,
 	minGames,
 	windowSize,
@@ -56,6 +61,7 @@ export function DashboardFilterBar({
 	onToggleClubColumnGroup,
 	onResetClubColumns,
 	onToggleAttackingMetric,
+	onToggleActualComparison,
 	onMinHitRateChange,
 	onMinGamesChange,
 	onWindowSizeChange,
@@ -80,6 +86,7 @@ export function DashboardFilterBar({
 	clubColumnCount: number;
 	attackingMetrics: AttackingMetricVisibility;
 	enabledAttackingMetricCount: number;
+	actualComparisons: ActualComparisonVisibility;
 	minHitRate: number;
 	minGames: number;
 	windowSize: number;
@@ -103,6 +110,7 @@ export function DashboardFilterBar({
 	onToggleClubColumnGroup: (group: ClubColumnGroup) => void;
 	onResetClubColumns: () => void;
 	onToggleAttackingMetric: (metric: AttackingMetric) => void;
+	onToggleActualComparison: (comparison: ActualComparison) => void;
 	onMinHitRateChange: (value: number) => void;
 	onMinGamesChange: (value: number | null) => void;
 	onWindowSizeChange: (value: number | null) => void;
@@ -212,6 +220,20 @@ export function DashboardFilterBar({
 										onChange={() => onToggleAttackingMetric(metric)}
 									/>
 									{ATTACKING_METRIC_LABELS[metric]}
+								</label>
+							))}
+							{ACTUAL_COMPARISONS.map((comparison) => (
+								<label
+									key={comparison}
+									className="flex items-center gap-1 text-xs text-zinc-900 dark:text-zinc-100"
+								>
+									<input
+										type="checkbox"
+										className="accent-blue-600 dark:accent-blue-400"
+										checked={actualComparisons[comparison]}
+										onChange={() => onToggleActualComparison(comparison)}
+									/>
+									{ACTUAL_COMPARISON_LABELS[comparison]}
 								</label>
 							))}
 						</div>

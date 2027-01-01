@@ -163,6 +163,55 @@ class FormPlayer(PlayerContext):
     delta_xg90: float | None
     delta_xa90: float | None
     delta_xgi90: float | None
+    window_goals: int | None = Field(
+        default=None,
+        description="Actual goals scored across the recent window",
+    )
+    window_assists: int | None = Field(
+        default=None,
+        description="Actual assists recorded across the recent window",
+    )
+    season_goals: int | None = Field(
+        default=None,
+        description="Actual goals scored season to date",
+    )
+    season_assists: int | None = Field(
+        default=None,
+        description="Actual assists recorded season to date",
+    )
+    window_goals_minus_xg: float | None = Field(
+        default=None,
+        description=(
+            "Actual goals minus expected goals summed over the window's rows "
+            "with observed xG; positive means finishing overperformance, "
+            "which tends to regress. Null when no xG was observed."
+        ),
+    )
+    season_goals_minus_xg: float | None = Field(
+        default=None,
+        description=(
+            "Actual goals minus expected goals summed season to date over "
+            "the rows with observed xG; positive means finishing "
+            "overperformance, which tends to regress. Null when no xG was "
+            "observed."
+        ),
+    )
+    window_assists_minus_xa: float | None = Field(
+        default=None,
+        description=(
+            "Actual assists minus expected assists summed over the window's "
+            "rows with observed xA; positive means assist overperformance. "
+            "Null when no xA was observed."
+        ),
+    )
+    season_assists_minus_xa: float | None = Field(
+        default=None,
+        description=(
+            "Actual assists minus expected assists summed season to date "
+            "over the rows with observed xA; positive means assist "
+            "overperformance. Null when no xA was observed."
+        ),
+    )
     est_xg90: float | None
     est_xa90: float | None
     est_xgi90: float | None

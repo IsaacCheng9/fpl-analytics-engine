@@ -88,6 +88,17 @@ export interface FormPlayer extends PlayerContext {
 	delta_xg90: number | null;
 	delta_xa90: number | null;
 	delta_xgi90: number | null;
+	// Actual goal and assist counts over the same periods as the xG/xA rates.
+	window_goals: number | null;
+	window_assists: number | null;
+	season_goals: number | null;
+	season_assists: number | null;
+	// Actual minus expected summed over the rows with observed xG/xA; null
+	// when none were observed.
+	window_goals_minus_xg: number | null;
+	season_goals_minus_xg: number | null;
+	window_assists_minus_xa: number | null;
+	season_assists_minus_xa: number | null;
 	est_xg90: number | null;
 	est_xa90: number | null;
 	est_xgi90: number | null;

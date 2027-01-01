@@ -18,6 +18,9 @@ import {
 } from "./lib/heat";
 import { formatExpectedPointsBreakdown } from "./lib/xptsBreakdown";
 import {
+	ACTUAL_COMPARISONS,
+	type ActualComparison,
+	type ActualComparisonVisibility,
 	ATTACKING_METRIC_COLUMN_ORDER,
 	ATTACKING_METRIC_GROUP_LABELS,
 	ATTACKING_METRIC_KEYS,
@@ -29,6 +32,7 @@ import {
 	type AttackingMetricVisibility,
 	type ClubColumnGroup,
 	type ClubColumnVisibility,
+	DEFAULT_ACTUAL_COMPARISONS,
 	defaultMinMinutes,
 	MIN_MINUTES_PER_GAMEWEEK,
 	type TransferFilterRow,
@@ -81,6 +85,14 @@ export const FORM_HEAT_KEYS = [
 	"window_xa90_per_million",
 	"window_xgi90_per_million",
 	"season_points_per_million",
+	"window_goals",
+	"window_assists",
+	"season_goals",
+	"season_assists",
+	"window_goals_minus_xg",
+	"season_goals_minus_xg",
+	"window_assists_minus_xa",
+	"season_assists_minus_xa",
 ];
 export const DEFCON_HEAT_KEYS = [
 	"window_defcon_hit_rate",
@@ -433,10 +445,116 @@ function buildPlayerContextColumns<
 	];
 }
 
+type ActualComparisonColumnSpec = {
+	key: keyof FormPlayer & string;
+	header: string;
+	tooltip: string;
+	delta: boolean;
+};
+
+// Optional actual-versus-expected columns: the expected stats alone hide
+// whether a player is finishing above or below what they create, so these
+// expose the real goal/assist counts and the surplus against xG/xA summed
+// over the same observed rows.
+const ACTUAL_COMPARISON_SPECS: Record<
+	ActualComparison,
+	{ header: string; columns: ActualComparisonColumnSpec[] }
+> = {
+	goals: {
+		header: ATTACKING_METRIC_STYLES.xg.header,
+		columns: [
+			{
+				key: "window_goals",
+				header: "Window Goals",
+				tooltip:
+					"Actual goals scored across the recent window; check the Mins column for the sample size",
+				delta: false,
+			},
+			{
+				key: "window_goals_minus_xg",
+				header: "Window Goals +/- xG",
+				tooltip:
+					"Actual goals minus expected goals summed over the window's matches with observed xG. Positive means finishing overperformance, which tends to regress; negative means underperformance. Descriptive, not a prediction.",
+				delta: true,
+			},
+			{
+				key: "season_goals",
+				header: "Season Goals",
+				tooltip: "Actual goals scored season to date",
+				delta: false,
+			},
+			{
+				key: "season_goals_minus_xg",
+				header: "Season Goals +/- xG",
+				tooltip:
+					"Actual goals minus expected goals summed over the season-to-date matches with observed xG. Positive means finishing overperformance, which tends to regress; negative means underperformance. Descriptive, not a prediction.",
+				delta: true,
+			},
+		],
+	},
+	assists: {
+		header: ATTACKING_METRIC_STYLES.xa.header,
+		columns: [
+			{
+				key: "window_assists",
+				header: "Window Assists",
+				tooltip:
+					"Actual assists recorded across the recent window; check the Mins column for the sample size",
+				delta: false,
+			},
+			{
+				key: "window_assists_minus_xa",
+				header: "Window Assists +/- xA",
+				tooltip:
+					"Actual assists minus expected assists summed over the window's matches with observed xA. Positive means assist overperformance, which tends to regress; negative means underperformance. Descriptive, not a prediction.",
+				delta: true,
+			},
+			{
+				key: "season_assists",
+				header: "Season Assists",
+				tooltip: "Actual assists recorded season to date",
+				delta: false,
+			},
+			{
+				key: "season_assists_minus_xa",
+				header: "Season Assists +/- xA",
+				tooltip:
+					"Actual assists minus expected assists summed over the season-to-date matches with observed xA. Positive means assist overperformance, which tends to regress; negative means underperformance. Descriptive, not a prediction.",
+				delta: true,
+			},
+		],
+	},
+};
+
+function buildActualComparisonColumns(
+	ranges: Record<string, Range>,
+	comparison: ActualComparison,
+): ColumnDef<FormPlayer>[] {
+	const spec = ACTUAL_COMPARISON_SPECS[comparison];
+	return spec.columns.map(
+		(column) =>
+			({
+				...nullableNumericColumn<FormPlayer, keyof FormPlayer & string>(
+					column.key,
+				),
+				header: column.header,
+				cell: heatCell<FormPlayer>(
+					column.delta ? { format: fmtDelta } : { format: (v) => fmtNum(v, 0) },
+				),
+				meta: heatMeta<FormPlayer>(
+					{ tooltip: column.tooltip, headerClassName: spec.header },
+					ranges[column.key] ?? { min: 0, max: 0 },
+					column.delta ? { scale: "diverging" } : {},
+				),
+			}) satisfies ColumnDef<FormPlayer>,
+	);
+}
+
 export function buildFormColumns(
 	ranges: Record<string, Range>,
 	visibleMetrics: AttackingMetricVisibility,
 	currentPriceByElement?: ReadonlyMap<number, number | null>,
+	visibleActuals: ActualComparisonVisibility = DEFAULT_ACTUAL_COMPARISONS,
 ): ColumnDef<FormPlayer>[] {
 	return [
 		...buildPlayerIdentityColumns<FormPlayer>(currentPriceByElement),
@@ -545,6 +663,9 @@ export function buildFormColumns(
 		...ATTACKING_METRIC_COLUMN_ORDER.filter(
 			(metric) => visibleMetrics[metric],
 		).flatMap((metric) => buildFormMetricColumns(ranges, metric)),
+		...ACTUAL_COMPARISONS.filter(
+			(comparison) => visibleActuals[comparison],
+		).flatMap((comparison) => buildActualComparisonColumns(ranges, comparison)),
 		{
 			...nullableNumericColumn<FormPlayer, "season_points_per_million">(
 				"season_points_per_million",

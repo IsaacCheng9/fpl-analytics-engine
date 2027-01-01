@@ -9,15 +9,20 @@ import {
 import type { Position } from "./api";
 import { parseSortParam } from "./lib/tableSort";
 import {
+	ACTUAL_COMPARISONS,
+	type ActualComparison,
+	type ActualComparisonVisibility,
 	ATTACKING_METRICS,
 	ATTACKING_THREAT_PERIODS,
 	ATTACKING_THREAT_QUERY_KEYS,
 	type AttackingMetricVisibility,
 	type AttackingThreatFilters,
+	actualComparisonsMatchDefault,
 	CLUB_COLUMN_GROUPS,
 	type ClubColumnVisibility,
 	clampWindowSize,
 	clubColumnVisibilityMatchDefault,
+	DEFAULT_ACTUAL_COMPARISONS,
 	DEFAULT_AS_OF_GW,
 	DEFAULT_ATTACKING_METRICS,
 	DEFAULT_ATTACKING_THREAT_FILTERS,
@@ -101,6 +106,7 @@ export type UrlState = {
 	compareWindow: number;
 	compareAsOfGw: number | null;
 	attackingMetrics: AttackingMetricVisibility;
+	actualComparisons: ActualComparisonVisibility;
 	attackingThreatFilters: AttackingThreatFilters;
 	clubColumnVisibility: ClubColumnVisibility;
 	transferFilters: TransferFilters;
@@ -136,6 +142,7 @@ export const DEFAULT_URL_STATE: UrlState = {
 	compareWindow: DEFAULT_COMPARE_WINDOW,
 	compareAsOfGw: DEFAULT_COMPARE_AS_OF_GW,
 	attackingMetrics: DEFAULT_ATTACKING_METRICS,
+	actualComparisons: DEFAULT_ACTUAL_COMPARISONS,
 	attackingThreatFilters: DEFAULT_ATTACKING_THREAT_FILTERS,
 	clubColumnVisibility: DEFAULT_CLUB_COLUMNS,
 	transferFilters: DEFAULT_TRANSFER_FILTERS,
@@ -170,6 +177,7 @@ function isValidHistoryUrlState(value: unknown): value is UrlState {
 		tab,
 		shortlist,
 		attackingMetrics,
+		actualComparisons,
 		attackingThreatFilters,
 		clubColumnVisibility,
 		transferFilters,
@@ -185,6 +193,10 @@ function isValidHistoryUrlState(value: unknown): value is UrlState {
 		!isRecord(attackingMetrics) ||
 		!ATTACKING_METRICS.every(
 			(metric) => typeof attackingMetrics[metric] === "boolean",
+		) ||
+		!isRecord(actualComparisons) ||
+		!ACTUAL_COMPARISONS.every(
+			(comparison) => typeof actualComparisons[comparison] === "boolean",
 		) ||
 		!isRecord(attackingThreatFilters) ||
 		!ATTACKING_METRICS.every((metric) => {
@@ -310,6 +322,21 @@ function parseAttackingMetrics(
 	return Object.values(parsed).some(Boolean)
 		? parsed
 		: { ...DEFAULT_ATTACKING_METRICS };
+}
+
+function parseActualComparisons(
+	value: string | null,
+): ActualComparisonVisibility {
+	if (value === null) {
+		return { ...DEFAULT_ACTUAL_COMPARISONS };
+	}
+	const enabled = new Set(value.split(",") as ActualComparison[]);
+	return Object.fromEntries(
+		ACTUAL_COMPARISONS.map((comparison) => [
+			comparison,
+			enabled.has(comparison),
+		]),
+	) as ActualComparisonVisibility;
 }
 
 function parseClubColumnGroups(value: string | null): ClubColumnVisibility {
@@ -478,6 +505,7 @@ export function readUrlState(): UrlState {
 						integer: true,
 					}),
 		attackingMetrics: parseAttackingMetrics(params.get("metrics")),
+		actualComparisons: parseActualComparisons(params.get("form_actuals")),
 		attackingThreatFilters: parseAttackingThreatFilters(params),
 		clubColumnVisibility: params.has("club_columns")
 			? parseClubColumnGroups(params.get("club_columns"))
@@ -553,6 +581,14 @@ export function writeUrlState(
 			ATTACKING_METRICS.filter((metric) => state.attackingMetrics[metric]).join(
 				",",
 			),
+		);
+	}
+	if (!actualComparisonsMatchDefault(state.actualComparisons)) {
+		params.set(
+			"form_actuals",
+			ACTUAL_COMPARISONS.filter(
+				(comparison) => state.actualComparisons[comparison],
+			).join(","),
 		);
 	}
 	if (

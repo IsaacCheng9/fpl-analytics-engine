@@ -391,9 +391,11 @@ def compute_form_table(
 
     Returns:
         One row per player with window and season-to-date per-90 expected
-        stats, their deltas, estimated underlying rates, window and season
-        minutes per club match since the player joined, projected minutes and
-        xGI per club match, the window DefCon hit-rate, and ``as_of_gw``.
+        stats, their deltas, actual goal and assist counts with the goals
+        minus xG and assists minus xA over/underperformance deltas, estimated
+        underlying rates, window and season minutes per club match since the
+        player joined, projected minutes and xGI per club match, the window
+        DefCon hit-rate, and ``as_of_gw``.
     """
     # The per-gameweek start flag is absent from older canonical snapshots; when
     # missing, the start rate is reported null rather than a misleading zero.
@@ -406,6 +408,16 @@ def compute_form_table(
         history = history.with_columns(
             pl.lit(None, dtype=pl.Int64).alias("defensive_contribution")
         )
+    # Actual goals and assists let the dashboard compare finishing against the
+    # expected stats; older unenriched frames may lack them, so guard the
+    # columns to null and gate the sums to stay null (a plain sum over an
+    # all-null column would fabricate 0s).
+    has_actuals = "goals_scored" in history.columns and "assists" in history.columns
+    for actual_column in ("goals_scored", "assists"):
+        if actual_column not in history.columns:
+            history = history.with_columns(
+                pl.lit(None, dtype=pl.Int64).alias(actual_column)
+            )
 
     point_in_time = history.filter(pl.col("round") <= as_of_gw)
     sort_cols = [
@@ -428,10 +440,32 @@ def compute_form_table(
         )
 
     appeared = pl.col("minutes") > 0
+    # Rows whose xG/xA are observed; the goals/assists-versus-expected deltas
+    # sum the actual stat over exactly these rows so both sides of the
+    # subtraction cover the same matches (relevant in partial expected-stat
+    # seasons where early gameweeks have no expected stats).
+    xg_observed = covered & pl.col("expected_goals").is_not_null()
+    xa_observed = covered & pl.col("expected_assists").is_not_null()
     window_agg = recent.group_by("element", maintain_order=True).agg(
         pl.len().alias("window_games"),
         pl.col("minutes").sum().alias("window_minutes"),
         *_expected_aggregates("window", covered),
+        pl.when(pl.lit(has_actuals))
+        .then(pl.col("goals_scored").sum())
+        .otherwise(None)
+        .alias("window_goals"),
+        pl.when(pl.lit(has_actuals))
+        .then(pl.col("assists").sum())
+        .otherwise(None)
+        .alias("window_assists"),
+        pl.when(pl.lit(has_actuals) & xg_observed.any())
+        .then(pl.col("goals_scored").filter(xg_observed).sum())
+        .otherwise(None)
+        .alias("_window_goals_for_xg"),
+        pl.when(pl.lit(has_actuals) & xa_observed.any())
+        .then(pl.col("assists").filter(xa_observed).sum())
+        .otherwise(None)
+        .alias("_window_assists_for_xa"),
         pl.col("total_points").sum().alias("window_points"),
         pl.col("starts").sum().alias("window_starts"),
         # Appearances exclude 0-minute games, so a cameo counts but an unused
@@ -448,6 +482,22 @@ def compute_form_table(
     season_agg = point_in_time.group_by("element", maintain_order=True).agg(
         pl.col("minutes").sum().alias("season_minutes"),
         *_expected_aggregates("season", covered),
+        pl.when(pl.lit(has_actuals))
+        .then(pl.col("goals_scored").sum())
+        .otherwise(None)
+        .alias("season_goals"),
+        pl.when(pl.lit(has_actuals))
+        .then(pl.col("assists").sum())
+        .otherwise(None)
+        .alias("season_assists"),
+        pl.when(pl.lit(has_actuals) & xg_observed.any())
+        .then(pl.col("goals_scored").filter(xg_observed).sum())
+        .otherwise(None)
+        .alias("_season_goals_for_xg"),
+        pl.when(pl.lit(has_actuals) & xa_observed.any())
+        .then(pl.col("assists").filter(xa_observed).sum())
+        .otherwise(None)
+        .alias("_season_assists_for_xa"),
         pl.col("total_points").sum().alias("season_points"),
         pl.len().alias("_season_games"),
         recency_blend_expr(pl.col("minutes")).alias("projected_minutes"),
@@ -467,7 +517,20 @@ def compute_form_table(
         .join(season_agg, on="element")
         .join(prior, on="code", how="left")
         .with_columns(
-            pl.col(window_agg.drop("element", "window_defcon").columns).fill_null(0)
+            # Window aggregates default to 0 for players with no window match,
+            # except the actual goal/assist stats: a missing column or no
+            # window match means unknown, so they stay null rather than a
+            # misleading 0.
+            pl.col(
+                window_agg.drop(
+                    "element",
+                    "window_defcon",
+                    "window_goals",
+                    "window_assists",
+                    "_window_goals_for_xg",
+                    "_window_assists_for_xa",
+                ).columns
+            ).fill_null(0)
         )
         .with_columns(
             _per_90(f"{period}_{metric}", f"_{period}_{metric}_minutes").alias(
@@ -480,6 +543,21 @@ def compute_form_table(
             (pl.col("window_xg90") - pl.col("season_xg90")).alias("delta_xg90"),
             (pl.col("window_xa90") - pl.col("season_xa90")).alias("delta_xa90"),
             (pl.col("window_xgi90") - pl.col("season_xgi90")).alias("delta_xgi90"),
+            # Finishing over/underperformance: actual goals or assists minus
+            # the expected stat summed over the same observed rows. Null when
+            # no expected stats were observed in the period.
+            (pl.col("_window_goals_for_xg") - pl.col("window_xg")).alias(
+                "window_goals_minus_xg"
+            ),
+            (pl.col("_season_goals_for_xg") - pl.col("season_xg")).alias(
+                "season_goals_minus_xg"
+            ),
+            (pl.col("_window_assists_for_xa") - pl.col("window_xa")).alias(
+                "window_assists_minus_xa"
+            ),
+            (pl.col("_season_assists_for_xa") - pl.col("season_xa")).alias(
+                "season_assists_minus_xa"
+            ),
             pl.when(pl.col("window_defcon_games") > 0)
             .then(pl.col("window_defcon_hits") / pl.col("window_defcon_games"))
             .otherwise(None)
@@ -541,6 +619,10 @@ def compute_form_table(
         .drop(
             "code",
             "_season_games",
+            "_window_goals_for_xg",
+            "_window_assists_for_xa",
+            "_season_goals_for_xg",
+            "_season_assists_for_xa",
             *(f"prior_{metric}90" for metric in PRIOR_METRICS),
             *(f"prior_{metric}_minutes" for metric in PRIOR_METRICS),
             *(

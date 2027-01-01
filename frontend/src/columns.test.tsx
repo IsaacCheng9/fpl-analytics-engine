@@ -40,6 +40,14 @@ function makeFormPlayer(
 		delta_xg90: 0,
 		delta_xa90: 0,
 		delta_xgi90: 0,
+		window_goals: 1,
+		window_assists: 0,
+		season_goals: 5,
+		season_assists: 2,
+		window_goals_minus_xg: 0.4,
+		season_goals_minus_xg: 1.2,
+		window_assists_minus_xa: -0.3,
+		season_assists_minus_xa: 0.6,
 		est_xg90: 0.4,
 		est_xa90: 0.2,
 		est_xgi90: 0.6,
@@ -1246,5 +1254,74 @@ describe("Attacking Form xPts and xPts per million columns", () => {
 			"Missing",
 			"NaNVal",
 		]);
+	});
+});
+
+describe("actual comparison columns", () => {
+	const ids = (columns: ReturnType<typeof buildFormColumns>) =>
+		columns.map((column) => column.id);
+
+	test("are hidden by default and shown per comparison when enabled", () => {
+		const ranges = computeRanges([], FORM_HEAT_KEYS);
+		expect(
+			ids(buildFormColumns(ranges, DEFAULT_ATTACKING_METRICS)),
+		).not.toContain("window_goals_minus_xg");
+
+		const goalsOnly = ids(
+			buildFormColumns(ranges, DEFAULT_ATTACKING_METRICS, undefined, {
+				goals: true,
+				assists: false,
+			}),
+		);
+		expect(goalsOnly).toContain("window_goals");
+		expect(goalsOnly).toContain("season_goals_minus_xg");
+		expect(goalsOnly).not.toContain("window_assists");
+
+		const both = ids(
+			buildFormColumns(ranges, DEFAULT_ATTACKING_METRICS, undefined, {
+				goals: true,
+				assists: true,
+			}),
+		);
+		for (const id of [
+			"window_goals",
+			"window_goals_minus_xg",
+			"season_goals",
+			"season_goals_minus_xg",
+			"window_assists",
+			"window_assists_minus_xa",
+			"season_assists",
+			"season_assists_minus_xa",
+		]) {
+			expect(both).toContain(id);
+		}
+	});
+
+	test("render counts and signed deltas", () => {
+		const players = [
+			makeFormPlayer({
+				element: 1,
+				web_name: "Over",
+				window_goals: 3,
+				window_goals_minus_xg: 1.2,
+				season_goals: 8,
+				season_goals_minus_xg: -0.5,
+			}),
+		];
+		const columns = buildFormColumns(
+			computeRanges(players, FORM_HEAT_KEYS),
+			DEFAULT_ATTACKING_METRICS,
+			undefined,
+			{ goals: true, assists: false },
+		);
+		render(<DataTable data={players} columns={columns} />);
+		expect(
+			screen.getByRole("button", { name: "Window Goals" }),
+		).toBeInTheDocument();
+		expect(
+			screen.getByRole("button", { name: "Window Goals +/- xG" }),
+		).toBeInTheDocument();
+		expect(screen.getByText("+1.20")).toBeInTheDocument();
+		expect(screen.getByText("-0.50")).toBeInTheDocument();
 	});
 });
