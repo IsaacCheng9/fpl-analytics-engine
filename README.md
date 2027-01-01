@@ -149,9 +149,9 @@ projected_xgi = est_xgi90 * projected_minutes / 90
   game, so doubles and blanks do not distort it
 - `delta_xgi90` – the recent rate minus the season rate, shown only as context
 - **Goals vs xG / Assists vs xA** – optional columns (off by default) with the
-  actual goal and assist counts and their surplus over the xG and xA totals
-  summed over the same observed matches, for spotting finishing over- and
-  underperformance that tends to regress
+  actual goal and assist counts, per-90 rates, and their surplus over xG and xA
+  (totals and per 90) across the same observed matches, for spotting finishing
+  over- and underperformance that tends to regress
 
 Windows count gameweeks, so a five-gameweek window at GW30 covers GW26–30.
 Double gameweeks include both fixtures, and blanks never pull in older matches.

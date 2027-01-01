@@ -540,19 +540,29 @@ def compute_form_table(
             ).fill_null(0)
         )
         .with_columns(
-            _per_90(f"{period}_{metric}", f"_{period}_{metric}_minutes").alias(
-                f"{period}_{metric}90"
-            )
-            for period in ("window", "season")
-            for metric in EXPECTED_STATS
+            *(
+                _per_90(f"{period}_{metric}", f"_{period}_{metric}_minutes").alias(
+                    f"{period}_{metric}90"
+                )
+                for period in ("window", "season")
+                for metric in EXPECTED_STATS
+            ),
+            *(
+                _per_90(f"{period}_{stat}", f"{period}_minutes").alias(
+                    f"{period}_{stat}90"
+                )
+                for period in ("window", "season")
+                for stat in ("goals", "assists")
+            ),
         )
         .with_columns(
             (pl.col("window_xg90") - pl.col("season_xg90")).alias("delta_xg90"),
             (pl.col("window_xa90") - pl.col("season_xa90")).alias("delta_xa90"),
             (pl.col("window_xgi90") - pl.col("season_xgi90")).alias("delta_xgi90"),
             # Finishing over/underperformance: actual goals or assists minus
-            # the expected stat summed over the same observed rows. Null when
-            # no expected stats were observed in the period.
+            # the expected stat summed over the same observed rows (totals and
+            # per-90 rates over the observed minutes). Null when no expected
+            # stats (or zero observed minutes for per-90) were recorded.
             (pl.col("_window_goals_for_xg") - pl.col("window_xg")).alias(
                 "window_goals_minus_xg"
             ),
@@ -565,6 +575,22 @@ def compute_form_table(
             (pl.col("_season_assists_for_xa") - pl.col("season_xa")).alias(
                 "season_assists_minus_xa"
             ),
+            (
+                _per_90("_window_goals_for_xg", "_window_xg_minutes")
+                - pl.col("window_xg90")
+            ).alias("window_goals_minus_xg90"),
+            (
+                _per_90("_season_goals_for_xg", "_season_xg_minutes")
+                - pl.col("season_xg90")
+            ).alias("season_goals_minus_xg90"),
+            (
+                _per_90("_window_assists_for_xa", "_window_xa_minutes")
+                - pl.col("window_xa90")
+            ).alias("window_assists_minus_xa90"),
+            (
+                _per_90("_season_assists_for_xa", "_season_xa_minutes")
+                - pl.col("season_xa90")
+            ).alias("season_assists_minus_xa90"),
             pl.when(pl.col("window_defcon_games") > 0)
             .then(pl.col("window_defcon_hits") / pl.col("window_defcon_games"))
             .otherwise(None)

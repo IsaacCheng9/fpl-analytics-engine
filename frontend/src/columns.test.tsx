@@ -44,10 +44,18 @@ function makeFormPlayer(
 		window_assists: 0,
 		season_goals: 5,
 		season_assists: 2,
+		window_goals90: 0.2,
+		window_assists90: 0,
+		season_goals90: 0.5,
+		season_assists90: 0.2,
 		window_goals_minus_xg: 0.4,
 		season_goals_minus_xg: 1.2,
 		window_assists_minus_xa: -0.3,
 		season_assists_minus_xa: 0.6,
+		window_goals_minus_xg90: 0.08,
+		season_goals_minus_xg90: 0.12,
+		window_assists_minus_xa90: -0.06,
+		season_assists_minus_xa90: 0.06,
 		est_xg90: 0.4,
 		est_xa90: 0.2,
 		est_xgi90: 0.6,
@@ -1261,16 +1269,24 @@ describe("actual comparison columns", () => {
 	const ids = (columns: ReturnType<typeof buildFormColumns>) =>
 		columns.map((column) => column.id);
 
-	test("pins all eight actual comparison keys in FORM_HEAT_KEYS", () => {
+	test("pins all sixteen actual comparison keys in FORM_HEAT_KEYS", () => {
 		for (const key of [
 			"window_goals",
 			"window_goals_minus_xg",
+			"window_goals90",
+			"window_goals_minus_xg90",
 			"season_goals",
 			"season_goals_minus_xg",
+			"season_goals90",
+			"season_goals_minus_xg90",
 			"window_assists",
 			"window_assists_minus_xa",
+			"window_assists90",
+			"window_assists_minus_xa90",
 			"season_assists",
 			"season_assists_minus_xa",
+			"season_assists90",
+			"season_assists_minus_xa90",
 		]) {
 			expect(FORM_HEAT_KEYS).toContain(key);
 		}
@@ -1281,6 +1297,9 @@ describe("actual comparison columns", () => {
 		expect(
 			ids(buildFormColumns(ranges, DEFAULT_ATTACKING_METRICS)),
 		).not.toContain("window_goals_minus_xg");
+		expect(
+			ids(buildFormColumns(ranges, DEFAULT_ATTACKING_METRICS)),
+		).not.toContain("window_goals90");
 
 		const goalsOnly = ids(
 			buildFormColumns(ranges, DEFAULT_ATTACKING_METRICS, undefined, {
@@ -1289,8 +1308,11 @@ describe("actual comparison columns", () => {
 			}),
 		);
 		expect(goalsOnly).toContain("window_goals");
+		expect(goalsOnly).toContain("window_goals90");
 		expect(goalsOnly).toContain("season_goals_minus_xg");
+		expect(goalsOnly).toContain("season_goals_minus_xg90");
 		expect(goalsOnly).not.toContain("window_assists");
+		expect(goalsOnly).not.toContain("window_assists90");
 
 		const both = ids(
 			buildFormColumns(ranges, DEFAULT_ATTACKING_METRICS, undefined, {
@@ -1301,26 +1323,38 @@ describe("actual comparison columns", () => {
 		for (const id of [
 			"window_goals",
 			"window_goals_minus_xg",
+			"window_goals90",
+			"window_goals_minus_xg90",
 			"season_goals",
 			"season_goals_minus_xg",
+			"season_goals90",
+			"season_goals_minus_xg90",
 			"window_assists",
 			"window_assists_minus_xa",
+			"window_assists90",
+			"window_assists_minus_xa90",
 			"season_assists",
 			"season_assists_minus_xa",
+			"season_assists90",
+			"season_assists_minus_xa90",
 		]) {
 			expect(both).toContain(id);
 		}
 	});
 
-	test("render counts and signed deltas", () => {
+	test("render counts, per-90 rates, and signed deltas", () => {
 		const players = [
 			makeFormPlayer({
 				element: 1,
 				web_name: "Over",
 				window_goals: 3,
+				window_goals90: 0.75,
 				window_goals_minus_xg: 1.2,
+				window_goals_minus_xg90: 0.35,
 				season_goals: 8,
+				season_goals90: 0.64,
 				season_goals_minus_xg: -0.5,
+				season_goals_minus_xg90: -0.14,
 			}),
 		];
 		const columns = buildFormColumns(
@@ -1334,9 +1368,19 @@ describe("actual comparison columns", () => {
 			screen.getByRole("button", { name: "Window Goals" }),
 		).toBeInTheDocument();
 		expect(
+			screen.getByRole("button", { name: "Window Goals Per 90" }),
+		).toBeInTheDocument();
+		expect(
 			screen.getByRole("button", { name: "Window Goals +/- xG" }),
 		).toBeInTheDocument();
+		expect(
+			screen.getByRole("button", { name: "Window Goals +/- xG Per 90" }),
+		).toBeInTheDocument();
+		expect(screen.getByText("0.75")).toBeInTheDocument();
 		expect(screen.getByText("+1.20")).toBeInTheDocument();
+		expect(screen.getByText("+0.35")).toBeInTheDocument();
+		expect(screen.getByText("0.64")).toBeInTheDocument();
 		expect(screen.getByText("-0.50")).toBeInTheDocument();
+		expect(screen.getByText("-0.14")).toBeInTheDocument();
 	});
 });

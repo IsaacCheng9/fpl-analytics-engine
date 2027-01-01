@@ -212,6 +212,66 @@ class FormPlayer(PlayerContext):
             "overperformance. Null when no xA was observed."
         ),
     )
+    window_goals90: float | None = Field(
+        default=None,
+        description=(
+            "Actual goals per 90 minutes across the recent window; null when "
+            "minutes are zero or goals are unavailable."
+        ),
+    )
+    window_assists90: float | None = Field(
+        default=None,
+        description=(
+            "Actual assists per 90 minutes across the recent window; null "
+            "when minutes are zero or assists are unavailable."
+        ),
+    )
+    season_goals90: float | None = Field(
+        default=None,
+        description=(
+            "Actual goals per 90 minutes season to date; null when minutes "
+            "are zero or goals are unavailable."
+        ),
+    )
+    season_assists90: float | None = Field(
+        default=None,
+        description=(
+            "Actual assists per 90 minutes season to date; null when minutes "
+            "are zero or assists are unavailable."
+        ),
+    )
+    window_goals_minus_xg90: float | None = Field(
+        default=None,
+        description=(
+            "Actual goals per 90 minus expected goals per 90 over the "
+            "window's rows with observed xG; null when observed xG minutes "
+            "are zero."
+        ),
+    )
+    season_goals_minus_xg90: float | None = Field(
+        default=None,
+        description=(
+            "Actual goals per 90 minus expected goals per 90 season to date "
+            "over rows with observed xG; null when observed xG minutes are "
+            "zero."
+        ),
+    )
+    window_assists_minus_xa90: float | None = Field(
+        default=None,
+        description=(
+            "Actual assists per 90 minus expected assists per 90 over the "
+            "window's rows with observed xA; null when observed xA minutes "
+            "are zero."
+        ),
+    )
+    season_assists_minus_xa90: float | None = Field(
+        default=None,
+        description=(
+            "Actual assists per 90 minus expected assists per 90 season to "
+            "date over rows with observed xA; null when observed xA minutes "
+            "are zero."
+        ),
+    )
     est_xg90: float | None
     est_xa90: float | None
     est_xgi90: float | None

@@ -1855,16 +1855,24 @@ def test_form_endpoint_reports_actual_versus_expected_stats(
     )
     api.app.dependency_overrides[api.get_history] = lambda: history
     row = client.get("/players/form", params={"as_of_gw": 3, "window": 2}).json()[0]
-    # Window = GW2-3: 2 goals from 1.6 xG, 1 assist from 0.5 xA.
+    # Window = GW2-3: 2 goals from 1.6 xG, 1 assist from 0.5 xA across 180 mins.
     assert row["window_goals"] == 2
     assert row["window_assists"] == 1
     assert row["window_goals_minus_xg"] == pytest.approx(0.4)
     assert row["window_assists_minus_xa"] == pytest.approx(0.5)
-    # Season to date = GW1-3: 3 goals from 2.0 xG, 1 assist from 0.6 xA.
+    assert row["window_goals90"] == pytest.approx(1.0)
+    assert row["window_assists90"] == pytest.approx(0.5)
+    assert row["window_goals_minus_xg90"] == pytest.approx(0.2)
+    assert row["window_assists_minus_xa90"] == pytest.approx(0.25)
+    # Season to date = GW1-3: 3 goals from 2.0 xG, 1 assist from 0.6 xA across 270 mins.
     assert row["season_goals"] == 3
     assert row["season_assists"] == 1
     assert row["season_goals_minus_xg"] == pytest.approx(1.0)
     assert row["season_assists_minus_xa"] == pytest.approx(0.4)
+    assert row["season_goals90"] == pytest.approx(1.0)
+    assert row["season_assists90"] == pytest.approx(1 / 3)
+    assert row["season_goals_minus_xg90"] == pytest.approx(1 / 3)
+    assert row["season_assists_minus_xa90"] == pytest.approx(0.4 / 3)
 
 
 def test_form_endpoint_filters_by_delta_when_asked(client: TestClient) -> None:
