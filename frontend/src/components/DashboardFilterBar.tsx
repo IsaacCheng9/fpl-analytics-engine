@@ -203,7 +203,7 @@ export function DashboardFilterBar({
 				{tab === "form" && (
 					<div className={labelClass}>
 						<span>Metrics</span>
-						<div className="mt-1 flex h-[34px] items-center gap-4">
+						<div className="mt-1 flex min-h-[34px] flex-wrap items-center gap-x-4 gap-y-1.5">
 							{ATTACKING_METRICS.map((metric) => (
 								<label
 									key={metric}

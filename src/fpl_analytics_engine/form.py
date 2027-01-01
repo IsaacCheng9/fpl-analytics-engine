@@ -391,11 +391,12 @@ def compute_form_table(
 
     Returns:
         One row per player with window and season-to-date per-90 expected
-        stats, their deltas, actual goal and assist counts with the goals
-        minus xG and assists minus xA over/underperformance deltas, estimated
-        underlying rates, window and season minutes per club match since the
-        player joined, projected minutes and xGI per club match, the window
-        DefCon hit-rate, and ``as_of_gw``.
+        stats, their deltas, actual goal and assist counts and per-90 rates
+        with the goals minus xG and assists minus xA over/underperformance
+        deltas (totals and per 90), estimated underlying rates, window and
+        season minutes per club match since the player joined, projected
+        minutes and xGI per club match, the window DefCon hit-rate, and
+        ``as_of_gw``.
     """
     # The per-gameweek start flag is absent from older canonical snapshots; when
     # missing, the start rate is reported null rather than a misleading zero.

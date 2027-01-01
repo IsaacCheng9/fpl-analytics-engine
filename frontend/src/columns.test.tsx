@@ -1342,7 +1342,7 @@ describe("actual comparison columns", () => {
 		}
 	});
 
-	test("render counts, per-90 rates, and signed deltas", () => {
+	test("render counts, per-90 rates, and signed deltas with diverging delta shading", () => {
 		const players = [
 			makeFormPlayer({
 				element: 1,
@@ -1353,15 +1353,43 @@ describe("actual comparison columns", () => {
 				window_goals_minus_xg90: 0.35,
 				season_goals: 8,
 				season_goals90: 0.64,
+				season_goals_minus_xg: 0,
+				season_goals_minus_xg90: 0,
+				window_assists: 2,
+				window_assists90: 0.45,
+				window_assists_minus_xa: 0.6,
+				window_assists_minus_xa90: 0.15,
+				season_assists: 5,
+				season_assists90: 0.38,
+				season_assists_minus_xa: -0.4,
+				season_assists_minus_xa90: -0.09,
+			}),
+			makeFormPlayer({
+				element: 2,
+				web_name: "Under",
+				window_goals: 0,
+				window_goals90: 0.1,
+				window_goals_minus_xg: -1.1,
+				window_goals_minus_xg90: -0.32,
+				season_goals: 1,
+				season_goals90: 0.12,
 				season_goals_minus_xg: -0.5,
 				season_goals_minus_xg90: -0.14,
+				window_assists: 0,
+				window_assists90: 0.05,
+				window_assists_minus_xa: -0.5,
+				window_assists_minus_xa90: -0.12,
+				season_assists: 1,
+				season_assists90: 0.08,
+				season_assists_minus_xa: 0.7,
+				season_assists_minus_xa90: 0.18,
 			}),
 		];
 		const columns = buildFormColumns(
 			computeRanges(players, FORM_HEAT_KEYS),
 			DEFAULT_ATTACKING_METRICS,
 			undefined,
-			{ goals: true, assists: false },
+			{ goals: true, assists: true },
 		);
 		render(<DataTable data={players} columns={columns} />);
 		expect(
@@ -1376,11 +1404,46 @@ describe("actual comparison columns", () => {
 		expect(
 			screen.getByRole("button", { name: "Window Goals +/- xG Per 90" }),
 		).toBeInTheDocument();
-		expect(screen.getByText("0.75")).toBeInTheDocument();
-		expect(screen.getByText("+1.20")).toBeInTheDocument();
-		expect(screen.getByText("+0.35")).toBeInTheDocument();
-		expect(screen.getByText("0.64")).toBeInTheDocument();
-		expect(screen.getByText("-0.50")).toBeInTheDocument();
-		expect(screen.getByText("-0.14")).toBeInTheDocument();
+		expect(
+			screen.getByRole("button", { name: "Window Assists Per 90" }),
+		).toBeInTheDocument();
+		expect(
+			screen.getByRole("button", { name: "Season Assists +/- xA Per 90" }),
+		).toBeInTheDocument();
+
+		const cellBg = (text: string) =>
+			screen.getByText(text).closest("td")?.style.backgroundColor ?? "";
+
+		// Counts format as integers and use sequential green shading.
+		expect(cellBg("8")).toContain("rgba(34, 197, 94");
+		expect(cellBg("5")).toContain("rgba(34, 197, 94");
+		// Per-90 rates format to two decimals and use sequential green shading.
+		expect(cellBg("0.75")).toContain("rgba(34, 197, 94");
+		expect(cellBg("0.45")).toContain("rgba(34, 197, 94");
+		// Deltas (total and per-90) use zero-centred diverging green/red shading.
+		expect(cellBg("+1.20")).toContain("rgba(34, 197, 94");
+		expect(cellBg("+0.35")).toContain("rgba(34, 197, 94");
+		expect(cellBg("-1.10")).toContain("rgba(239, 68, 68");
+		expect(cellBg("-0.32")).toContain("rgba(239, 68, 68");
+		expect(cellBg("+0.60")).toContain("rgba(34, 197, 94");
+		expect(cellBg("-0.09")).toContain("rgba(239, 68, 68");
+		// Zero delta sits at the neutral centre with no tint.
+		const headerCells = Array.from(document.querySelectorAll("thead th"));
+		const overRow = screen.getByText("Over").closest("tr");
+		expect(overRow).not.toBeNull();
+		const overCells = Array.from(
+			(overRow as HTMLTableRowElement).querySelectorAll("td"),
+		);
+		for (const header of [
+			"Season Goals +/- xG",
+			"Season Goals +/- xG Per 90",
+		]) {
+			const th = screen.getByRole("button", { name: header }).closest("th");
+			expect(th).not.toBeNull();
+			const idx = headerCells.indexOf(th as HTMLTableCellElement);
+			expect(idx).toBeGreaterThan(-1);
+			expect(overCells[idx]?.textContent).toBe("0.00");
+			expect(overCells[idx]?.style.backgroundColor).toBe("");
+		}
 	});
 });
