@@ -16,7 +16,7 @@ from fastapi import Request
 from fastapi.testclient import TestClient
 from polars.testing import assert_frame_equal
 
-from fpl_analytics_engine import api, data, defcon, form
+from fpl_analytics_engine import api, data, defcon, fixtures, form
 
 DGW_CONTEXT_FIXTURE = (
     Path(__file__).resolve().parents[1]
@@ -2781,9 +2781,56 @@ def test_non_positive_path_ids_are_rejected_before_fetching(
     assert not called
 
 
+def _mid_season_clock(
+    events: pl.DataFrame, *, latest_gw: int | None = None
+) -> datetime:
+    """Return a UTC timestamp aligned with the snapshot's next planning deadline."""
+    ordered = events.filter(pl.col("deadline_time").is_not_null()).sort("id")
+    if latest_gw is not None:
+        upcoming = ordered.filter(pl.col("id") > latest_gw)
+        completed = ordered.filter(pl.col("id") <= latest_gw)
+    else:
+        completed = ordered.filter(pl.col("finished").fill_null(False))
+        upcoming = (
+            ordered.filter(
+                ~pl.col("finished").fill_null(False)
+                & (pl.col("id") > completed["id"][-1])
+            )
+            if not completed.is_empty()
+            else ordered.filter(~pl.col("finished").fill_null(False))
+        )
+    if not upcoming.is_empty():
+        next_deadline = datetime.fromisoformat(upcoming["deadline_time"][0]).astimezone(
+            UTC
+        )
+        if not completed.is_empty():
+            last_completed = datetime.fromisoformat(
+                completed["deadline_time"][-1]
+            ).astimezone(UTC)
+            if last_completed < next_deadline:
+                return last_completed + (next_deadline - last_completed) / 2
+        return next_deadline - timedelta(hours=1)
+    return datetime.fromisoformat(ordered["deadline_time"][-1]).astimezone(
+        UTC
+    ) - timedelta(hours=1)
+
+
+def _pin_api_clock(monkeypatch: pytest.MonkeyPatch, pinned: datetime) -> None:
+    """Pin ``api.datetime.now`` without populating FastAPI dependency overrides."""
+
+    class _FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> Self:
+            if tz is not None:
+                return cls.fromtimestamp(pinned.timestamp(), tz=tz)
+            return cls.fromtimestamp(pinned.timestamp(), tz=UTC).replace(tzinfo=None)
+
+    monkeypatch.setattr(api, "datetime", _FixedDatetime)
+
+
 @pytest.fixture
 def pinned_archive_season(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Serve 2026-27 so an empty preseason archive never becomes the default."""
+    """Serve 2026-27 with a snapshot-aligned clock and empty overrides."""
     loaders = (
         api._load_history,
         api._load_fixtures,
@@ -2798,9 +2845,69 @@ def pinned_archive_season(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(api, "_current_season", lambda: "2026-27")
     for loader in loaders:
         loader.cache_clear()
+    api._clear_live_bootstrap_cache()
+    _pin_api_clock(
+        monkeypatch,
+        _mid_season_clock(
+            api._load_events(),
+            latest_gw=api._latest_gw(api._load_history()),
+        ),
+    )
     yield
+    api._clear_live_bootstrap_cache()
     for loader in loaders:
         loader.cache_clear()
+
+
+@pytest.mark.usefixtures("pinned_archive_season")
+def test_pinned_archive_season_pins_clock_without_overrides() -> None:
+    assert not api.app.dependency_overrides
+    events = api._load_events()
+    latest = api._latest_gw(api._load_history())
+    planning_gw = fixtures.planning_start_gw(events, api.get_current_time())
+    if events.filter(pl.col("id") > latest).is_empty():
+        assert planning_gw == latest
+    else:
+        assert planning_gw == latest + 1
+
+
+def test_mid_season_clock_aligns_with_latest_gw_across_event_states() -> None:
+    events = pl.DataFrame(
+        [
+            {
+                "id": 18,
+                "deadline_time": "2026-12-29T18:00:00Z",
+                "finished": True,
+                "is_current": True,
+                "is_next": False,
+            },
+            {
+                "id": 19,
+                "deadline_time": "2027-01-01T18:30:00Z",
+                "finished": False,
+                "is_current": False,
+                "is_next": True,
+            },
+            {
+                "id": 20,
+                "deadline_time": "2027-01-05T18:00:00Z",
+                "finished": False,
+                "is_current": False,
+                "is_next": False,
+            },
+        ]
+    )
+    mid = _mid_season_clock(events, latest_gw=18)
+    assert mid == datetime(2026, 12, 31, 6, 15, tzinfo=UTC)
+    assert fixtures.planning_start_gw(events, mid) == 19
+
+    # Pre-GW1 pins before the first deadline; end-of-season pins before final.
+    assert _mid_season_clock(events, latest_gw=0) == datetime(
+        2026, 12, 29, 17, 0, tzinfo=UTC
+    )
+    assert _mid_season_clock(events, latest_gw=20) == datetime(
+        2027, 1, 5, 17, 0, tzinfo=UTC
+    )
 
 
 @pytest.mark.usefixtures("pinned_archive_season")
@@ -6903,33 +7010,6 @@ def test_form_expected_points_scales_doubtful_players_and_discounts_only_gw1(
     assert sum(def_scaled["expected_points_breakdown"].values()) == pytest.approx(
         def_scaled["expected_points"]
     )
-
-
-def _mid_season_clock(events: pl.DataFrame) -> datetime:
-    """Return a UTC timestamp between the last finished and next unfinished deadline."""
-    ordered = events.filter(pl.col("deadline_time").is_not_null()).sort("id")
-    unfinished = ordered.filter(~pl.col("finished"))
-    finished = ordered.filter(pl.col("finished"))
-    if not unfinished.is_empty():
-        next_deadline = datetime.fromisoformat(unfinished["deadline_time"][0])
-        if not finished.is_empty():
-            last_finished = datetime.fromisoformat(finished["deadline_time"][-1])
-            return last_finished + (next_deadline - last_finished) / 2
-        return next_deadline - timedelta(hours=1)
-    return datetime.fromisoformat(ordered["deadline_time"][-1]) - timedelta(hours=1)
-
-
-def _pin_api_clock(monkeypatch: pytest.MonkeyPatch, pinned: datetime) -> None:
-    """Pin ``api.datetime.now`` without populating FastAPI dependency overrides."""
-
-    class _FixedDatetime(datetime):
-        @classmethod
-        def now(cls, tz: tzinfo | None = None) -> Self:
-            if tz is not None:
-                return cls.fromtimestamp(pinned.timestamp(), tz=tz)
-            return cls.fromtimestamp(pinned.timestamp(), tz=UTC).replace(tzinfo=None)
-
-    monkeypatch.setattr(api, "datetime", _FixedDatetime)
 
 
 def _clear_all_api_caches() -> None:
