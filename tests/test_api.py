@@ -2864,6 +2864,8 @@ def test_pinned_archive_season_pins_clock_without_overrides() -> None:
     assert not api.app.dependency_overrides
     events = api._load_events()
     latest = api._latest_gw(api._load_history())
+    expected_now = _mid_season_clock(events, latest_gw=latest)
+    assert api.get_current_time() == expected_now
     planning_gw = fixtures.planning_start_gw(events, api.get_current_time())
     if events.filter(pl.col("id") > latest).is_empty():
         assert planning_gw == latest
