@@ -408,18 +408,25 @@ def compute_form_table(
         history = history.with_columns(
             pl.lit(None, dtype=pl.Int64).alias("defensive_contribution")
         )
-    # Actual goals and assists let the dashboard compare finishing against the
-    # expected stats; older unenriched frames may lack them, so guard the
-    # columns to null and gate the sums to stay null (a plain sum over an
-    # all-null column would fabricate 0s).
-    has_actuals = "goals_scored" in history.columns and "assists" in history.columns
-    for actual_column in ("goals_scored", "assists"):
-        if actual_column not in history.columns:
-            history = history.with_columns(
-                pl.lit(None, dtype=pl.Int64).alias(actual_column)
-            )
 
     point_in_time = history.filter(pl.col("round") <= as_of_gw)
+    # Actual goals and assists let the dashboard compare finishing against the
+    # expected stats; older unenriched frames may lack them or carry all-null
+    # placeholder columns. Check each column independently on point-in-time
+    # rows so future gameweeks cannot flip an all-null prefix to 0s.
+    has_goals = (
+        "goals_scored" in point_in_time.columns
+        and point_in_time["goals_scored"].null_count() < point_in_time.height
+    )
+    has_assists = (
+        "assists" in point_in_time.columns
+        and point_in_time["assists"].null_count() < point_in_time.height
+    )
+    for actual_column in ("goals_scored", "assists"):
+        if actual_column not in point_in_time.columns:
+            point_in_time = point_in_time.with_columns(
+                pl.lit(None, dtype=pl.Int64).alias(actual_column)
+            )
     sort_cols = [
         column
         for column in ("element", "round", "kickoff_time", "fixture")
@@ -450,19 +457,19 @@ def compute_form_table(
         pl.len().alias("window_games"),
         pl.col("minutes").sum().alias("window_minutes"),
         *_expected_aggregates("window", covered),
-        pl.when(pl.lit(has_actuals))
+        pl.when(pl.lit(has_goals))
         .then(pl.col("goals_scored").sum())
         .otherwise(None)
         .alias("window_goals"),
-        pl.when(pl.lit(has_actuals))
+        pl.when(pl.lit(has_assists))
         .then(pl.col("assists").sum())
         .otherwise(None)
         .alias("window_assists"),
-        pl.when(pl.lit(has_actuals) & xg_observed.any())
+        pl.when(pl.lit(has_goals) & xg_observed.any())
         .then(pl.col("goals_scored").filter(xg_observed).sum())
         .otherwise(None)
         .alias("_window_goals_for_xg"),
-        pl.when(pl.lit(has_actuals) & xa_observed.any())
+        pl.when(pl.lit(has_assists) & xa_observed.any())
         .then(pl.col("assists").filter(xa_observed).sum())
         .otherwise(None)
         .alias("_window_assists_for_xa"),
@@ -482,19 +489,19 @@ def compute_form_table(
     season_agg = point_in_time.group_by("element", maintain_order=True).agg(
         pl.col("minutes").sum().alias("season_minutes"),
         *_expected_aggregates("season", covered),
-        pl.when(pl.lit(has_actuals))
+        pl.when(pl.lit(has_goals))
         .then(pl.col("goals_scored").sum())
         .otherwise(None)
         .alias("season_goals"),
-        pl.when(pl.lit(has_actuals))
+        pl.when(pl.lit(has_assists))
         .then(pl.col("assists").sum())
         .otherwise(None)
         .alias("season_assists"),
-        pl.when(pl.lit(has_actuals) & xg_observed.any())
+        pl.when(pl.lit(has_goals) & xg_observed.any())
         .then(pl.col("goals_scored").filter(xg_observed).sum())
         .otherwise(None)
         .alias("_season_goals_for_xg"),
-        pl.when(pl.lit(has_actuals) & xa_observed.any())
+        pl.when(pl.lit(has_assists) & xa_observed.any())
         .then(pl.col("assists").filter(xa_observed).sum())
         .otherwise(None)
         .alias("_season_assists_for_xa"),

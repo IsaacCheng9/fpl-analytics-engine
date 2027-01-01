@@ -129,6 +129,89 @@ def test_actual_stats_null_when_goal_columns_missing() -> None:
     assert row["season_assists_minus_xa"] is None
 
 
+def test_actual_stats_null_when_goal_columns_all_null() -> None:
+    rows = [_game(1, r, xg=0.5, xa=0.2) for r in (1, 2)]
+    history = _frame(rows).with_columns(
+        pl.lit(None, dtype=pl.Int64).alias("goals_scored"),
+        pl.lit(None, dtype=pl.Int64).alias("assists"),
+    )
+    row = _player_row(history, as_of_gw=2, window=2, element=1)
+    for field in (
+        "window_goals",
+        "window_assists",
+        "season_goals",
+        "season_assists",
+        "window_goals_minus_xg",
+        "season_goals_minus_xg",
+        "window_assists_minus_xa",
+        "season_assists_minus_xa",
+    ):
+        assert row[field] is None
+
+
+def test_actual_stats_gate_is_point_in_time_and_per_column() -> None:
+    rows = [
+        _game(1, 1, goals=0, assists=1, xg=0.4, xa=0.2),
+        _game(1, 2, goals=0, assists=0, xg=0.3, xa=0.3),
+        # Goals only become non-null after as_of_gw=2; future rows must not
+        # flip the GW2 all-null goals prefix to 0s.
+        _game(1, 3, goals=2, assists=1, xg=0.8, xa=0.4),
+    ]
+    history = _frame(rows).with_columns(
+        pl.when(pl.col("round") <= 2)
+        .then(None)
+        .otherwise(pl.col("goals_scored"))
+        .cast(pl.Int64)
+        .alias("goals_scored")
+    )
+    at_gw2 = _player_row(history, as_of_gw=2, window=2, element=1)
+    assert at_gw2["window_goals"] is None
+    assert at_gw2["season_goals"] is None
+    assert at_gw2["window_goals_minus_xg"] is None
+    assert at_gw2["season_goals_minus_xg"] is None
+    assert at_gw2["window_assists"] == 1
+    assert at_gw2["season_assists"] == 1
+    assert at_gw2["window_assists_minus_xa"] == pytest.approx(0.5)
+    assert at_gw2["season_assists_minus_xa"] == pytest.approx(0.5)
+
+    at_gw3 = _player_row(history, as_of_gw=3, window=2, element=1)
+    assert at_gw3["window_goals"] == 2
+    assert at_gw3["season_goals"] == 2
+    assert at_gw3["window_goals_minus_xg"] == pytest.approx(0.9)
+    assert at_gw3["season_goals_minus_xg"] == pytest.approx(0.5)
+
+
+def test_actual_deltas_isolate_expected_stat_observed_rows() -> None:
+    # Mix pre-coverage 2022-23 rounds and null expected-stat rows with
+    # observed rows across both window (GW17-18) and season (GW15-18).
+    rows = [
+        _game(1, 15, goals=2, assists=1, xg=0.9, xa=0.7),
+        _game(1, 16, goals=1, assists=2, xg=0.4, xa=0.5),
+        {
+            **_game(1, 17, goals=3, assists=1, xg=0.0, xa=0.25),
+            "expected_goals": None,
+        },
+        {
+            **_game(1, 18, goals=1, assists=2, xg=0.6, xa=0.0),
+            "expected_assists": None,
+        },
+    ]
+    history = _frame(rows).with_columns(pl.lit("2022-23").alias("season"))
+    row = _player_row(history, as_of_gw=18, window=2, element=1)
+
+    # Raw counts sum across every match in the period.
+    assert row["window_goals"] == 4
+    assert row["season_goals"] == 7
+    assert row["window_assists"] == 3
+    assert row["season_assists"] == 6
+
+    # Deltas sum actuals only over matches with observed expected stats.
+    assert row["window_goals_minus_xg"] == pytest.approx(1 - 0.6)
+    assert row["season_goals_minus_xg"] == pytest.approx((1 + 1) - (0.4 + 0.6))
+    assert row["window_assists_minus_xa"] == pytest.approx(1 - 0.25)
+    assert row["season_assists_minus_xa"] == pytest.approx((2 + 1) - (0.5 + 0.25))
+
+
 @pytest.mark.parametrize("season", ["2022-23", "2023-24", "2026-27"])
 def test_expected_rates_use_covered_minutes_without_changing_actual_totals(
     season: str,

@@ -41,6 +41,7 @@ import {
 	type AttackingMetric,
 	type AttackingThreatPeriod,
 	type ClubColumnGroup,
+	DEFAULT_ACTUAL_COMPARISONS,
 	DEFAULT_AS_OF_GW,
 	DEFAULT_ATTACKING_METRICS,
 	DEFAULT_CLUB_COLUMNS,
@@ -286,6 +287,7 @@ export default function App() {
 		setMinGames(null);
 		setAsOfGw(DEFAULT_AS_OF_GW);
 		setAttackingMetrics({ ...DEFAULT_ATTACKING_METRICS });
+		setActualComparisons({ ...DEFAULT_ACTUAL_COMPARISONS });
 		setAttackingThreatFilters(defaultAttackingThreatFilters());
 		setClubColumnGroups({ ...DEFAULT_CLUB_COLUMNS });
 		setTransferFilters(defaultTransferFilters());
@@ -321,6 +323,7 @@ export default function App() {
 	function applyFilterPreset(preset: FilterPreset) {
 		setTab("form");
 		setAttackingMetrics({ ...DEFAULT_ATTACKING_METRICS });
+		setActualComparisons({ ...DEFAULT_ACTUAL_COMPARISONS });
 		// Start each preset from clean filters so presets never stack, but keep an
 		// active replacement search within its budget.
 		const threats = defaultAttackingThreatFilters();

@@ -1,4 +1,6 @@
 import {
+	ACTUAL_COMPARISON_LABELS,
+	ACTUAL_COMPARISONS,
 	type ActiveFilterChip,
 	ATTACKING_METRIC_COLUMN_ORDER,
 	ATTACKING_METRIC_LABELS,
@@ -9,7 +11,9 @@ import {
 	type AttackingMetricVisibility,
 	type AttackingThreatFilters,
 	type AttackingThreatPeriod,
+	actualComparisonsMatchDefault,
 	clubColumnVisibilityMatchDefault,
+	DEFAULT_ACTUAL_COMPARISONS,
 	DEFAULT_AS_OF_GW,
 	DEFAULT_ATTACKING_METRICS,
 	DEFAULT_CLUB_COLUMNS,
@@ -79,6 +83,7 @@ export function buildActiveFilterChips({
 		| "minGames"
 		| "asOfGw"
 		| "attackingMetrics"
+		| "actualComparisons"
 		| "clubColumnVisibility"
 		| "showShortlistedOnly"
 		| "showSquadView"
@@ -107,6 +112,7 @@ export function buildActiveFilterChips({
 		minGames: minGamesChoice,
 		asOfGw,
 		attackingMetrics,
+		actualComparisons,
 		attackingThreatFilters,
 		clubColumnVisibility,
 		transferFilters,
@@ -179,6 +185,18 @@ export function buildActiveFilterChips({
 				.map((metric) => ATTACKING_METRIC_LABELS[metric])
 				.join(", ")}`,
 			onClear: () => setters.attackingMetrics({ ...DEFAULT_ATTACKING_METRICS }),
+		});
+	}
+	if (tab === "form" && !actualComparisonsMatchDefault(actualComparisons)) {
+		chips.push({
+			id: "actual-comparisons",
+			label: ACTUAL_COMPARISONS.filter(
+				(comparison) => actualComparisons[comparison],
+			)
+				.map((comparison) => ACTUAL_COMPARISON_LABELS[comparison])
+				.join(", "),
+			onClear: () =>
+				setters.actualComparisons({ ...DEFAULT_ACTUAL_COMPARISONS }),
 		});
 	}
 	if (tab === "form") {

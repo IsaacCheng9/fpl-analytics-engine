@@ -1261,6 +1261,21 @@ describe("actual comparison columns", () => {
 	const ids = (columns: ReturnType<typeof buildFormColumns>) =>
 		columns.map((column) => column.id);
 
+	test("pins all eight actual comparison keys in FORM_HEAT_KEYS", () => {
+		for (const key of [
+			"window_goals",
+			"window_goals_minus_xg",
+			"season_goals",
+			"season_goals_minus_xg",
+			"window_assists",
+			"window_assists_minus_xa",
+			"season_assists",
+			"season_assists_minus_xa",
+		]) {
+			expect(FORM_HEAT_KEYS).toContain(key);
+		}
+	});
+
 	test("are hidden by default and shown per comparison when enabled", () => {
 		const ranges = computeRanges([], FORM_HEAT_KEYS);
 		expect(
