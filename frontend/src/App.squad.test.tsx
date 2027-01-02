@@ -1516,3 +1516,52 @@ test("hides Attacking Form presets while My Squad view is active", async () => {
 		screen.getByRole("button", { name: "Value Attack" }),
 	).toBeInTheDocument();
 });
+
+test("clears shortlist_only on prompt-driven squad import and lets Shortlisted re-enter", async () => {
+	render(withProviders(<App />));
+	await screen.findByText("Haaland");
+
+	fireEvent.click(
+		screen.getByRole("button", { name: "Add Mbeumo to shortlist" }),
+	);
+	const shortlistButton = await screen.findByRole("button", {
+		name: "Shortlisted (1)",
+	});
+	fireEvent.click(shortlistButton);
+	await waitFor(() => {
+		expect(
+			new URLSearchParams(window.location.search).get("shortlist_only"),
+		).toBe("1");
+	});
+	expect(screen.getByText("Showing 1 shortlisted player")).toBeInTheDocument();
+
+	fireEvent.click(screen.getByRole("tab", { name: "My Squad" }));
+	fireEvent.change(screen.getByLabelText("FPL Team ID"), {
+		target: { value: "123" },
+	});
+	fireEvent.click(screen.getByRole("button", { name: "Import" }));
+
+	expect(
+		await screen.findByText("Next-GW Squad Inspection"),
+	).toBeInTheDocument();
+	await waitFor(() => {
+		const params = new URLSearchParams(window.location.search);
+		expect(params.get("squad_view")).toBe("1");
+		expect(params.get("shortlist_only")).toBeNull();
+	});
+
+	fireEvent.click(screen.getByRole("button", { name: "Shortlisted (1)" }));
+	await waitFor(() => {
+		expect(
+			screen.queryByText("Next-GW Squad Inspection"),
+		).not.toBeInTheDocument();
+	});
+	expect(screen.getByText("Showing 1 shortlisted player")).toBeInTheDocument();
+	expect(screen.getByText("Mbeumo")).toBeInTheDocument();
+	expect(screen.queryByText("Haaland")).not.toBeInTheDocument();
+	await waitFor(() => {
+		const params = new URLSearchParams(window.location.search);
+		expect(params.get("squad_view")).toBeNull();
+		expect(params.get("shortlist_only")).toBe("1");
+	});
+});

@@ -466,6 +466,8 @@ export function readUrlState(): UrlState {
 				: DEFAULT_FORM_TABLE_LENS);
 	if (formLens === "actuals" && !hasEnabledActuals) {
 		actualComparisons = { goals: true, assists: true };
+	} else if (formLens !== "actuals" && hasEnabledActuals) {
+		actualComparisons = { ...DEFAULT_ACTUAL_COMPARISONS };
 	}
 	return {
 		tab,
@@ -623,10 +625,9 @@ export function writeUrlState(
 		params.set("as_of_gw", String(state.asOfGw));
 	}
 	if (
-		state.tab === "form" &&
-		(state.formLens !== DEFAULT_FORM_TABLE_LENS ||
-			!metricsMatchDefault(state.attackingMetrics) ||
-			!actualComparisonsMatchDefault(state.actualComparisons))
+		(state.tab === "form" && state.formLens !== DEFAULT_FORM_TABLE_LENS) ||
+		!metricsMatchDefault(state.attackingMetrics) ||
+		!actualComparisonsMatchDefault(state.actualComparisons)
 	) {
 		params.set("lens", state.formLens);
 	}

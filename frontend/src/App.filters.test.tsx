@@ -749,3 +749,42 @@ test("prevents unchecking the last remaining actual comparison in Goals vs xG", 
 	expect(goalsCheckbox).toBeChecked();
 	expect(screen.getByText("Window Goals")).toBeInTheDocument();
 });
+
+test("clears stale lens sort on chip clear, Clear Active Filters, and filter presets", async () => {
+	render(withProviders(<App />));
+	await screen.findByText("Haaland");
+
+	const sortByWindowGoals = async () => {
+		fireEvent.click(screen.getByRole("button", { name: "Goals vs xG" }));
+		fireEvent.click(
+			within(screen.getByRole("table")).getByRole("button", {
+				name: /^Window Goals$/,
+			}),
+		);
+		await waitFor(() => {
+			expect(new URLSearchParams(window.location.search).get("sort")).toBe(
+				"window_goals:desc",
+			);
+		});
+	};
+
+	await sortByWindowGoals();
+	fireEvent.click(
+		screen.getByRole("button", { name: /Clear Goals vs xG, Assists vs xA/ }),
+	);
+	await waitFor(() => {
+		expect(new URLSearchParams(window.location.search).get("sort")).toBeNull();
+	});
+
+	await sortByWindowGoals();
+	fireEvent.click(screen.getByRole("button", { name: "Clear Active Filters" }));
+	await waitFor(() => {
+		expect(new URLSearchParams(window.location.search).get("sort")).toBeNull();
+	});
+
+	await sortByWindowGoals();
+	fireEvent.click(screen.getByRole("button", { name: "Value Attack" }));
+	await waitFor(() => {
+		expect(new URLSearchParams(window.location.search).get("sort")).toBeNull();
+	});
+});

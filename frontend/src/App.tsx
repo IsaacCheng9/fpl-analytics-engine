@@ -333,6 +333,49 @@ export default function App() {
 		setAttackingThreatFilters(defaultAttackingThreatFilters());
 	}
 
+	const handleSelectFormLens = useCallback(
+		(nextLens: FormTableLens) => {
+			const nextActuals =
+				nextLens === "actuals"
+					? Object.values(actualComparisons).some(Boolean)
+						? actualComparisons
+						: { goals: true, assists: true }
+					: { ...DEFAULT_ACTUAL_COMPARISONS };
+			setFormLens(nextLens);
+			setActualComparisons(nextActuals);
+			if (tab !== "form") {
+				return;
+			}
+			const activeSortId = sortingFromParam(sort)[0]?.id;
+			if (activeSortId !== undefined) {
+				const nextColumns = buildFormColumns(
+					computeRanges([], FORM_HEAT_KEYS),
+					attackingMetrics,
+					undefined,
+					nextActuals,
+					nextLens,
+				);
+				const hasSortColumn = nextColumns.some(
+					(column) =>
+						column.id === activeSortId ||
+						("accessorKey" in column && column.accessorKey === activeSortId),
+				);
+				if (!hasSortColumn) {
+					setSort(null);
+				}
+			}
+		},
+		[
+			actualComparisons,
+			attackingMetrics,
+			setActualComparisons,
+			setFormLens,
+			setSort,
+			sort,
+			tab,
+		],
+	);
+
 	const clearActiveFilters = useCallback(() => {
 		setPlayerSearch(DEFAULT_PLAYER_SEARCH);
 		setTeamFilter(DEFAULT_TEAM_FILTER);
@@ -342,9 +385,8 @@ export default function App() {
 		setMinHitRate(DEFAULT_MIN_HIT_RATE);
 		setMinGames(null);
 		setAsOfGw(DEFAULT_AS_OF_GW);
-		setFormLens(DEFAULT_FORM_TABLE_LENS);
+		handleSelectFormLens(DEFAULT_FORM_TABLE_LENS);
 		setAttackingMetrics({ ...DEFAULT_ATTACKING_METRICS });
-		setActualComparisons({ ...DEFAULT_ACTUAL_COMPARISONS });
 		setAttackingThreatFilters(defaultAttackingThreatFilters());
 		setClubColumnGroups({ ...DEFAULT_CLUB_COLUMNS });
 		setTransferFilters(defaultTransferFilters());
@@ -361,9 +403,8 @@ export default function App() {
 		setMinHitRate,
 		setMinGames,
 		setAsOfGw,
-		setFormLens,
+		handleSelectFormLens,
 		setAttackingMetrics,
-		setActualComparisons,
 		setAttackingThreatFilters,
 		setClubColumnGroups,
 		setTransferFilters,
@@ -385,6 +426,9 @@ export default function App() {
 		} else if (openSquadView) {
 			setShowSquadView(true);
 		}
+		if (openSquadView) {
+			setShowShortlistedOnly(false);
+		}
 		setPromptTeamImport(false);
 		setFplTeamId(parsed);
 	}
@@ -401,9 +445,10 @@ export default function App() {
 		setTab("form");
 		setShowSquadView(false);
 		setAttackingMetrics({ ...DEFAULT_ATTACKING_METRICS });
-		setActualComparisons({ ...DEFAULT_ACTUAL_COMPARISONS });
 		if (formLens === "actuals") {
-			setFormLens(DEFAULT_FORM_TABLE_LENS);
+			handleSelectFormLens(DEFAULT_FORM_TABLE_LENS);
+		} else {
+			setActualComparisons({ ...DEFAULT_ACTUAL_COMPARISONS });
 		}
 		// Start each preset from clean filters so presets never stack, but keep an
 		// active replacement search within its budget.
@@ -481,35 +526,6 @@ export default function App() {
 		},
 		[setShortlist],
 	);
-
-	function handleSelectFormLens(nextLens: FormTableLens) {
-		const nextActuals =
-			nextLens === "actuals"
-				? Object.values(actualComparisons).some(Boolean)
-					? actualComparisons
-					: { goals: true, assists: true }
-				: { ...DEFAULT_ACTUAL_COMPARISONS };
-		setFormLens(nextLens);
-		setActualComparisons(nextActuals);
-		const activeSortId = sortingFromParam(sort)[0]?.id;
-		if (activeSortId !== undefined) {
-			const nextColumns = buildFormColumns(
-				computeRanges([], FORM_HEAT_KEYS),
-				attackingMetrics,
-				undefined,
-				nextActuals,
-				nextLens,
-			);
-			const hasSortColumn = nextColumns.some(
-				(column) =>
-					column.id === activeSortId ||
-					("accessorKey" in column && column.accessorKey === activeSortId),
-			);
-			if (!hasSortColumn) {
-				setSort(null);
-			}
-		}
-	}
 
 	function toggleAttackingMetric(metric: AttackingMetric) {
 		setAttackingMetrics((current) => {
@@ -665,6 +681,7 @@ export default function App() {
 		setters: setUrlState,
 		isShortlistViewActive,
 		isSquadViewActive,
+		onSelectFormLens: handleSelectFormLens,
 		updateAttackingThreatFilter,
 		updateTransferFilter,
 	});
@@ -897,7 +914,7 @@ export default function App() {
 						onOpenCompare={compare.openComparePanel}
 						onToggleShortlistView={() => {
 							setShowSquadView(false);
-							setShowShortlistedOnly((current) => !current);
+							setShowShortlistedOnly(!isShortlistViewActive);
 						}}
 						onExitShortlistView={() => setShowShortlistedOnly(false)}
 						onClearShortlist={() => {
