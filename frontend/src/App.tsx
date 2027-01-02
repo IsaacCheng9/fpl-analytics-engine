@@ -43,7 +43,7 @@ import {
 	seasonHasMatchContext,
 } from "./lib/evidenceSeason";
 import { formatPlayerCount, presentDayFilterLabels } from "./lib/filters";
-import { isSeasonOver, resolvePlanningGw } from "./lib/squadInsights";
+import { isSeasonOver, resolvePlanningGw } from "./lib/planningGw";
 import { sortingFromParam, sortingToParam } from "./lib/tableSort";
 import {
 	type ActualComparison,

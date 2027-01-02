@@ -231,15 +231,14 @@ test("starts collapsed by default and hides mode switcher until expanded", async
 
 	fireEvent.click(showButton);
 
-	expect(screen.getByRole("button", { name: "Hide Chart" })).toHaveAttribute(
-		"aria-expanded",
-		"true",
-	);
 	expect(
-		screen.getByRole("region", { name: "Attacking Form Scatter Chart" }),
+		await screen.findByRole("button", { name: "Hide Chart" }),
+	).toHaveAttribute("aria-expanded", "true");
+	expect(
+		await screen.findByRole("region", { name: "Attacking Form Scatter Chart" }),
 	).toBeInTheDocument();
 	expect(
-		screen.getByRole("button", { name: "Projected xGI vs Price" }),
+		await screen.findByRole("button", { name: "Projected xGI vs Price" }),
 	).toHaveAttribute("aria-pressed", "true");
 	expect(window.localStorage.getItem("fpl-form-scatter-collapsed")).toBe(
 		"false",
@@ -259,7 +258,9 @@ test("skips chart computation until the chart is expanded", async () => {
 	expect(readProjectedXgi).not.toHaveBeenCalled();
 
 	fireEvent.click(screen.getByRole("button", { name: "Show Chart" }));
-	expect(readProjectedXgi).toHaveBeenCalled();
+	await waitFor(() => {
+		expect(readProjectedXgi).toHaveBeenCalled();
+	});
 	await screen.findByText("Projected xGI");
 });
 
@@ -535,16 +536,16 @@ test("handles single-point, zero-xPts, and non-positive price edge cases in xPts
 	expect(zeroPricePoint?.xptsPerMillion).toBeNull();
 });
 
-test("falls back safely when localStorage is invalid or throws", () => {
+test("falls back safely when localStorage is invalid or throws", async () => {
 	window.localStorage.setItem("fpl-form-scatter-collapsed", "false");
 	window.localStorage.setItem("fpl-form-scatter-mode", "unknown-mode");
 	window.localStorage.setItem("fpl-form-scatter-xpts-horizon", "99");
 
 	const { unmount } = render(<FormScatter players={samplePlayers} />);
 	expect(
-		screen.getByRole("heading", { name: "Projected xGI vs Price" }),
+		await screen.findByRole("heading", { name: "Projected xGI vs Price" }),
 	).toBeInTheDocument();
-	fireEvent.click(screen.getByRole("button", { name: "xPts vs Price" }));
+	fireEvent.click(await screen.findByRole("button", { name: "xPts vs Price" }));
 	expect(
 		within(screen.getByRole("group", { name: "Horizon" })).getByRole("button", {
 			name: "1 GW",
@@ -706,12 +707,12 @@ test("handles single-point geometry cleanly across all three modes", async () =>
 	expect(screen.getByText("Equal Rate (y = x)")).toBeInTheDocument();
 });
 
-test("renders empty state when no players qualify for the active mode", () => {
+test("renders empty state when no players qualify for the active mode", async () => {
 	window.localStorage.setItem("fpl-form-scatter-collapsed", "false");
 	const { rerender } = render(<FormScatter players={[]} />);
 
 	expect(
-		screen.getByText("No qualifying players for this mode and filter."),
+		await screen.findByText("No qualifying players for this mode and filter."),
 	).toBeInTheDocument();
 
 	rerender(
