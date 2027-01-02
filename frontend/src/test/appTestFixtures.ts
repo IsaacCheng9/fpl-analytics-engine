@@ -198,7 +198,7 @@ export const currentPlayerContexts: CurrentPlayerContext[] = broadFormRows.map(
 		direct_freekicks_order: null,
 	}),
 );
-export const clubRows = [
+const clubRows = [
 	{
 		team: 1,
 		team_name: "Arsenal",
@@ -410,7 +410,7 @@ export const probRows = [
 		as_of_gw: 38,
 	},
 ];
-export const defconValidation = {
+const defconValidation = {
 	n_predictions: 100,
 	model_brier: 0.139,
 	binary_model_brier: 0.141,
@@ -442,7 +442,7 @@ export const defconValidation = {
 		},
 	],
 };
-export const formValidation = {
+const formValidation = {
 	window: 5,
 	horizon: 4,
 	top_k: 20,
@@ -479,7 +479,7 @@ export const formValidation = {
 	],
 };
 
-export const expectedPointsValidation = {
+const expectedPointsValidation = {
 	horizon: 1,
 	top_k: 11,
 	n_predictions: 9851,
@@ -509,7 +509,7 @@ export const expectedPointsValidation = {
 	ep_next_signals: [],
 };
 
-export const clubValidationRows = [
+const clubValidationRows = [
 	{
 		target: "future_xg_per_match",
 		n_predictions: 48,
