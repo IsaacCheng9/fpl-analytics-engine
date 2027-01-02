@@ -71,7 +71,7 @@ type ActualComparisonColumnSpec = {
 // whether a player is finishing above or below what they create, so these
 // expose the real goal/assist counts, per-90 rates, and surpluses against
 // xG/xA (totals and per 90) over the same observed rows.
-export const ACTUAL_COMPARISON_SPECS: Record<
+const ACTUAL_COMPARISON_SPECS: Record<
 	ActualComparison,
 	{ header: string; columns: ActualComparisonColumnSpec[] }
 > = {

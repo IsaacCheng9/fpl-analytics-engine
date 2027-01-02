@@ -45,7 +45,6 @@ export function TransferMinutesOverridesPanel({
 	squadByElement,
 	currentByElement,
 	formByElement,
-	minutesOverridesRecord,
 	minutesOverrides,
 	isLiveAvailabilityDiscounted,
 	resetToken,
@@ -56,7 +55,6 @@ export function TransferMinutesOverridesPanel({
 	squadByElement: ReadonlyMap<number, SquadInsightRow>;
 	currentByElement: ReadonlyMap<number, CurrentPlayerContext>;
 	formByElement: ReadonlyMap<number, FormPlayer>;
-	minutesOverridesRecord: Record<string, number>;
 	minutesOverrides: ReadonlyMap<number, number>;
 	isLiveAvailabilityDiscounted: boolean;
 	resetToken: number;
@@ -209,7 +207,7 @@ export function TransferMinutesOverridesPanel({
 			return;
 		}
 		setOverrideDraftElement(element);
-		const existing = minutesOverridesRecord[String(element)];
+		const existing = minutesOverrides.get(element);
 		if (existing !== undefined) {
 			setOverrideDraftInput(String(existing));
 			return;

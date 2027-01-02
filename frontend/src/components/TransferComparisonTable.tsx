@@ -6,7 +6,7 @@ import type {
 	TransferScenario,
 } from "../lib/transferPlanner";
 
-export function scenarioLabel({
+function scenarioLabel({
 	transferCount,
 	hitCost,
 	chip,
@@ -28,7 +28,7 @@ export function scenarioLabel({
 		: `${chipName} (${transferCount} FT)`;
 }
 
-export function formatCaptainCell(
+function formatCaptainCell(
 	scenario: TransferScenario,
 	digits: number,
 	effectiveHorizon: PlannerHorizon,

@@ -686,7 +686,6 @@ export function TransferPlanner({
 				squadByElement={squadByElement}
 				currentByElement={currentByElement}
 				formByElement={formByElement}
-				minutesOverridesRecord={minutesOverridesRecord}
 				minutesOverrides={minutesOverrides}
 				isLiveAvailabilityDiscounted={isLiveAvailabilityDiscounted}
 				resetToken={planResetToken}

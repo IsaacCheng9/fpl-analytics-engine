@@ -20,7 +20,7 @@ import {
 // Sequential shades more-is-better metrics and diverging centres changes on
 // zero. FDR uses fdrMeta's fixed 1-5 scale, and context columns skip heatMeta
 // entirely and stay unshaded.
-export type HeatScaleKind = "sequential" | "diverging";
+type HeatScaleKind = "sequential" | "diverging";
 export type HeatCellOptions = {
 	lowerIsBetter?: boolean;
 	scale?: HeatScaleKind;
@@ -252,7 +252,7 @@ export function buildPlayerIdentityColumns<
 }
 
 // Fixture and ownership context follows each table's signal columns.
-export function buildPlayerContextColumns<
+function buildPlayerContextColumns<
 	T extends TransferFilterRow,
 >(): ColumnDef<T>[] {
 	return [
