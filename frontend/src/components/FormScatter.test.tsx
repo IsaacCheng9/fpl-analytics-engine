@@ -9,6 +9,7 @@ import { cloneElement, isValidElement, type ReactElement } from "react";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { FormPlayer } from "../api";
+import { makeFormPlayer, mockLocalStorage } from "../test/fixtures";
 import { FormScatter } from "./FormScatter";
 import {
 	type FormScatterPlotProps,
@@ -54,14 +55,10 @@ vi.mock("recharts", async (importOriginal) => {
 });
 
 function makePlayer(overrides: Partial<FormPlayer> = {}): FormPlayer {
-	return {
+	return makeFormPlayer({
 		element: 1,
 		web_name: "Saka",
-		position: "MID",
-		team_name: "Arsenal",
 		price: 10.2,
-		window_games: 5,
-		window_minutes: 450,
 		window_xg90: 0.45,
 		window_xa90: 0.35,
 		window_xgi90: 0.8,
@@ -71,22 +68,6 @@ function makePlayer(overrides: Partial<FormPlayer> = {}): FormPlayer {
 		delta_xg90: 0.05,
 		delta_xa90: 0.05,
 		delta_xgi90: 0.1,
-		window_goals: 1,
-		window_assists: 0,
-		season_goals: 5,
-		season_assists: 2,
-		window_goals90: 0.2,
-		window_assists90: 0,
-		season_goals90: 0.5,
-		season_assists90: 0.2,
-		window_goals_minus_xg: 0.4,
-		season_goals_minus_xg: 1.2,
-		window_assists_minus_xa: -0.3,
-		season_assists_minus_xa: 0.6,
-		window_goals_minus_xg90: 0.08,
-		season_goals_minus_xg90: 0.12,
-		window_assists_minus_xa90: -0.06,
-		season_assists_minus_xa90: 0.06,
 		est_xg90: 0.42,
 		est_xa90: 0.32,
 		est_xgi90: 0.74,
@@ -95,30 +76,16 @@ function makePlayer(overrides: Partial<FormPlayer> = {}): FormPlayer {
 		expected_points: 6.0,
 		expected_points_3gw: 17.8,
 		expected_points_5gw: 29.0,
-		window_xg90_per_million: 0.04,
-		window_xa90_per_million: 0.03,
 		window_xgi90_per_million: 0.08,
 		season_points_per_million: 12.5,
-		window_start_rate: 1,
 		window_mins_per_appearance: 90,
-		upcoming_fixtures: 5,
 		avg_fdr: 2.6,
 		next_fixture_gw: 10,
 		next_opponent_name: "Fulham",
-		next_was_home: true,
-		next_fdr: 2,
-		next_fixtures: [],
 		current_ownership: 35.4,
-		status: "a",
-		chance_of_playing_next_round: null,
-		news: null,
-		yellow_cards: 0,
-		penalties_order: null,
-		corners_order: null,
-		direct_freekicks_order: null,
 		as_of_gw: 9,
 		...overrides,
-	};
+	});
 }
 
 const samplePlayers: FormPlayer[] = [
@@ -183,29 +150,6 @@ const samplePlayers: FormPlayer[] = [
 		expected_points_5gw: 34.5,
 	}),
 ];
-
-function mockLocalStorage(overrides?: Partial<Storage>) {
-	const storage = new Map<string, string>();
-	const localStorageMock: Storage = {
-		get length() {
-			return storage.size;
-		},
-		clear: () => storage.clear(),
-		getItem: (key) => storage.get(key) ?? null,
-		key: (index) => Array.from(storage.keys())[index] ?? null,
-		removeItem: (key) => {
-			storage.delete(key);
-		},
-		setItem: (key, value) => {
-			storage.set(key, value);
-		},
-		...overrides,
-	};
-	Object.defineProperty(window, "localStorage", {
-		configurable: true,
-		value: localStorageMock,
-	});
-}
 
 beforeEach(() => {
 	mockLocalStorage();

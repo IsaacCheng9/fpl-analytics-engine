@@ -16,6 +16,7 @@ import { beforeEach, expect, test, vi } from "vitest";
 import App from "./App";
 import type { CurrentPlayerContext } from "./api";
 import { createQueryClient, LIVE_OVERLAY_STALE_TIME_MS } from "./queryClient";
+import { mockLocalStorage } from "./test/fixtures";
 
 const playerPanelFailure = vi.hoisted(() => ({ enabled: false }));
 
@@ -776,28 +777,6 @@ const playerDetails = {
 		],
 	},
 };
-
-function mockLocalStorage() {
-	const storage = new Map<string, string>();
-	const localStorageMock: Storage = {
-		get length() {
-			return storage.size;
-		},
-		clear: () => storage.clear(),
-		getItem: (key) => storage.get(key) ?? null,
-		key: (index) => Array.from(storage.keys())[index] ?? null,
-		removeItem: (key) => {
-			storage.delete(key);
-		},
-		setItem: (key, value) => {
-			storage.set(key, value);
-		},
-	};
-	Object.defineProperty(window, "localStorage", {
-		configurable: true,
-		value: localStorageMock,
-	});
-}
 
 function mockApiFetch(input: RequestInfo | URL): Promise<Response> {
 	const url = String(input);

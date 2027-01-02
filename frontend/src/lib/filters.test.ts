@@ -2,6 +2,7 @@
 import { describe, expect, test } from "vitest";
 import type { CurrentPlayerContext, FplTeamPick } from "../api";
 import { DEFAULT_TRANSFER_FILTERS, type TransferFilterRow } from "../state";
+import { makeCurrentPlayerContext, makeSquadPick } from "../test/fixtures";
 import {
 	computeBlockedClubs,
 	filterBlockedClubPlayers,
@@ -76,17 +77,7 @@ describe("filterTransferCandidates live-snapshot filters", () => {
 });
 
 function makePick(element: number, teamName: string | null): FplTeamPick {
-	return {
-		element,
-		web_name: `Player ${element}`,
-		position: "MID",
-		team_name: teamName,
-		squad_position: element,
-		multiplier: 1,
-		is_captain: false,
-		is_vice_captain: false,
-		is_starting: true,
-	};
+	return makeSquadPick({ element, team_name: teamName });
 }
 
 function makeCurrentContext(
@@ -94,28 +85,7 @@ function makeCurrentContext(
 	teamName: string | null,
 	price: number | null = 7.5,
 ): CurrentPlayerContext {
-	return {
-		element,
-		web_name: `Player ${element}`,
-		position: "MID",
-		team_name: teamName,
-		price,
-		upcoming_fixtures: 5,
-		avg_fdr: 2.8,
-		next_fixture_gw: 11,
-		next_opponent_name: "Everton",
-		next_was_home: true,
-		next_fdr: 2,
-		next_fixtures: [],
-		current_ownership: 15,
-		status: "a",
-		chance_of_playing_next_round: null,
-		news: null,
-		yellow_cards: 0,
-		penalties_order: null,
-		corners_order: null,
-		direct_freekicks_order: null,
-	};
+	return makeCurrentPlayerContext({ element, team_name: teamName, price });
 }
 
 describe("replacement club limit and current-price helpers", () => {

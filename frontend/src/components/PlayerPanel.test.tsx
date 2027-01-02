@@ -14,16 +14,16 @@ import {
 } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type {
-	ExpectedPointsBreakdown,
-	PlayerDetail,
-	PlayerGameweek,
-} from "../api";
+import type { PlayerDetail, PlayerGameweek } from "../api";
 import {
 	NEGLIGIBLE_EXPECTED_POINTS_BREAKDOWN,
 	NO_PROJECTED_RETURNS_BREAKDOWN,
 } from "../lib/xptsBreakdown";
 import { createQueryClient, LIVE_OVERLAY_STALE_TIME_MS } from "../queryClient";
+import {
+	makeExpectedPointsBreakdown as makeBreakdown,
+	makePlayerGameweek,
+} from "../test/fixtures";
 import { PlayerPanel } from "./PlayerPanel";
 
 const currentSeason = "2026-27";
@@ -1033,14 +1033,11 @@ test("refetches archived detail after a season rollover but not after a gameweek
 });
 
 function makeGameweek(overrides: Partial<PlayerGameweek> = {}): PlayerGameweek {
-	return {
-		round: 1,
+	return makePlayerGameweek({
 		kickoff_time: "2026-08-15T15:00:00Z",
 		opponent_name: "Bournemouth",
 		opponent_short_name: "BOU",
 		was_home: true,
-		minutes: 90,
-		total_points: 6,
 		goals_scored: 0,
 		assists: 0,
 		bonus: 0,
@@ -1048,30 +1045,11 @@ function makeGameweek(overrides: Partial<PlayerGameweek> = {}): PlayerGameweek {
 		expected_goals: 0.1,
 		expected_assists: 0.1,
 		expected_goal_involvements: 0.2,
-		defensive_contribution: 8,
-		defcon_hit: false,
 		rolling_xg90: 0.1,
 		rolling_xa90: 0.1,
 		rolling_xgi90: 0.2,
-		rolling_defcon: 8,
 		...overrides,
-	};
-}
-
-function makeBreakdown(
-	overrides: Partial<ExpectedPointsBreakdown> = {},
-): ExpectedPointsBreakdown {
-	return {
-		appearance: 0,
-		goals: 0,
-		assists: 0,
-		clean_sheet: 0,
-		conceded: 0,
-		defcon: 0,
-		bonus: 0,
-		saves: 0,
-		...overrides,
-	};
+	});
 }
 
 function mockDetailOverride(overrides: Partial<PlayerDetail>) {

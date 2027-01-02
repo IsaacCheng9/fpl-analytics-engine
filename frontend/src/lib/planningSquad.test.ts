@@ -1,20 +1,11 @@
 // @vitest-environment node
 import { expect, test } from "vitest";
 import type { FplTeam, FplTeamPick } from "../api";
+import { makeSquadPick } from "../test/fixtures";
 import { resolvePlanningSquad } from "./planningSquad";
 
 function makePick(element: number): FplTeamPick {
-	return {
-		element,
-		web_name: `Player ${element}`,
-		position: "MID",
-		team_name: "Arsenal",
-		squad_position: 1,
-		multiplier: 1,
-		is_captain: false,
-		is_vice_captain: false,
-		is_starting: true,
-	};
+	return makeSquadPick({ element, squad_position: 1 });
 }
 
 const team: FplTeam = {

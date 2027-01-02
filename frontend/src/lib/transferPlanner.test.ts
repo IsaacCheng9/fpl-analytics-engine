@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type {
-	CurrentPlayerContext,
-	FormPlayer,
-	FplChipAvailability,
-	FplTeamPick,
-} from "../api";
+import type { FplChipAvailability } from "../api";
+import {
+	makePlannerRow,
+	mockLocalStorage,
+	type PlannerRowOptions,
+	SQUAD_POSITIONS as POSITIONS,
+} from "../test/fixtures";
 import type { SquadInsightRow } from "./squadInsights";
 import {
 	applyMinutesOverride,
@@ -35,80 +36,18 @@ import {
 
 const NEXT_GW = 18;
 
-type RowOptions = {
-	position?: string;
-	team?: string;
-	price?: number | null;
-	sell?: number | null;
-	points?: number | null;
-	points3gw?: number | null;
-	points5gw?: number | null;
-	xgi?: number | null;
-	estXgi90?: number | null;
-	projectedMinutes?: number;
-	status?: string;
-	chance?: number | null;
-	scheduledGws?: number[];
-};
+type RowOptions = Omit<PlannerRowOptions, "element">;
 
 function makeRow(element: number, options: RowOptions = {}): SquadInsightRow {
-	const {
-		position = "MID",
-		team = `Club ${element}`,
-		price = 5,
-		sell = null,
-		points = 2,
-		points3gw,
-		points5gw,
-		xgi = 0.2,
-		estXgi90,
-		projectedMinutes,
-		status = "a",
-		chance,
-		scheduledGws = [NEXT_GW],
-	} = options;
-	const identity = {
+	return makePlannerRow({
 		element,
-		web_name: `Player ${element}`,
-		position,
-		team_name: team,
-	};
-	return {
-		pick: {
-			...identity,
-			squad_position: element,
-			selling_price: sell,
-		} as FplTeamPick,
-		current: {
-			...identity,
-			price,
-			status,
-			...(chance !== undefined ? { chance_of_playing_next_round: chance } : {}),
-			scheduled_fixture_gws: scheduledGws,
-		} as CurrentPlayerContext,
-		form: {
-			...identity,
-			status,
-			...(chance !== undefined ? { chance_of_playing_next_round: chance } : {}),
-			projected_xgi: xgi,
-			...(estXgi90 !== undefined ? { est_xgi90: estXgi90 } : {}),
-			...(projectedMinutes !== undefined
-				? { projected_minutes: projectedMinutes }
-				: {}),
-			expected_points: points,
-			expected_points_gw: points === null ? null : NEXT_GW,
-			...(points3gw !== undefined ? { expected_points_3gw: points3gw } : {}),
-			...(points5gw !== undefined ? { expected_points_5gw: points5gw } : {}),
-		} as FormPlayer,
-	};
+		price: 5,
+		points: 2,
+		xgi: 0.2,
+		nextGw: NEXT_GW,
+		...options,
+	});
 }
-
-const POSITIONS = [
-	...Array(2).fill("GK"),
-	...Array(5).fill("DEF"),
-	...Array(5).fill("MID"),
-	...Array(3).fill("FWD"),
-] as string[];
 
 // Build 15 players worth 2 points each: 1-2 GK, 3-7 DEF, 8-12 MID, 13-15 FWD.
 function makeSquad(overrides: Record<number, RowOptions> = {}) {
@@ -860,29 +799,6 @@ describe("resolveTransfers", () => {
 		expect(resolved[1]?.sellingPriceOverride).toBeUndefined();
 	});
 });
-
-function mockLocalStorage() {
-	const storage = new Map<string, string>();
-	const localStorageMock: Storage = {
-		get length() {
-			return storage.size;
-		},
-		clear: () => storage.clear(),
-		getItem: (key) => storage.get(key) ?? null,
-		key: (index) => Array.from(storage.keys())[index] ?? null,
-		removeItem: (key) => {
-			storage.delete(key);
-		},
-		setItem: (key, value) => {
-			storage.set(key, value);
-		},
-	};
-	Object.defineProperty(window, "localStorage", {
-		configurable: true,
-		value: localStorageMock,
-	});
-	return localStorageMock;
-}
 
 describe("transfer plan persistence", () => {
 	const KEY = "test-transfer-plan";

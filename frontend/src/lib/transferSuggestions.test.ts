@@ -1,99 +1,33 @@
 // @vitest-environment node
 import { describe, expect, test } from "vitest";
-import type { CurrentPlayerContext, FormPlayer, FplTeamPick } from "../api";
+import {
+	makePlannerRow,
+	type PlannerRowOptions,
+	SQUAD_POSITIONS,
+} from "../test/fixtures";
 import type { SquadInsightRow } from "./squadInsights";
 import { compareTransferScenarios, resolveTransfers } from "./transferPlanner";
 import { suggestTransfers } from "./transferSuggestions";
 
 const NEXT_GW = 18;
 
-const POSITIONS = [
-	...Array(2).fill("GK"),
-	...Array(5).fill("DEF"),
-	...Array(5).fill("MID"),
-	...Array(3).fill("FWD"),
-] as const;
-
-type RowOptions = {
-	webName?: string;
-	position?: string;
-	team?: string;
-	price?: number | null;
-	sell?: number | null;
-	points?: number | null;
-	points3gw?: number | null;
-	points5gw?: number | null;
-	xgi?: number | null;
-	projectedMinutes?: number;
-	status?: string;
-	chance?: number | null;
-	scheduledGws?: number[];
-	nextGw?: number;
-};
+type RowOptions = Omit<PlannerRowOptions, "element">;
 
 function makeRow(element: number, options: RowOptions = {}): SquadInsightRow {
-	const {
-		webName = `Player ${element}`,
-		position = "MID",
-		team = `Club ${element}`,
-		price = 7.0,
-		sell = null,
-		points = 3.0,
-		points3gw,
-		points5gw,
-		xgi = 0.3,
-		projectedMinutes,
-		status = "a",
-		chance = null,
-		scheduledGws,
-		nextGw = NEXT_GW,
-	} = options;
-	const identity = {
+	return makePlannerRow({
 		element,
-		web_name: webName,
-		position,
-		team_name: team,
-	};
-	return {
-		pick: {
-			...identity,
-			squad_position: element,
-			multiplier: 1,
-			is_captain: false,
-			is_vice_captain: false,
-			is_starting: element <= 11,
-			selling_price: sell,
-		} as FplTeamPick,
-		current: {
-			...identity,
-			price,
-			status,
-			chance_of_playing_next_round: chance,
-			next_fixture_gw: nextGw,
-			scheduled_fixture_gws: scheduledGws ?? [nextGw],
-		} as CurrentPlayerContext,
-		form: {
-			...identity,
-			price: price ?? 0,
-			status,
-			chance_of_playing_next_round: chance,
-			projected_xgi: xgi,
-			...(projectedMinutes !== undefined
-				? { projected_minutes: projectedMinutes }
-				: {}),
-			expected_points: points,
-			expected_points_gw: points === null ? null : nextGw,
-			...(points3gw !== undefined ? { expected_points_3gw: points3gw } : {}),
-			...(points5gw !== undefined ? { expected_points_5gw: points5gw } : {}),
-		} as FormPlayer,
-	};
+		price: 7.0,
+		chance: null,
+		nextGw: NEXT_GW,
+		...options,
+	});
 }
 
 function makeSquad(
 	overrides: Record<number, RowOptions> = {},
 	defaults: RowOptions = {},
 ): SquadInsightRow[] {
-	return POSITIONS.map((position, index) => {
+	return SQUAD_POSITIONS.map((position, index) => {
 		const element = index + 1;
 		return makeRow(element, {
 			position,
