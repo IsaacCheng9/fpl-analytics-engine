@@ -21,18 +21,7 @@ from fpl_analytics_engine.schemas import (
 # season with full expected stats and per-fixture match context. Only DefCon
 # starts later, at DEFCON_START_SEASON (2025-26).
 VALIDATION_START_SEASON = "2023-24"
-CLUB_FORM_VALIDATION_COLUMNS = [
-    "target",
-    "n_predictions",
-    "baseline_mae",
-    "baseline_plus_form_mae",
-    "mae_improvement",
-    "mae_improvement_pct",
-    "baseline_rmse",
-    "baseline_plus_form_rmse",
-    "rmse_improvement",
-    "rmse_improvement_pct",
-]
+CLUB_FORM_VALIDATION_COLUMNS = list(ClubFormValidation.model_fields)
 EXPECTED_POINTS_VALIDATION_SIGNALS = [
     "expected_points",
     "projected_xgi",

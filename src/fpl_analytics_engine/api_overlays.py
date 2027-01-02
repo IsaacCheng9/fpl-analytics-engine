@@ -20,28 +20,6 @@ LIVE_STATUS_COLUMNS = [
     "corners_order",
     "direct_freekicks_order",
 ]
-# Fixture difficulty and live-snapshot overlay, attached to every player view.
-FIXTURE_CONTEXT_COLUMNS = [
-    "upcoming_fixtures",
-    "avg_fdr",
-    "next_fixture_gw",
-    "next_opponent_name",
-    "next_was_home",
-    "next_fdr",
-    "next_fixtures",
-    "current_ownership",
-    "club_matches_played",
-    *LIVE_STATUS_COLUMNS,
-]
-# Adds point-in-time value efficiency and playing time, for the form-derived
-# tables.
-CONTEXT_COLUMNS = [
-    "window_xgi90_per_million",
-    "season_points_per_million",
-    "window_start_rate",
-    "window_mins_per_appearance",
-    *FIXTURE_CONTEXT_COLUMNS,
-]
 # Price-derived value ratios recomputed when live prices are overlaid.
 _VALUE_RATIO_SPECS = (
     ("window_xg90", "window_xg90_per_million"),

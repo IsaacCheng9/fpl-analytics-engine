@@ -2873,21 +2873,8 @@ def _pin_api_clock(monkeypatch: pytest.MonkeyPatch, pinned: datetime) -> None:
 @pytest.fixture
 def pinned_archive_season(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Serve 2026-27 with a snapshot-aligned clock and empty overrides."""
-    loaders = (
-        api._load_history,
-        api._load_fixtures,
-        api._load_fixture_snapshots,
-        api._load_player_snapshots,
-        api._load_season_fixture_snapshots,
-        api._load_season_player_snapshots,
-        api._load_teams,
-        api._load_events,
-        api._load_players_snapshot,
-    )
     monkeypatch.setattr(api, "_current_season", lambda: "2026-27")
-    for loader in loaders:
-        loader.cache_clear()
-    api._clear_live_bootstrap_cache()
+    api.clear_all_caches()
     _pin_api_clock(
         monkeypatch,
         _mid_season_clock(
@@ -2896,9 +2883,7 @@ def pinned_archive_season(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         ),
     )
     yield
-    api._clear_live_bootstrap_cache()
-    for loader in loaders:
-        loader.cache_clear()
+    api.clear_all_caches()
 
 
 @pytest.mark.usefixtures("pinned_archive_season")
@@ -2958,14 +2943,7 @@ def test_mid_season_clock_aligns_with_latest_gw_across_event_states() -> None:
 def test_default_snapshot_caches_validation_and_prior_rates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    api._cached_prior_rates.cache_clear()
-    api._cached_prior_defcon.cache_clear()
-    api._cached_defcon_probabilities.cache_clear()
-    api._cached_expected_points_horizons.cache_clear()
-    api._cached_form_validation.cache_clear()
-    api._cached_defcon_probability_validation.cache_clear()
-    api._cached_expected_points_validation.cache_clear()
-    api._cached_club_form_validation.cache_clear()
+    api.clear_all_caches()
 
     prior_calls = 0
     original_prior = api._prior_rates
@@ -5737,22 +5715,9 @@ def test_expected_points_validation_loads_archived_season_snapshots(
         schema=data.PLAYER_SNAPSHOT_SCHEMA,
     ).write_parquet(archived_dir / "player_snapshots.parquet")
 
-    caches = (
-        api._current_season,
-        api._load_history,
-        api._load_fixture_snapshots,
-        api._load_player_snapshots,
-        api._load_season_fixture_snapshots,
-        api._load_season_player_snapshots,
-        api._load_all_seasons,
-        api._cached_prior_rates,
-        api._cached_prior_defcon,
-        api._cached_expected_points_validation,
-    )
     monkeypatch.setattr(api, "DATA_ROOT", tmp_path)
     api.app.dependency_overrides.clear()
-    for fn in caches:
-        fn.cache_clear()
+    api.clear_all_caches()
     try:
         with TestClient(api.app) as default_client:
             without_snapshots = default_client.get(
@@ -5810,8 +5775,7 @@ def test_expected_points_validation_loads_archived_season_snapshots(
     finally:
         monkeypatch.undo()
         api.app.dependency_overrides.clear()
-        for fn in caches:
-            fn.cache_clear()
+        api.clear_all_caches()
 
 
 @pytest.mark.parametrize("season", ["2023-24", "2024-25"])
@@ -5887,14 +5851,7 @@ def test_historical_xpts_and_club_validation_work_without_defcon(
 def test_committed_2023_24_and_2024_25_archives_support_xpts_and_club_validation() -> (
     None
 ):
-    caches = (
-        api._cached_prior_rates,
-        api._cached_prior_defcon,
-        api._cached_expected_points_validation,
-        api._cached_club_form_validation,
-    )
-    for fn in caches:
-        fn.cache_clear()
+    api.clear_all_caches()
 
     with TestClient(api.app) as default_client:
         for expected_hits, season in enumerate(("2023-24", "2024-25"), start=1):
@@ -6719,19 +6676,7 @@ def test_default_app_serves_preseason_archive_with_empty_history(
         lambda: (_ for _ in ()).throw(requests.ConnectionError("offline")),
     )
     api.app.dependency_overrides.clear()
-    api._clear_live_bootstrap_cache()
-    caches = (
-        api._current_season,
-        api._load_history,
-        api._load_fixtures,
-        api._load_fixture_snapshots,
-        api._load_teams,
-        api._load_events,
-        api._load_players_snapshot,
-        api._load_all_seasons,
-    )
-    for fn in caches:
-        fn.cache_clear()
+    api.clear_all_caches()
     try:
         with TestClient(api.app) as preseason_client:
             root = preseason_client.get("/")
@@ -6743,9 +6688,7 @@ def test_default_app_serves_preseason_archive_with_empty_history(
             assert preseason_client.get("/players/form").status_code == 409
     finally:
         monkeypatch.undo()
-        api._clear_live_bootstrap_cache()
-        for fn in caches:
-            fn.cache_clear()
+        api.clear_all_caches()
 
 
 def test_form_expected_points_ignores_live_club_on_code_mismatch(
@@ -7056,35 +6999,6 @@ def test_form_expected_points_scales_doubtful_players_and_discounts_only_gw1(
     )
 
 
-def _clear_all_api_caches() -> None:
-    """Clear every cached data loader and derived model cache in ``api``."""
-    caches = (
-        api._current_season,
-        api._load_history,
-        api._load_fixtures,
-        api._load_fixture_snapshots,
-        api._load_player_snapshots,
-        api._load_season_fixture_snapshots,
-        api._load_season_player_snapshots,
-        api._load_teams,
-        api._load_season_teams,
-        api._load_events,
-        api._load_players_snapshot,
-        api._load_all_seasons,
-        api._cached_prior_rates,
-        api._cached_prior_defcon,
-        api._cached_expected_points_horizons,
-        api._cached_defcon_probabilities,
-        api._cached_form_validation,
-        api._cached_defcon_probability_validation,
-        api._cached_expected_points_validation,
-        api._cached_club_form_validation,
-    )
-    for cache in caches:
-        cache.cache_clear()
-    api._clear_live_bootstrap_cache()
-
-
 def _build_mid_season_archive(tmp_path: Path, *, max_gw: int = 12) -> Path:
     """Copy a deterministic GW1..``max_gw`` archive under ``tmp_path``."""
     shutil.copytree(Path("data/2025-26"), tmp_path / "2025-26")
@@ -7132,7 +7046,7 @@ def test_default_snapshot_caches_expected_points_horizons_with_exact_detail_pari
     archive_root = _build_mid_season_archive(tmp_path, max_gw=12)
     monkeypatch.setattr(api, "DATA_ROOT", archive_root)
     monkeypatch.setattr(api.fpl_client, "get_fpl_bootstrap_live", offline_bootstrap)
-    _clear_all_api_caches()
+    api.clear_all_caches()
 
     try:
         events = api._load_events()
@@ -7200,28 +7114,15 @@ def test_default_snapshot_caches_expected_points_horizons_with_exact_detail_pari
                 == hits_before_hist_detail + 1
             )
     finally:
-        _clear_all_api_caches()
+        api.clear_all_caches()
 
 
 def test_overridden_expected_points_requests_never_touch_data_root(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    loaders = (
-        api._current_season,
-        api._load_history,
-        api._load_fixtures,
-        api._load_fixture_snapshots,
-        api._load_player_snapshots,
-        api._load_teams,
-        api._load_events,
-        api._load_players_snapshot,
-        api._load_all_seasons,
-    )
     monkeypatch.setattr(api, "DATA_ROOT", tmp_path)
-    api._cached_expected_points_horizons.cache_clear()
-    for loader in loaders:
-        loader.cache_clear()
+    api.clear_all_caches()
 
     synthetic_history = _expected_points_history().with_columns(
         pl.lit("2026-27").alias("season"),
@@ -7266,9 +7167,7 @@ def test_overridden_expected_points_requests_never_touch_data_root(
         assert api._cached_expected_points_horizons.cache_info().currsize == 0
     finally:
         api.app.dependency_overrides.clear()
-        api._cached_expected_points_horizons.cache_clear()
-        for loader in loaders:
-            loader.cache_clear()
+        api.clear_all_caches()
 
 
 def test_concurrent_default_snapshot_requests_coalesce_expected_points_cache(
@@ -7281,7 +7180,7 @@ def test_concurrent_default_snapshot_requests_coalesce_expected_points_cache(
     archive_root = _build_mid_season_archive(tmp_path, max_gw=12)
     monkeypatch.setattr(api, "DATA_ROOT", archive_root)
     monkeypatch.setattr(api.fpl_client, "get_fpl_bootstrap_live", offline_bootstrap)
-    _clear_all_api_caches()
+    api.clear_all_caches()
 
     try:
         events = api._load_events()
@@ -7290,7 +7189,7 @@ def test_concurrent_default_snapshot_requests_coalesce_expected_points_cache(
 
         history = api._load_history()
         element = int(history.filter(pl.col("minutes") > 0)["element"][0])
-        _clear_all_api_caches()
+        api.clear_all_caches()
 
         paths = [
             "/players/form",
@@ -7332,7 +7231,7 @@ def test_concurrent_default_snapshot_requests_coalesce_expected_points_cache(
                 == baseline["expected_points_breakdown"]
             )
     finally:
-        _clear_all_api_caches()
+        api.clear_all_caches()
 
 
 def test_single_flight_lru_cache_wakes_waiters_on_leader_exception(
@@ -7668,7 +7567,7 @@ def test_default_snapshot_cache_separates_live_and_explicit_same_gw(
     archive_root = _build_mid_season_archive(tmp_path, max_gw=12)
     monkeypatch.setattr(api, "DATA_ROOT", archive_root)
     monkeypatch.setattr(api.fpl_client, "get_fpl_bootstrap_live", offline_bootstrap)
-    _clear_all_api_caches()
+    api.clear_all_caches()
 
     try:
         events = api._load_events()
@@ -7709,7 +7608,7 @@ def test_default_snapshot_cache_separates_live_and_explicit_same_gw(
             assert api._cached_expected_points_horizons.cache_info().misses == 2
             assert api._cached_expected_points_horizons.cache_info().hits == 2
     finally:
-        _clear_all_api_caches()
+        api.clear_all_caches()
 
 
 @pytest.mark.parametrize("missing_mode", ["absent", "null_fields"])
@@ -7908,7 +7807,7 @@ def test_default_snapshot_cache_retains_unfiltered_xpts_on_partial_bootstrap(
 
     monkeypatch.setattr(api, "DATA_ROOT", archive_root)
     monkeypatch.setattr(api.fpl_client, "get_fpl_bootstrap_live", offline_bootstrap)
-    _clear_all_api_caches()
+    api.clear_all_caches()
 
     try:
         events = api._load_events()
@@ -7969,4 +7868,4 @@ def test_default_snapshot_cache_retains_unfiltered_xpts_on_partial_bootstrap(
                 > hist_form[avail_el]["expected_points_5gw"]
             )
     finally:
-        _clear_all_api_caches()
+        api.clear_all_caches()
