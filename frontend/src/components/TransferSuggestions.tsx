@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronUp } from "lucide-react";
-import { useId, useMemo, useState } from "react";
+import { useDeferredValue, useId, useMemo, useState } from "react";
 import type {
 	CurrentPlayerContext,
 	FormPlayer,
@@ -113,39 +113,10 @@ export function TransferSuggestions({
 			? minutesOverrides
 			: undefined;
 
-	const baseline = useMemo(() => {
-		if (!isOpen || isDisabled) {
-			return null;
-		}
-		return compareTransferScenarios({
-			squadRows,
-			transfers: [],
-			bank,
-			freeTransfers,
-			nextGw,
-			chip,
-			horizon,
-			minutesOverrides: activeMinutesOverrides,
-			isLiveAvailabilityDiscounted,
-		});
-	}, [
-		isOpen,
-		isDisabled,
-		squadRows,
-		bank,
-		freeTransfers,
-		nextGw,
-		chip,
-		horizon,
-		activeMinutesOverrides,
-		isLiveAvailabilityDiscounted,
-	]);
-
-	const suggestions = useMemo(() => {
-		if (!isOpen || isDisabled) {
-			return [];
-		}
-		return suggestTransfers({
+	// Defer heavy suggestion recomputation so typing in bank, selling price, or
+	// xMins inputs echoes immediately without waiting on 2-transfer search.
+	const searchInputs = useMemo(
+		() => ({
 			squadRows,
 			currentPlayers,
 			formPlayers,
@@ -158,23 +129,49 @@ export function TransferSuggestions({
 			sellingPriceOverrides,
 			minutesOverrides: activeMinutesOverrides,
 			isLiveAvailabilityDiscounted,
+		}),
+		[
+			squadRows,
+			currentPlayers,
+			formPlayers,
+			bank,
+			freeTransfers,
+			nextGw,
+			chip,
+			horizon,
+			transferCount,
+			sellingPriceOverrides,
+			activeMinutesOverrides,
+			isLiveAvailabilityDiscounted,
+		],
+	);
+	const deferredSearchInputs = useDeferredValue(searchInputs);
+	const isUpdatingSuggestions = isOpen && deferredSearchInputs !== searchInputs;
+
+	const baseline = useMemo(() => {
+		if (!isOpen || isDisabled) {
+			return null;
+		}
+		return compareTransferScenarios({
+			squadRows: deferredSearchInputs.squadRows,
+			transfers: [],
+			bank: deferredSearchInputs.bank,
+			freeTransfers: deferredSearchInputs.freeTransfers,
+			nextGw: deferredSearchInputs.nextGw,
+			chip: deferredSearchInputs.chip,
+			horizon: deferredSearchInputs.horizon,
+			minutesOverrides: deferredSearchInputs.minutesOverrides,
+			isLiveAvailabilityDiscounted:
+				deferredSearchInputs.isLiveAvailabilityDiscounted,
 		});
-	}, [
-		isOpen,
-		isDisabled,
-		squadRows,
-		currentPlayers,
-		formPlayers,
-		bank,
-		freeTransfers,
-		nextGw,
-		chip,
-		horizon,
-		transferCount,
-		sellingPriceOverrides,
-		activeMinutesOverrides,
-		isLiveAvailabilityDiscounted,
-	]);
+	}, [isOpen, isDisabled, deferredSearchInputs]);
+
+	const suggestions = useMemo(() => {
+		if (!isOpen || isDisabled) {
+			return [];
+		}
+		return suggestTransfers(deferredSearchInputs);
+	}, [isOpen, isDisabled, deferredSearchInputs]);
 
 	if (isDisabled) {
 		return null;
@@ -233,7 +230,11 @@ export function TransferSuggestions({
 			</div>
 
 			{isOpen ? (
-				<div id={panelId} className="mt-2.5 space-y-2.5">
+				<div
+					id={panelId}
+					aria-busy={isUpdatingSuggestions || undefined}
+					className={`mt-2.5 space-y-2.5${isUpdatingSuggestions ? " opacity-60 transition-opacity" : ""}`}
+				>
 					<fieldset className="flex flex-wrap items-center gap-1.5">
 						<legend className="sr-only">Suggestion Transfer Count</legend>
 						{TRANSFER_COUNT_OPTIONS.map(({ count, label }) => {
