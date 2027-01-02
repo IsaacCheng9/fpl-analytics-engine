@@ -433,11 +433,14 @@ test("hides point-in-time table filters on the research tab", async () => {
 	expect(
 		screen.queryByRole("button", { name: /As Of GW 20/ }),
 	).not.toBeInTheDocument();
+	expect(screen.queryByText(/^GW \d+$/)).not.toBeInTheDocument();
 	await waitFor(() => {
 		expect(
 			new URLSearchParams(window.location.search).get("as_of_gw"),
 		).toBeNull();
 	});
+	fireEvent.click(screen.getByRole("tab", { name: "Attacking Form" }));
+	expect(await screen.findByText("GW 20")).toBeInTheDocument();
 });
 
 test("renders the Club Form tab with team-level context", async () => {
@@ -885,4 +888,41 @@ test("keeps the table sort in the URL and clears it when switching tabs", async 
 		);
 	});
 	expect(firstPlayer()).toHaveTextContent("Haaland");
+});
+
+test("clears stale sort when switching Attacking Form lenses drops the sorted column", async () => {
+	render(withProviders(<App />));
+	await screen.findByText("Haaland");
+
+	fireEvent.click(screen.getByRole("button", { name: "Deep Rates" }));
+	fireEvent.click(
+		within(screen.getByRole("table")).getByRole("button", {
+			name: /^Window xGI Per 90/,
+		}),
+	);
+	await waitFor(() => {
+		expect(new URLSearchParams(window.location.search).get("sort")).toBe(
+			"window_xgi90:desc",
+		);
+	});
+
+	fireEvent.click(screen.getByRole("button", { name: "Overview" }));
+	await waitFor(() => {
+		expect(new URLSearchParams(window.location.search).get("sort")).toBeNull();
+	});
+
+	// Sorting by a column present in both lenses is preserved across lens switches.
+	fireEvent.click(screen.getByRole("button", { name: "Deep Rates" }));
+	fireEvent.click(
+		within(screen.getByRole("table")).getByRole("button", { name: /^Price/ }),
+	);
+	await waitFor(() => {
+		expect(new URLSearchParams(window.location.search).get("sort")).toBe(
+			"price:desc",
+		);
+	});
+	fireEvent.click(screen.getByRole("button", { name: "Overview" }));
+	expect(new URLSearchParams(window.location.search).get("sort")).toBe(
+		"price:desc",
+	);
 });

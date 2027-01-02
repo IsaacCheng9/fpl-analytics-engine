@@ -84,4 +84,12 @@ describe("InfoTooltip", () => {
 		expect(trigger.textContent).toBe("");
 		expect(trigger.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
 	});
+
+	test("clamps tooltip maxWidth to the viewport minus horizontal margin", () => {
+		render(<InfoTooltip text="Wide note" maxWidthPx={360} />);
+		fireEvent.click(screen.getByRole("button", { name: "Show explanation" }));
+		expect(screen.getByRole("tooltip").style.maxWidth).toBe(
+			"min(360px, calc(100vw - 16px))",
+		);
+	});
 });

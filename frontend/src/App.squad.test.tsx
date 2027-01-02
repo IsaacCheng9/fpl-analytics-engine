@@ -1464,6 +1464,41 @@ test("keeps the My Squad import prompt and form visible while typing until impor
 	});
 });
 
+test("refocuses FPL Team ID on repeat My Squad clicks and opens My Squad after prompt-driven import", async () => {
+	render(withProviders(<App />));
+	await screen.findByText("Haaland");
+
+	const mySquadTab = screen.getByRole("tab", { name: "My Squad" });
+	const teamInput = screen.getByLabelText("FPL Team ID");
+	const playerSearch = screen.getByPlaceholderText("e.g. Saka");
+
+	fireEvent.click(mySquadTab);
+	expect(teamInput).toHaveFocus();
+
+	// Moving focus elsewhere and clicking My Squad again re-focuses FPL Team ID.
+	playerSearch.focus();
+	expect(playerSearch).toHaveFocus();
+	fireEvent.click(mySquadTab);
+	expect(teamInput).toHaveFocus();
+
+	// Importing while the My Squad prompt is active opens My Squad directly.
+	fireEvent.change(teamInput, { target: { value: "123" } });
+	fireEvent.click(screen.getByRole("button", { name: "Import" }));
+
+	expect(
+		await screen.findByText("Next-GW Squad Inspection"),
+	).toBeInTheDocument();
+	expect(screen.getByRole("tab", { name: "My Squad (2)" })).toHaveAttribute(
+		"aria-selected",
+		"true",
+	);
+	await waitFor(() => {
+		const params = new URLSearchParams(window.location.search);
+		expect(params.get("fpl_team")).toBe("123");
+		expect(params.get("squad_view")).toBe("1");
+	});
+});
+
 test("hides Attacking Form presets while My Squad view is active", async () => {
 	window.history.replaceState(null, "", "/?fpl_team=123&squad_view=1");
 	render(withProviders(<App />));

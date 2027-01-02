@@ -9,6 +9,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { buildFormColumns, computeRanges, FORM_HEAT_KEYS } from "./columns";
 import { ActiveFilterChips } from "./components/ActiveFilterChips";
 import { DashboardFilterBar } from "./components/DashboardFilterBar";
 import { DashboardHeader } from "./components/DashboardHeader";
@@ -106,6 +107,7 @@ export default function App() {
 		() => !readStoredScatterCollapsedPreference(),
 	);
 	const [promptTeamImport, setPromptTeamImport] = useState(false);
+	const [teamImportFocusNonce, setTeamImportFocusNonce] = useState(0);
 	const [fplTeamResetKey, setFplTeamResetKey] = useState(0);
 	const fplTeamInputRef = useRef<HTMLInputElement>(null);
 	const resetReplacementRef = useRef<() => void>(() => {});
@@ -237,10 +239,10 @@ export default function App() {
 	}, [fplTeamId, promptTeamImport]);
 
 	useEffect(() => {
-		if (promptTeamImport && isPlayerTab(tab)) {
+		if (promptTeamImport && teamImportFocusNonce > 0 && isPlayerTab(tab)) {
 			fplTeamInputRef.current?.focus();
 		}
-	}, [promptTeamImport, tab]);
+	}, [promptTeamImport, teamImportFocusNonce, tab]);
 
 	useEffect(() => {
 		if (fplTeamId === null && ownershipFilter !== "all") {
@@ -374,12 +376,16 @@ export default function App() {
 		if (!Number.isInteger(parsed) || parsed <= 0) {
 			return;
 		}
+		const openSquadView = promptTeamImport;
 		if (parsed !== fplTeamId) {
 			setOwnershipFilter(DEFAULT_OWNERSHIP_FILTER);
-			setShowSquadView(DEFAULT_SHOW_SQUAD_VIEW);
+			setShowSquadView(openSquadView);
 			setSquadBank(DEFAULT_SQUAD_BANK);
 			clearReplacingPlayer();
+		} else if (openSquadView) {
+			setShowSquadView(true);
 		}
+		setPromptTeamImport(false);
 		setFplTeamId(parsed);
 	}
 
@@ -462,6 +468,7 @@ export default function App() {
 			setSort(null);
 		}
 		setPromptTeamImport(true);
+		setTeamImportFocusNonce((current) => current + 1);
 	}
 
 	const toggleShortlist = useCallback(
@@ -476,15 +483,31 @@ export default function App() {
 	);
 
 	function handleSelectFormLens(nextLens: FormTableLens) {
+		const nextActuals =
+			nextLens === "actuals"
+				? Object.values(actualComparisons).some(Boolean)
+					? actualComparisons
+					: { goals: true, assists: true }
+				: { ...DEFAULT_ACTUAL_COMPARISONS };
 		setFormLens(nextLens);
-		if (nextLens === "actuals") {
-			setActualComparisons((current) =>
-				Object.values(current).some(Boolean)
-					? current
-					: { goals: true, assists: true },
+		setActualComparisons(nextActuals);
+		const activeSortId = sortingFromParam(sort)[0]?.id;
+		if (activeSortId !== undefined) {
+			const nextColumns = buildFormColumns(
+				computeRanges([], FORM_HEAT_KEYS),
+				attackingMetrics,
+				undefined,
+				nextActuals,
+				nextLens,
 			);
-		} else {
-			setActualComparisons({ ...DEFAULT_ACTUAL_COMPARISONS });
+			const hasSortColumn = nextColumns.some(
+				(column) =>
+					column.id === activeSortId ||
+					("accessorKey" in column && column.accessorKey === activeSortId),
+			);
+			if (!hasSortColumn) {
+				setSort(null);
+			}
 		}
 	}
 

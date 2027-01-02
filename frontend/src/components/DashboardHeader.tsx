@@ -75,20 +75,22 @@ export function DashboardHeader({
 				</div>
 
 				<div className="flex shrink-0 items-center gap-2 xl:order-3">
-					<span
-						title={
-							isHistorical
-								? `Viewing point-in-time snapshot as of GW ${displayedGw} (no look-ahead)`
-								: `Latest point-in-time snapshot: GW ${displayedGw}`
-						}
-						className={`inline-flex shrink-0 items-center rounded-md border px-2 py-1 font-medium text-xs tabular-nums ${
-							isHistorical
-								? "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/60 dark:text-amber-200"
-								: "border-zinc-200 bg-white text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"
-						}`}
-					>
-						GW {displayedGw}
-					</span>
+					{tab !== "evidence" ? (
+						<span
+							title={
+								isHistorical
+									? `Viewing point-in-time snapshot as of GW ${displayedGw} (no look-ahead)`
+									: `Latest point-in-time snapshot: GW ${displayedGw}`
+							}
+							className={`inline-flex shrink-0 items-center rounded-md border px-2 py-1 font-medium text-xs tabular-nums ${
+								isHistorical
+									? "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/60 dark:text-amber-200"
+									: "border-zinc-200 bg-white text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"
+							}`}
+						>
+							GW {displayedGw}
+						</span>
+					) : null}
 
 					{fplTeamId !== null ? (
 						teamImportError ? (

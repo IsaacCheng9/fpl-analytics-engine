@@ -123,7 +123,7 @@ export function InfoTooltip({
 						style={{
 							top: pos.top,
 							left: pos.left,
-							maxWidth: `${maxWidthPx}px`,
+							maxWidth: `min(${maxWidthPx}px, calc(100vw - 16px))`,
 						}}
 					>
 						{text}
