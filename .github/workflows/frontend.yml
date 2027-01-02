@@ -5,6 +5,7 @@ permissions:
 
 on:
   push:
+    branches: [main]
     paths:
       - "frontend/**"
       - "src/fpl_analytics_engine/**"
@@ -23,6 +24,10 @@ on:
       - ".python-version"
       - ".github/workflows/frontend.yml"
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   frontend:
@@ -51,6 +56,9 @@ jobs:
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      # Keep Playwright's `uv run --locked python` webServer from reinstalling dev tools.
+      UV_NO_DEV: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -59,8 +67,8 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Install Python dependencies
-        run: uv sync --locked
+      - name: Install Python runtime dependencies
+        run: uv sync --locked --no-dev
 
       - name: Install bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -71,11 +79,27 @@ jobs:
 
       - name: Build frontend bundle
         working-directory: frontend
-        run: bun run build
+        # Type checking (`tsc -b`) already runs in the parallel frontend job.
+        run: bunx vite build
+
+      - name: Read Playwright version from bun.lock
+        id: playwright-version
+        run: |
+          version=$(bun -e 'const text = await Bun.file("frontend/bun.lock").text(); const match = text.match(/"playwright-core":\s*\["playwright-core@([^"]+)"/); if (!match) throw new Error("playwright-core version not found in frontend/bun.lock"); console.log(match[1]);')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright Chromium
+        id: playwright-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-chromium-shell-${{ steps.playwright-version.outputs.version }}
 
       - name: Install Playwright Chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
         working-directory: frontend
-        run: bunx playwright install --with-deps chromium
+        # GitHub's Ubuntu runners preinstall Chromium's shared libs; skipping --with-deps avoids apt font bloat.
+        run: bunx playwright install --only-shell chromium
 
       - name: Run Playwright E2E smoke tests
         working-directory: frontend

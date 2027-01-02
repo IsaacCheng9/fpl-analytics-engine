@@ -17,6 +17,12 @@ from fpl_analytics_engine import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _skip_archive_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Skip politeness delays between mocked per-player fetches."""
+    monkeypatch.setattr(archive.time, "sleep", lambda _seconds: None)
+
+
 def _element(id_: int, **overrides: object) -> dict:
     """Build a bootstrap player with string decimals, as FPL sends them."""
     return {
@@ -267,8 +273,6 @@ def test_archive_season_writes_parquet_files(
     monkeypatch.setattr(
         app, "get_player_history", lambda element_id: histories[element_id]
     )
-    # Skip the real politeness delay between requests.
-    monkeypatch.setattr(archive.time, "sleep", lambda _seconds: None)
 
     paths = archive.archive_season(tmp_path, enrich=False)
 
@@ -303,7 +307,6 @@ def test_archive_season_respects_limit(
     monkeypatch.setattr(app, "get_fpl_data", lambda: bootstrap)
     monkeypatch.setattr(app, "get_fixtures", _fixtures)
     monkeypatch.setattr(app, "get_player_history", fake_history)
-    monkeypatch.setattr(archive.time, "sleep", lambda _seconds: None)
 
     archive.archive_season(tmp_path, limit=2, enrich=False)
 
@@ -323,7 +326,6 @@ def test_archive_season_builds_enriched_snapshot(
     monkeypatch.setattr(
         app, "get_player_history", lambda element_id: histories[element_id]
     )
-    monkeypatch.setattr(archive.time, "sleep", lambda _seconds: None)
 
     paths = archive.archive_season(tmp_path)
 
@@ -351,7 +353,6 @@ def test_archive_season_excludes_current_gameweek_placeholders(
     monkeypatch.setattr(
         app, "get_player_history", lambda element_id: histories[element_id]
     )
-    monkeypatch.setattr(archive.time, "sleep", lambda _seconds: None)
 
     paths = archive.archive_season(tmp_path, bootstrap=bootstrap)
 
@@ -378,7 +379,6 @@ def test_archive_season_skips_enriched_on_early_season_cold_start(
     monkeypatch.setattr(app, "get_fpl_data", lambda: bootstrap)
     monkeypatch.setattr(app, "get_fixtures", _fixtures)
     monkeypatch.setattr(app, "get_player_history", fake_history)
-    monkeypatch.setattr(archive.time, "sleep", lambda _seconds: None)
 
     paths = archive.archive_season(tmp_path)
 
@@ -409,7 +409,6 @@ def test_ingest_current_season_targets_detected_season_dir(
     monkeypatch.setattr(
         app, "get_player_history", lambda element_id: histories[element_id]
     )
-    monkeypatch.setattr(archive.time, "sleep", lambda _seconds: None)
 
     season, paths = archive.ingest_current_season(data_root=tmp_path)
 
@@ -531,7 +530,6 @@ def test_archive_season_records_immutable_per_gw_fixture_snapshots(
 
     monkeypatch.setattr(app, "get_fixtures", lambda: gw1_fixtures)
     monkeypatch.setattr(app, "get_player_history", lambda _id: [_history_row(1, 12)])
-    monkeypatch.setattr(archive.time, "sleep", lambda _seconds: None)
 
     paths_gw1 = archive.archive_season(tmp_path, bootstrap=bootstrap)
     assert "fixture_snapshots" in paths_gw1
@@ -757,7 +755,6 @@ def test_archive_rejects_truncated_fixture_feed_against_prior_snapshot(
     ]
     monkeypatch.setattr(app, "get_fixtures", lambda: full_fixtures)
     monkeypatch.setattr(app, "get_player_history", lambda _eid: [_history_row(1, 12)])
-    monkeypatch.setattr(archive.time, "sleep", lambda _seconds: None)
     archive.archive_season(tmp_path, bootstrap=bootstrap)
     before = data.load_fixture_snapshots(tmp_path)
     assert before["id"].sort().to_list() == [1, 2, 3]
@@ -788,7 +785,6 @@ def player_archive(monkeypatch: pytest.MonkeyPatch) -> dict:
     """Serve a GW1 bootstrap whose players tests can revise."""
     monkeypatch.setattr(app, "get_fixtures", _fixtures)
     monkeypatch.setattr(app, "get_player_history", lambda _id: [_history_row(1, 12)])
-    monkeypatch.setattr(archive.time, "sleep", lambda _seconds: None)
     return _enrichable_bootstrap()
 
 
@@ -1083,7 +1079,6 @@ def test_needs_season_refresh_detects_new_finalised_gameweek(
         "events": preseason_events,
     }
     monkeypatch.setattr(app, "get_fixtures", _fixtures)
-    monkeypatch.setattr(archive.time, "sleep", lambda _seconds: None)
     archive.archive_season(tmp_path / "2027-28", bootstrap=bootstrap)
 
     # GW1 finishes and is data-checked -> stale=True.
