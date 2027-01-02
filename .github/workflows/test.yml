@@ -14,6 +14,7 @@ on:
       - "uv.lock"
       - ".python-version"
       - "frontend/src/api.ts"
+      - "frontend/src/test/dgwNullFdrContext.json"
       - ".github/workflows/test.yml"
   pull_request:
     paths:
@@ -24,6 +25,7 @@ on:
       - "uv.lock"
       - ".python-version"
       - "frontend/src/api.ts"
+      - "frontend/src/test/dgwNullFdrContext.json"
       - ".github/workflows/test.yml"
   workflow_dispatch:
 
