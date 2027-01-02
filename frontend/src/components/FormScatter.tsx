@@ -183,10 +183,7 @@ export const FormScatter = memo(function FormScatter({
 	}
 
 	return (
-		<ErrorBoundary
-			resetKey={`${mode}-${xptsHorizon}`}
-			title="Unable to load Attacking Form Chart"
-		>
+		<ErrorBoundary title="Unable to load Attacking Form Chart">
 			<Suspense
 				fallback={
 					<section
