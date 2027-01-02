@@ -72,6 +72,19 @@ EXPECTED_STATS = {
     "xgi": "expected_goal_involvements",
     "xgc": "expected_goals_conceded",
 }
+_BACKTEST_FORM_SCHEMA = {
+    "as_of_gw": pl.Int32,
+    "element": pl.Int64,
+    **{signal: pl.Float64 for signal in VALIDATION_SIGNALS},
+    "window_minutes": pl.Int64,
+    "projected_minutes": pl.Float64,
+    "window_mpg": pl.Float64,
+    "season_mpg": pl.Float64,
+    "future_xgi": pl.Float64,
+    "future_xgi_minutes": pl.Float64,
+    "future_mpg": pl.Float64,
+    "future_points": pl.Int64,
+}
 
 
 def recency_blend_expr(expr: pl.Expr) -> pl.Expr:
@@ -888,10 +901,14 @@ def backtest_form_signals(
         for col in ("element", "round", "kickoff_time", "fixture")
         if col in history.columns
     ]
-    ordered = history.with_columns(
-        pl.col("element").cast(pl.Int64),
-        pl.col("round").cast(pl.Int64),
-    ).sort(sort_cols)
+    ordered = (
+        history.filter(pl.col("round").is_not_null())
+        .with_columns(
+            pl.col("element").cast(pl.Int64),
+            pl.col("round").cast(pl.Int64),
+        )
+        .sort(sort_cols)
+    )
 
     xgi_avail = _covered(ordered) & pl.col("expected_goal_involvements").is_not_null()
     has_code = "code" in ordered.columns
@@ -992,7 +1009,7 @@ def backtest_form_signals(
         .drop("round")
     )
     if panel.is_empty():
-        return pl.DataFrame()
+        return pl.DataFrame(schema=_BACKTEST_FORM_SCHEMA)
 
     # Exact integer cumulative lookup for trailing window and forward horizon.
     cum_lookup = per_round.select(

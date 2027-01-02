@@ -1310,3 +1310,20 @@ def test_backtest_expected_points_retains_player_with_null_minutes_covered_row()
         assert row[0]["projected_xgi"] == pytest.approx(
             ref_form["projected_xgi"], rel=1e-12, abs=1e-12
         )
+
+
+def test_fenwick_pair_accuracy_handles_float_points_and_non_finite_signals() -> None:
+    """Verify float points are not truncated and inf/NaN signals are excluded."""
+    ranked = pl.DataFrame(
+        {
+            "as_of_gw": [1, 1, 1, 1],
+            "position": ["DEF", "FWD", "DEF", "MID"],
+            "points": [1.2, 1.8, 5.0, 2.0],
+            "signal": [1.0, 2.0, float("inf"), float("nan")],
+        }
+    )
+    # Only the finite (DEF 1.2, signal 1.0) vs (FWD 1.8, signal 2.0) pair counts;
+    # truncating points to int would collapse 1.2 and 1.8 into a tie and yield None.
+    assert expected_points._defender_attacker_pair_accuracy(ranked) == pytest.approx(
+        1.0
+    )

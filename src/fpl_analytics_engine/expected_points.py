@@ -5,7 +5,6 @@ goals, assists, minutes, clean sheets, goals conceded, DefCon, bonus and saves,
 then summed. A blank therefore scores zero and a double counts both matches.
 """
 
-import math
 from functools import reduce
 from operator import add
 from typing import cast
@@ -1411,18 +1410,14 @@ def _defender_attacker_pair_accuracy(ranked: pl.DataFrame) -> float | None:
     filtered = ranked.filter(
         pl.col("position").is_in(["DEF", "MID", "FWD"])
         & pl.col("points").is_not_null()
-        & pl.col("signal").is_not_null()
-        & pl.col("signal").is_not_nan()
+        & pl.col("signal").is_finite()
     ).select("as_of_gw", "position", "points", "signal")
     if filtered.is_empty():
         return None
 
-    by_gw: dict[int, list[tuple[int, float, bool]]] = {}
+    by_gw: dict[int, list[tuple[float, float, bool]]] = {}
     for gw, pos, pts, sig in filtered.iter_rows():
-        sig_f = float(sig)
-        if math.isnan(sig_f):
-            continue
-        by_gw.setdefault(int(gw), []).append((int(pts), sig_f, pos == "DEF"))
+        by_gw.setdefault(int(gw), []).append((float(pts), float(sig), pos == "DEF"))
 
     total_pairs = 0
     twice_correct = 0

@@ -14,6 +14,7 @@ games up to and including ``as_of_gw`` inform either the prior or the player.
 """
 
 import math
+import sys
 from typing import cast
 
 import polars as pl
@@ -570,8 +571,9 @@ def _negbin_at_least(threshold: int, shape: float, prob: float) -> float:
 
     Sum the PMF over 0..threshold-1 via the exact recurrence
     ``pmf[k] = pmf[k - 1] * (shape + k - 1) / k * (1 - prob)`` without SciPy,
-    falling back to log-gamma only if ``pmf[0]`` underflows to zero. Treat zero
-    shape or unit success probability as a point mass at zero.
+    falling back to log-gamma if ``pmf[0]`` underflows below normal range
+    (``sys.float_info.min``). Treat zero shape or unit success probability as a
+    point mass at zero.
     """
     if threshold <= 0:
         return 1.0
@@ -583,7 +585,7 @@ def _negbin_at_least(threshold: int, shape: float, prob: float) -> float:
     q = 1.0 - prob
     log_prob = math.log(prob)
     pmf = math.exp(shape * log_prob)
-    if pmf == 0.0:
+    if pmf < sys.float_info.min:
         log_complement = math.log1p(-prob)
         lgamma_shape = math.lgamma(shape)
         cdf = 0.0
@@ -612,11 +614,6 @@ def _prob_bin_index(prob: float, bins: int) -> int:
     if bucket >= bins:
         return bins - 1
     return bucket
-
-
-def _probability_bin(prob: str, bins: int) -> pl.Expr:
-    """Return an expression that maps a probability column to a bucket."""
-    return (pl.col(prob) * bins).floor().clip(0, bins - 1).cast(pl.Int64)
 
 
 def _gamma_position_priors(
@@ -842,55 +839,6 @@ def defcon_count_probabilities(
             "was_home": pl.Boolean,
             "as_of_gw": pl.Int64,
         },
-    )
-
-
-def _apply_count_calibration(
-    predictions: pl.DataFrame,
-    calibration_rows: pl.DataFrame,
-    bins: int,
-    prior_strength: float,
-) -> pl.DataFrame:
-    """Calibrate count probabilities from prior prediction buckets.
-
-    The raw count model is sharp but overconfident. For each probability bucket,
-    prior scored appearances provide an observed hit rate, counting each
-    double-gameweek fixture separately. Each current prediction is then shrunk
-    toward that bucket outcome, using its own raw count probability as the
-    prior mean so unseen buckets degrade gracefully.
-    """
-    if predictions.is_empty():
-        return predictions
-
-    if calibration_rows.is_empty():
-        return predictions.with_columns(pl.col("count_prob").alias("prob"))
-
-    calibration = (
-        calibration_rows.with_columns(
-            _probability_bin("count_prob", bins).alias("calibration_bin")
-        )
-        .group_by("calibration_bin", maintain_order=True)
-        .agg(
-            pl.len().alias("calibration_n"),
-            pl.col("hit").sum().alias("calibration_hits"),
-        )
-    )
-    return (
-        predictions.with_columns(
-            _probability_bin("count_prob", bins).alias("calibration_bin")
-        )
-        .join(calibration, on="calibration_bin", how="left")
-        .with_columns(
-            pl.col("calibration_n").fill_null(0),
-            pl.col("calibration_hits").fill_null(0),
-        )
-        .with_columns(
-            (
-                (pl.col("calibration_hits") + prior_strength * pl.col("count_prob"))
-                / (pl.col("calibration_n") + prior_strength)
-            ).alias("prob")
-        )
-        .drop("calibration_bin", "calibration_n", "calibration_hits")
     )
 
 

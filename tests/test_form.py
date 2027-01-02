@@ -1618,3 +1618,31 @@ def test_backtest_form_signals_2025_26_summary_matches_expected() -> None:
     assert by_signal["delta_xgi90"]["top_future_points"] == pytest.approx(
         10.620689655172415, abs=1e-12
     )
+
+
+def test_backtest_form_signals_ignores_null_round_rows() -> None:
+    """Verify null round rows are filtered out before backtesting."""
+    rows = [_game(1, r, xgi=0.1 * (r % 4 + 1), points=r) for r in range(1, 12)]
+    clean = _frame(rows)
+    null_row = pl.DataFrame(
+        [{**_game(1, 1, xgi=5.0, points=50), "round": None}],
+        schema_overrides={"round": pl.Int64, "defcon_hit": pl.Boolean},
+    )
+    with_null = pl.concat([clean, null_row], how="vertical")
+
+    expected = form.backtest_form_signals(clean, window=5, horizon=2)
+    actual = form.backtest_form_signals(with_null, window=5, horizon=2)
+
+    assert not expected.is_empty()
+    assert_frame_equal(actual, expected, check_exact=True)
+
+
+def test_backtest_form_signals_returns_typed_empty_schema() -> None:
+    """Verify empty qualifying panel preserves the 16-column backtest schema."""
+    # Only goalkeepers play, so no outfield player qualifies.
+    rows = [_game(1, r, position="GK", minutes=90, xgi=0.0) for r in range(1, 12)]
+    scored = form.backtest_form_signals(_frame(rows), window=5, horizon=2)
+
+    assert scored.is_empty()
+    assert len(scored.columns) == 16
+    assert dict(scored.schema) == form._BACKTEST_FORM_SCHEMA

@@ -240,24 +240,67 @@ def test_count_model_rewards_higher_contribution_counts() -> None:
 
 
 def test_count_calibration_shrinks_overconfident_bucket() -> None:
-    predictions = pl.DataFrame(
-        {
-            "element": [1],
-            "count_prob": [0.8],
-        }
+    state = defcon._DefconReplayState(
+        _frame([]),
+        max_state_gw=0,
+        min_minutes=1,
+        prior_strength=defcon.DEFAULT_PRIOR_STRENGTH,
+        empirical_bayes=True,
+        min_games_for_prior=3,
+        prior=None,
     )
-    calibration_rows = pl.DataFrame(
-        {
-            "count_prob": [0.81, 0.82, 0.83, 0.84],
-            "hit": [0.0, 0.0, 0.0, 0.0],
-        }
-    )
+    bucket = defcon._prob_bin_index(0.8, bins=10)
+    state.bin_counts[bucket] = 4
+    state.bin_hits[bucket] = 0.0
 
-    calibrated = defcon._apply_count_calibration(
-        predictions, calibration_rows, bins=10, prior_strength=1
-    )
+    calibrated_prob = state.calibrate(0.8, bins=10, calibration_prior_strength=1.0)
+    assert calibrated_prob == pytest.approx((0.0 + 1.0 * 0.8) / (4 + 1.0))
+    assert calibrated_prob < 0.8
 
-    assert calibrated["prob"][0] < predictions["count_prob"][0]
+    # End-to-end check: player with high early counts who then misses shrinks
+    # their calibrated probability below the raw count probability.
+    rows = [
+        _count_game(1, 1, count=20),
+        _count_game(1, 2, count=20),
+        _count_game(1, 3, count=0),
+        _count_game(1, 4, count=0),
+        _count_game(1, 5, count=20),
+    ]
+    frame = pl.DataFrame(rows, schema_overrides={"defcon_hit": pl.Boolean})
+    table = defcon.calibrated_defcon_count_probabilities(
+        frame,
+        as_of_gw=5,
+        calibration_bins=1,
+        calibration_prior_strength=1.0,
+    )
+    row = table.filter(pl.col("element") == 1).to_dicts()[0]
+    assert row["prob"] < row["count_prob"]
+
+
+def test_negbin_at_least_subnormal_pmf0_matches_exact_log_gamma() -> None:
+    shape = 1042.0
+    prob = 0.49
+    threshold = 1085
+    pmf0 = math.exp(shape * math.log(prob))
+    assert 0.0 < pmf0 < sys.float_info.min
+
+    log_prob = math.log(prob)
+    log_comp = math.log1p(-prob)
+    lg_shape = math.lgamma(shape)
+    exact_cdf = sum(
+        math.exp(
+            math.lgamma(k + shape)
+            - lg_shape
+            - math.lgamma(k + 1)
+            + shape * log_prob
+            + k * log_comp
+        )
+        for k in range(threshold)
+    )
+    expected = max(0.0, 1.0 - exact_cdf)
+
+    actual = defcon._negbin_at_least(threshold, shape, prob)
+    assert actual == pytest.approx(expected, rel=0.0, abs=1e-15)
 
 
 def test_backtest_count_probabilities_returns_calibrated_model() -> None:
@@ -1120,13 +1163,8 @@ def test_min_minutes_zero_excludes_zero_minute_players_on_real_snapshots(
     assert_frame_equal(cal_0.sort("element"), cal_1.sort("element"), check_exact=True)
     assert set(cal_0["element"].to_list()).isdisjoint(zero_minute_outfield_26)
 
-    bt_slice = range(1, min(latest_gw, 10))
-    bt_0 = defcon.backtest_defcon_count_probabilities(
-        h26, bt_slice, min_minutes=0, prior=prior_0
-    )
-    bt_1 = defcon.backtest_defcon_count_probabilities(
-        h26, bt_slice, min_minutes=1, prior=prior_1
-    )
+    bt_0 = defcon.backtest_defcon_count_probabilities(h26, min_minutes=0, prior=prior_0)
+    bt_1 = defcon.backtest_defcon_count_probabilities(h26, min_minutes=1, prior=prior_1)
     assert_frame_equal(
         bt_0.sort("as_of_gw", "element", "was_home", "hit"),
         bt_1.sort("as_of_gw", "element", "was_home", "hit"),
@@ -1149,11 +1187,9 @@ def test_backtest_real_snapshots_improve_2026_27_and_preserve_2025_26(
 
     prior_24 = defcon.prior_season_defcon(h24, min_minutes=60)
     assert prior_24.is_empty()
-    base_25 = defcon.backtest_defcon_count_probabilities(
-        h25, range(1, 13), min_minutes=60
-    )
+    base_25 = defcon.backtest_defcon_count_probabilities(h25, min_minutes=60)
     with_prior_25 = defcon.backtest_defcon_count_probabilities(
-        h25, range(1, 13), min_minutes=60, prior=prior_24
+        h25, min_minutes=60, prior=prior_24
     )
     assert_frame_equal(
         base_25.sort("as_of_gw", "element", "was_home", "hit"),
