@@ -71,7 +71,7 @@ jobs:
       # PRs opened with the default token do not trigger CI, so run the suite here.
       - name: Run tests with Pytest
         if: steps.refresh.outcome == 'success'
-        run: uv run --locked pytest -q
+        run: POLARS_MAX_THREADS=1 uv run --locked pytest -n auto -v
 
       - name: Summarise the refresh
         id: summary
