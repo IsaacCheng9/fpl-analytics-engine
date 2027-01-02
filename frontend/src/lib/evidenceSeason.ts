@@ -3,8 +3,8 @@
 export const FORM_EVIDENCE_START_SEASON = "2023-24";
 // DefCon scoring rules only exist from 2025-26.
 export const DEFCON_EVIDENCE_START_SEASON = "2025-26";
-// Gameweeks ahead that the form backtest can score, longest first.
-export const FORM_HORIZONS = [4, 1] as const;
+// Gameweeks ahead that the form backtest can score, shortest first.
+export const FORM_HORIZONS = [1, 4] as const;
 export const DEFAULT_FORM_HORIZON = 4;
 // Gameweeks ahead that the expected points backtest can score.
 export const EXPECTED_POINTS_HORIZONS = [1, 3, 5] as const;

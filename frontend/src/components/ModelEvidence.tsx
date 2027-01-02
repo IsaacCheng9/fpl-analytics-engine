@@ -1,3 +1,10 @@
+import {
+	type KeyboardEvent,
+	type ReactNode,
+	useId,
+	useRef,
+	useState,
+} from "react";
 import type {
 	ClubFormValidation,
 	DefconProbabilityValidation,
@@ -16,7 +23,16 @@ import {
 	seasonHasDefcon,
 	seasonHasMatchContext,
 } from "../lib/evidenceSeason";
-import { fmtDelta, fmtNum } from "../lib/format";
+import {
+	bestMetricValue,
+	buildVerdictItems,
+	type EvidenceModelTab,
+	fmtRate,
+	fmtSignedRate,
+	type VerdictAccent,
+	type VerdictItem,
+} from "../lib/evidenceVerdicts";
+import { fmtNum } from "../lib/format";
 import { fieldClass, labelClass } from "../styles";
 import {
 	CalibrationChart,
@@ -27,13 +43,109 @@ import { InfoTooltip } from "./InfoTooltip";
 
 type Tone = "good" | "bad" | "neutral";
 
-function fmtRate(value: number | null | undefined): string {
-	return value == null ? "-" : `${(value * 100).toFixed(1)}%`;
+const MODEL_TABS: ReadonlyArray<{ id: EvidenceModelTab; label: string }> = [
+	{ id: "xpts", label: "Expected Points" },
+	{ id: "form", label: "Form & Minutes" },
+	{ id: "defcon", label: "DefCon Calibration" },
+	{ id: "club", label: "Club Form" },
+];
+
+const VERDICT_ACCENT_STYLES: Record<
+	VerdictAccent,
+	{ border: string; badge: string }
+> = {
+	positive: {
+		border: "border-t-2 border-t-emerald-500 dark:border-t-emerald-400",
+		badge:
+			"bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200/80 dark:bg-emerald-950/60 dark:text-emerald-300 dark:ring-emerald-800/70",
+	},
+	mixed: {
+		border: "border-t-2 border-t-amber-500 dark:border-t-amber-400",
+		badge:
+			"bg-amber-50 text-amber-800 ring-1 ring-amber-200/80 dark:bg-amber-950/60 dark:text-amber-300 dark:ring-amber-800/70",
+	},
+	negative: {
+		border: "border-t-2 border-t-rose-500 dark:border-t-rose-400",
+		badge:
+			"bg-rose-50 text-rose-800 ring-1 ring-rose-200/80 dark:bg-rose-950/60 dark:text-rose-300 dark:ring-rose-800/70",
+	},
+	muted: {
+		border: "border-t-2 border-t-zinc-300 dark:border-t-zinc-600",
+		badge:
+			"bg-zinc-100 text-zinc-600 ring-1 ring-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:ring-zinc-700",
+	},
+};
+
+function VerdictCard({
+	item,
+	isActive,
+	onSelect,
+}: {
+	item: VerdictItem;
+	isActive: boolean;
+	onSelect: () => void;
+}) {
+	const accentStyle = VERDICT_ACCENT_STYLES[item.accent];
+	return (
+		<button
+			type="button"
+			aria-current={isActive ? "true" : undefined}
+			onClick={onSelect}
+			className={`flex h-full cursor-pointer flex-col rounded-md border p-3.5 text-left focus-visible:outline-2 focus-visible:outline-sky-500 ${accentStyle.border} ${
+				isActive
+					? "border-zinc-400 bg-zinc-50/80 ring-1 ring-zinc-300 dark:border-zinc-500 dark:bg-zinc-900 dark:ring-zinc-600"
+					: "border-zinc-200 bg-white hover:border-zinc-300 hover:bg-zinc-50/50 dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700 dark:hover:bg-zinc-800/40"
+			}`}
+		>
+			<div className="flex items-center justify-between gap-2">
+				<span
+					className={`inline-flex items-center rounded-full px-2 py-0.5 font-medium text-[11px] ${accentStyle.badge}`}
+				>
+					{item.badge}
+				</span>
+				<span
+					className={`font-medium text-[11px] ${
+						isActive
+							? "text-zinc-700 dark:text-zinc-200"
+							: "text-zinc-500 dark:text-zinc-400"
+					}`}
+				>
+					{isActive ? "Viewing" : "Inspect"}
+				</span>
+			</div>
+			<div className="mt-2 font-semibold text-sm text-zinc-900 leading-snug dark:text-zinc-100">
+				{item.headline}
+			</div>
+			<p className="mt-1.5 text-xs text-zinc-600 leading-relaxed dark:text-zinc-400">
+				{item.summary}
+			</p>
+		</button>
+	);
 }
 
-// Persistence sits near zero by design, so reuse fmtDelta to avoid "-0.0%".
-function fmtSignedRate(value: number | null | undefined): string {
-	return value == null ? "-" : `${fmtDelta(value * 100, 1)}%`;
+function ModelTabPanel({
+	baseId,
+	tabId,
+	isActive,
+	children,
+}: {
+	baseId: string;
+	tabId: EvidenceModelTab;
+	isActive: boolean;
+	children: ReactNode;
+}) {
+	return (
+		<div
+			id={`${baseId}-panel-${tabId}`}
+			role="tabpanel"
+			aria-labelledby={`${baseId}-tab-${tabId}`}
+			// biome-ignore lint/a11y/noNoninteractiveTabindex: WAI-ARIA tabs pattern makes the active tabpanel focusable.
+			tabIndex={0}
+			hidden={!isActive}
+		>
+			{children}
+		</div>
+	);
 }
 
 function fmtSignedNum(value: number | null | undefined): string {
@@ -69,6 +181,16 @@ function targetLabel(target: string): string {
 		return "Future Club xGC";
 	}
 	return target;
+}
+
+const BEST_ROW_CLASS = "bg-emerald-50/70 dark:bg-emerald-950/30";
+
+function BestPill() {
+	return (
+		<span className="inline-flex shrink-0 items-center rounded-full bg-emerald-100 px-2 py-0.5 font-semibold text-[11px] text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-300">
+			Best
+		</span>
+	);
 }
 
 const FORM_SIGNAL_LABELS: Record<string, string> = {
@@ -196,6 +318,14 @@ function FormSignalSection({
 	const topK = validation?.top_k ?? 20;
 	const signals = validation?.signals ?? [];
 	const forecasts = validation?.minutes_forecast ?? [];
+	const bestSignalCorrelation = bestMetricValue(
+		signals.map((row) => row.mean_rank_correlation),
+		"highest",
+	);
+	const bestForecastMae = bestMetricValue(
+		forecasts.map((row) => row.mean_absolute_error),
+		"lowest",
+	);
 	// The first as-of gameweek scored is the one after the window first fits,
 	// and it needs the following horizon of results.
 	const firstCompleteGw = formWindow + 1 + horizon;
@@ -303,28 +433,38 @@ function FormSignalSection({
 								message={`No gameweeks can be scored yet. Each needs the ${followingGameweeks} of results, so results start once GW${firstCompleteGw} is complete.`}
 							/>
 						) : null}
-						{signals.map((row) => (
-							<tr
-								key={row.signal}
-								className="border-zinc-100 border-t dark:border-zinc-800"
-							>
-								<th className="px-3 py-2 text-left font-medium text-zinc-700 dark:text-zinc-200">
-									<span className="flex items-center gap-1">
-										{FORM_SIGNAL_LABELS[row.signal] ?? row.signal}
-										{FORM_SIGNAL_TOOLTIPS[row.signal] ? (
-											<InfoTooltip text={FORM_SIGNAL_TOOLTIPS[row.signal]} />
-										) : null}
-									</span>
-								</th>
-								<td className="px-3 py-2">
-									{fmtNum(row.mean_rank_correlation, 3)}
-								</td>
-								<td className="px-3 py-2">{fmtNum(row.top_future_xgi, 2)}</td>
-								<td className="px-3 py-2">
-									{fmtNum(row.top_future_points, 1)}
-								</td>
-							</tr>
-						))}
+						{signals.map((row) => {
+							const isBest =
+								bestSignalCorrelation !== null &&
+								row.mean_rank_correlation === bestSignalCorrelation;
+							return (
+								<tr
+									key={row.signal}
+									className={`border-zinc-100 border-t dark:border-zinc-800 ${
+										isBest ? BEST_ROW_CLASS : ""
+									}`}
+								>
+									<th className="px-3 py-2 text-left font-medium text-zinc-700 dark:text-zinc-200">
+										<span className="flex items-center gap-1.5">
+											<span>
+												{FORM_SIGNAL_LABELS[row.signal] ?? row.signal}
+											</span>
+											{FORM_SIGNAL_TOOLTIPS[row.signal] ? (
+												<InfoTooltip text={FORM_SIGNAL_TOOLTIPS[row.signal]} />
+											) : null}
+											{isBest ? <BestPill /> : null}
+										</span>
+									</th>
+									<td className="px-3 py-2">
+										{fmtNum(row.mean_rank_correlation, 3)}
+									</td>
+									<td className="px-3 py-2">{fmtNum(row.top_future_xgi, 2)}</td>
+									<td className="px-3 py-2">
+										{fmtNum(row.top_future_points, 1)}
+									</td>
+								</tr>
+							);
+						})}
 					</tbody>
 				</table>
 			</div>
@@ -350,19 +490,31 @@ function FormSignalSection({
 								message="No gameweeks can be scored yet."
 							/>
 						) : null}
-						{forecasts.map((row) => (
-							<tr
-								key={row.forecast}
-								className="border-zinc-100 border-t dark:border-zinc-800"
-							>
-								<th className="px-3 py-2 text-left font-medium text-zinc-700 dark:text-zinc-200">
-									{MINUTES_FORECAST_LABELS[row.forecast] ?? row.forecast}
-								</th>
-								<td className="px-3 py-2">
-									{fmtNum(row.mean_absolute_error, 1)}
-								</td>
-							</tr>
-						))}
+						{forecasts.map((row) => {
+							const isBest =
+								bestForecastMae !== null &&
+								row.mean_absolute_error === bestForecastMae;
+							return (
+								<tr
+									key={row.forecast}
+									className={`border-zinc-100 border-t dark:border-zinc-800 ${
+										isBest ? BEST_ROW_CLASS : ""
+									}`}
+								>
+									<th className="px-3 py-2 text-left font-medium text-zinc-700 dark:text-zinc-200">
+										<span className="flex items-center gap-1.5">
+											<span>
+												{MINUTES_FORECAST_LABELS[row.forecast] ?? row.forecast}
+											</span>
+											{isBest ? <BestPill /> : null}
+										</span>
+									</th>
+									<td className="px-3 py-2">
+										{fmtNum(row.mean_absolute_error, 1)}
+									</td>
+								</tr>
+							);
+						})}
 					</tbody>
 				</table>
 			</div>
@@ -383,6 +535,10 @@ function ExpectedPointsSignalTable({
 	nextGameweeks: string;
 	emptyMessage: string;
 }) {
+	const bestRankCorrelation = bestMetricValue(
+		rows.map((row) => row.rank_correlation),
+		"highest",
+	);
 	return (
 		<div className="overflow-x-auto rounded-md border border-zinc-200 dark:border-zinc-800">
 			<table className="w-full min-w-[42rem] border-collapse text-sm">
@@ -419,19 +575,31 @@ function ExpectedPointsSignalTable({
 					{rows.length === 0 ? (
 						<EmptyTableRow columns={4} message={emptyMessage} />
 					) : null}
-					{rows.map((row) => (
-						<tr
-							key={row.signal}
-							className="border-zinc-100 border-t dark:border-zinc-800"
-						>
-							<th className="px-3 py-2 text-left font-medium text-zinc-700 dark:text-zinc-200">
-								{EXPECTED_POINTS_SIGNAL_LABELS[row.signal] ?? row.signal}
-							</th>
-							<td className="px-3 py-2">{fmtNum(row.rank_correlation, 3)}</td>
-							<td className="px-3 py-2">{fmtNum(row.top_points, 1)}</td>
-							<td className="px-3 py-2">{fmtRate(row.pair_accuracy)}</td>
-						</tr>
-					))}
+					{rows.map((row) => {
+						const isBest =
+							bestRankCorrelation !== null &&
+							row.rank_correlation === bestRankCorrelation;
+						return (
+							<tr
+								key={row.signal}
+								className={`border-zinc-100 border-t dark:border-zinc-800 ${
+									isBest ? BEST_ROW_CLASS : ""
+								}`}
+							>
+								<th className="px-3 py-2 text-left font-medium text-zinc-700 dark:text-zinc-200">
+									<span className="flex items-center gap-1.5">
+										<span>
+											{EXPECTED_POINTS_SIGNAL_LABELS[row.signal] ?? row.signal}
+										</span>
+										{isBest ? <BestPill /> : null}
+									</span>
+								</th>
+								<td className="px-3 py-2">{fmtNum(row.rank_correlation, 3)}</td>
+								<td className="px-3 py-2">{fmtNum(row.top_points, 1)}</td>
+								<td className="px-3 py-2">{fmtRate(row.pair_accuracy)}</td>
+							</tr>
+						);
+					})}
 				</tbody>
 			</table>
 		</div>
@@ -615,6 +783,11 @@ export function ModelEvidence({
 	expectedPointsHorizon: number;
 	onExpectedPointsHorizonChange: (horizon: number) => void;
 }) {
+	const [activeTab, setActiveTab] = useState<EvidenceModelTab>("xpts");
+	const baseId = useId();
+	const tabRefs = useRef<Partial<Record<EvidenceModelTab, HTMLButtonElement>>>(
+		{},
+	);
 	const hasDefcon = seasonHasDefcon(season);
 	const hasMatchContext = seasonHasMatchContext(season);
 	const clubRows = [...clubValidation].sort((left, right) =>
@@ -627,19 +800,66 @@ export function ModelEvidence({
 		isLoadingSeason ? "opacity-60" : ""
 	}`;
 
+	const verdicts = buildVerdictItems({
+		season,
+		hasDefcon,
+		hasMatchContext,
+		expectedPointsValidation,
+		expectedPointsHorizon,
+		formValidation,
+		formHorizon,
+		defconValidation,
+		clubValidation,
+	});
+
+	function handleTabKeyDown(
+		event: KeyboardEvent<HTMLButtonElement>,
+		index: number,
+	) {
+		let nextIndex: number | null = null;
+		if (event.key === "ArrowRight") {
+			nextIndex = (index + 1) % MODEL_TABS.length;
+		} else if (event.key === "ArrowLeft") {
+			nextIndex = (index - 1 + MODEL_TABS.length) % MODEL_TABS.length;
+		} else if (event.key === "Home") {
+			nextIndex = 0;
+		} else if (event.key === "End") {
+			nextIndex = MODEL_TABS.length - 1;
+		}
+		if (nextIndex === null) {
+			return;
+		}
+		event.preventDefault();
+		const nextTab = MODEL_TABS[nextIndex].id;
+		setActiveTab(nextTab);
+		tabRefs.current[nextTab]?.focus();
+	}
+
 	return (
 		<div className="space-y-4">
 			<section className="rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
 				<div className="flex flex-wrap items-start justify-between gap-3">
-					<div>
+					<div className="min-w-0 flex-1">
 						<h2 className="font-semibold text-lg">Backtested Evidence</h2>
-						<p className="mt-1 max-w-3xl text-sm text-zinc-500 dark:text-zinc-400">
-							Historic as-of gameweeks are replayed, then scored against what
-							happened next. This keeps the scouting signals accountable to the
-							same point-in-time rules used by the transfer tables.
+						<p className="mt-0.5 text-sm text-zinc-500 dark:text-zinc-400">
+							Historic as-of gameweeks are replayed with no look-ahead and
+							scored against realised outcomes.
 						</p>
+						<details className="mt-1.5 max-w-3xl text-xs text-zinc-500 dark:text-zinc-400">
+							<summary className="cursor-pointer select-none font-medium text-zinc-600 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-zinc-100">
+								Season coverage and default rules
+							</summary>
+							<p className="mt-1 leading-relaxed">
+								Defaults to the last complete season until the live season
+								reaches GW{EVIDENCE_MIN_LIVE_GW} (halfway), because earlier
+								samples are too small to judge the models. Expected points,
+								player form, and club evidence start in{" "}
+								{FORM_EVIDENCE_START_SEASON}, while DefCon evidence starts in{" "}
+								{DEFCON_EVIDENCE_START_SEASON}.
+							</p>
+						</details>
 					</div>
-					<label className={`${labelClass} w-40`}>
+					<label className={`${labelClass} w-40 shrink-0`}>
 						Season
 						<select
 							className={`mt-1 ${fieldClass}`}
@@ -654,234 +874,325 @@ export function ModelEvidence({
 						</select>
 					</label>
 				</div>
-				<p className="mt-2 max-w-3xl text-xs text-zinc-500 dark:text-zinc-400">
-					Defaults to the last complete season until the live season reaches GW
-					{EVIDENCE_MIN_LIVE_GW} (halfway), because earlier samples are too
-					small to judge the models. Expected points, player form, and club
-					evidence start in {FORM_EVIDENCE_START_SEASON}, while DefCon evidence
-					starts in {DEFCON_EVIDENCE_START_SEASON}.
-				</p>
 			</section>
 
-			<ExpectedPointsSection
-				validation={expectedPointsValidation}
-				season={season}
-				hasMatchContext={hasMatchContext}
-				hasDefcon={hasDefcon}
+			<section
+				aria-label="What works and what doesn't"
+				aria-busy={isLoadingSeason}
 				className={resultSectionClass}
-				isLoading={isLoadingSeason}
-				selectedHorizon={expectedPointsHorizon}
-				onHorizonChange={onExpectedPointsHorizonChange}
-			/>
-
-			<FormSignalSection
-				validation={formValidation}
-				className={resultSectionClass}
-				isLoading={isLoadingSeason}
-				selectedHorizon={formHorizon}
-				onHorizonChange={onFormHorizonChange}
-			/>
-
-			<section aria-busy={isLoadingSeason} className={resultSectionClass}>
-				<div className="mb-3">
-					<h3 className="font-semibold text-base">DefCon Probability Model</h3>
-					<p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-						Calibrated contribution-count predictions (incorporating
-						prior-season counts when available), scored against the following
-						gameweek among appearances of at least 60 minutes.
-					</p>
+			>
+				<div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+					<h3 className="font-semibold text-base">
+						What works and what doesn't
+					</h3>
+					<span className="text-xs text-zinc-500 dark:text-zinc-400">
+						Select a card to inspect its backtest
+					</span>
 				</div>
-				{hasDefcon ? (
-					<>
-						<div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-							<MetricCard
-								label="Calibrated Count Brier"
-								value={fmtNum(defconValidation?.model_brier, 3)}
-								detail={`${fmtSignedRate(defconValidation?.model_improvement_vs_binary)} vs binary`}
-								tone={toneFromValue(
-									defconValidation?.model_improvement_vs_binary,
-								)}
-							/>
-							<MetricCard
-								label="Binary Brier"
-								value={fmtNum(defconValidation?.binary_model_brier, 3)}
-								detail="Previous surfaced model"
-							/>
-							<MetricCard
-								label="Calibration Error"
-								value={fmtNum(defconValidation?.model_ece, 3)}
-								detail={`Raw count ${fmtNum(defconValidation?.count_model_ece, 3)}`}
-							/>
-							<MetricCard
-								label="Predictions"
-								value={fmtNum(defconValidation?.n_predictions, 0)}
-								detail={`${fmtSignedRate(defconValidation?.model_improvement_vs_constant)} vs constant`}
-								tone={toneFromValue(
-									defconValidation?.model_improvement_vs_constant,
-								)}
-							/>
-						</div>
+				<div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+					{verdicts.map((item) => (
+						<VerdictCard
+							key={item.tab}
+							item={item}
+							isActive={activeTab === item.tab}
+							onSelect={() => setActiveTab(item.tab)}
+						/>
+					))}
+				</div>
+			</section>
 
-						<div
-							className={`mt-4 grid items-start gap-4 ${
-								calibration.length > 0 ? "xl:grid-cols-2" : ""
-							}`}
-						>
-							{calibration.length > 0 ? (
-								<CalibrationChart buckets={calibration} />
-							) : null}
-							<div>
-								<div className="overflow-x-auto rounded-md border border-zinc-200 dark:border-zinc-800">
-									<table className="w-full min-w-[36rem] border-collapse text-sm">
-										<thead className="bg-zinc-100 text-left text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
-											<tr>
-												<th className="px-3 py-2 font-medium">
-													<span className="flex items-center gap-1">
-														Bucket
-														<InfoTooltip
-															text={`Buckets group predicted probabilities into 10 percentage point bands: 0 = 0% to under 10%, 1 = 10% to under 20%, etc. Mean Predicted is compared with Observed Rate. Buckets with fewer than ${MIN_BUCKET_PREDICTIONS} predictions are greyed out because their observed rate is too noisy to read as calibration error.`}
-														/>
-													</span>
-												</th>
-												<th className="px-3 py-2 font-medium">Predictions</th>
-												<th className="px-3 py-2 font-medium">
-													Mean Predicted
-												</th>
-												<th className="px-3 py-2 font-medium">Observed Rate</th>
-												<th className="px-3 py-2 font-medium">Abs Error</th>
-											</tr>
-										</thead>
-										<tbody>
-											{defconValidation?.calibration.length === 0 ? (
-												<EmptyTableRow
-													columns={5}
-													message="No predictions can be scored yet. Each needs the following gameweek's results, so the first appear once GW2 is complete."
-												/>
-											) : null}
-											{calibration.map((row) => {
-												const isSmall = isSmallBucket(row);
-												return (
-													<tr
-														key={row.bin}
-														className={`border-zinc-100 border-t dark:border-zinc-800 ${
-															isSmall ? "text-zinc-400 dark:text-zinc-500" : ""
-														}`}
-													>
-														<td className="px-3 py-2">{row.bin}</td>
-														<td className="px-3 py-2">
-															{fmtNum(row.n, 0)}
-															{isSmall ? " (small sample)" : null}
-														</td>
-														<td className="px-3 py-2">
-															{fmtRate(row.mean_predicted)}
-														</td>
-														<td className="px-3 py-2">
-															{fmtRate(row.observed_rate)}
-														</td>
-														<td className="px-3 py-2">
-															{fmtRate(row.abs_error)}
-														</td>
-													</tr>
-												);
-											})}
-										</tbody>
-									</table>
-								</div>
-								{hasSmallBuckets ? (
-									<p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
-										Greyed buckets have fewer than {MIN_BUCKET_PREDICTIONS}{" "}
-										predictions, so their error is mostly noise rather than
-										miscalibration.
-									</p>
-								) : null}
-							</div>
-						</div>
-					</>
-				) : (
-					<UnavailableSeasonNote
+			<div className="space-y-3">
+				<div
+					role="tablist"
+					aria-label="Research Models"
+					className="flex gap-1 overflow-x-auto rounded-lg border border-zinc-200 bg-zinc-100/80 p-1 dark:border-zinc-800 dark:bg-zinc-900/80"
+				>
+					{MODEL_TABS.map((tab, index) => {
+						const isActive = activeTab === tab.id;
+						return (
+							<button
+								key={tab.id}
+								ref={(node) => {
+									tabRefs.current[tab.id] = node ?? undefined;
+								}}
+								id={`${baseId}-tab-${tab.id}`}
+								type="button"
+								role="tab"
+								aria-selected={isActive}
+								aria-controls={`${baseId}-panel-${tab.id}`}
+								tabIndex={isActive ? 0 : -1}
+								onClick={() => setActiveTab(tab.id)}
+								onKeyDown={(event) => handleTabKeyDown(event, index)}
+								className={`shrink-0 cursor-pointer whitespace-nowrap rounded-md px-3 py-1.5 font-medium text-sm focus-visible:outline-2 focus-visible:outline-sky-500 ${
+									isActive
+										? "bg-white text-zinc-950 shadow-xs ring-1 ring-zinc-200/80 dark:bg-zinc-800 dark:text-zinc-50 dark:ring-zinc-700"
+										: "text-zinc-600 hover:bg-white/60 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800/60 dark:hover:text-zinc-100"
+								}`}
+							>
+								{tab.label}
+							</button>
+						);
+					})}
+				</div>
+
+				{/* Inactive panels use native hidden so only the active model is
+				    exposed visually and in the accessibility tree. */}
+				<ModelTabPanel
+					baseId={baseId}
+					tabId="xpts"
+					isActive={activeTab === "xpts"}
+				>
+					<ExpectedPointsSection
+						validation={expectedPointsValidation}
 						season={season}
-						reason="FPL introduced defensive contribution points in 2025-26."
+						hasMatchContext={hasMatchContext}
+						hasDefcon={hasDefcon}
+						className={resultSectionClass}
+						isLoading={isLoadingSeason}
+						selectedHorizon={expectedPointsHorizon}
+						onHorizonChange={onExpectedPointsHorizonChange}
 					/>
-				)}
-			</section>
+				</ModelTabPanel>
 
-			<section aria-busy={isLoadingSeason} className={resultSectionClass}>
-				<div className="mb-3">
-					<h3 className="font-semibold text-base">Recent Club Form</h3>
-					<p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-						Season-to-date baselines compared with those baselines plus recent
-						club-form context. Historical FDR is excluded because point-in-time
-						rating snapshots are unavailable.
-					</p>
-				</div>
-				{hasMatchContext ? (
-					<div className="overflow-x-auto rounded-md border border-zinc-200 dark:border-zinc-800">
-						<table className="w-full min-w-[46rem] border-collapse text-sm">
-							<thead className="bg-zinc-100 text-left text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
-								<tr>
-									<th className="px-3 py-2 font-medium">Target</th>
-									<th className="px-3 py-2 font-medium">Predictions</th>
-									<th className="px-3 py-2 font-medium">Baseline MAE</th>
-									<th className="px-3 py-2 font-medium">
-										Baseline Plus Form MAE
-									</th>
-									<th className="px-3 py-2 font-medium">MAE Improvement</th>
-									<th className="px-3 py-2 font-medium">RMSE Improvement</th>
-								</tr>
-							</thead>
-							<tbody>
-								{clubRows.length === 0 ? (
-									// With the default 5-gameweek window and horizon and 40 training
-									// rows, GW11 is the first scorable gameweek, needing results to GW16.
-									<EmptyTableRow
-										columns={6}
-										message="No gameweeks can be scored yet. Each needs the following five gameweeks of results and enough earlier club rows to train on, so results start once GW16 is complete."
+				<ModelTabPanel
+					baseId={baseId}
+					tabId="form"
+					isActive={activeTab === "form"}
+				>
+					<FormSignalSection
+						validation={formValidation}
+						className={resultSectionClass}
+						isLoading={isLoadingSeason}
+						selectedHorizon={formHorizon}
+						onHorizonChange={onFormHorizonChange}
+					/>
+				</ModelTabPanel>
+
+				<ModelTabPanel
+					baseId={baseId}
+					tabId="defcon"
+					isActive={activeTab === "defcon"}
+				>
+					<section aria-busy={isLoadingSeason} className={resultSectionClass}>
+						<div className="mb-3">
+							<h3 className="font-semibold text-base">
+								DefCon Probability Model
+							</h3>
+							<p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
+								Calibrated contribution-count predictions (incorporating
+								prior-season counts when available), scored against the
+								following gameweek among appearances of at least 60 minutes.
+							</p>
+						</div>
+						{hasDefcon ? (
+							<>
+								<div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+									<MetricCard
+										label="Calibrated Count Brier"
+										value={fmtNum(defconValidation?.model_brier, 3)}
+										detail={`${fmtSignedRate(defconValidation?.model_improvement_vs_binary)} vs binary`}
+										tone={toneFromValue(
+											defconValidation?.model_improvement_vs_binary,
+										)}
 									/>
-								) : null}
-								{clubRows.map((row) => (
-									<tr
-										key={row.target}
-										className="border-zinc-100 border-t dark:border-zinc-800"
-									>
-										<th className="px-3 py-2 text-left font-medium text-zinc-700 dark:text-zinc-200">
-											{targetLabel(row.target)}
-										</th>
-										<td className="px-3 py-2">
-											{fmtNum(row.n_predictions, 0)}
-										</td>
-										<td className="px-3 py-2">{fmtNum(row.baseline_mae, 3)}</td>
-										<td className="px-3 py-2">
-											{fmtNum(row.baseline_plus_form_mae, 3)}
-										</td>
-										<td
-											className={`px-3 py-2 font-semibold ${toneClass(
-												toneFromValue(row.mae_improvement),
-											)}`}
-										>
-											{fmtSignedNum(row.mae_improvement)} (
-											{fmtSignedRate(row.mae_improvement_pct)})
-										</td>
-										<td
-											className={`px-3 py-2 font-semibold ${toneClass(
-												toneFromValue(row.rmse_improvement),
-											)}`}
-										>
-											{fmtSignedNum(row.rmse_improvement)} (
-											{fmtSignedRate(row.rmse_improvement_pct)})
-										</td>
-									</tr>
-								))}
-							</tbody>
-						</table>
-					</div>
-				) : (
-					<UnavailableSeasonNote
-						season={season}
-						reason="Earlier archives have no per-fixture club data."
-						startSeason={FORM_EVIDENCE_START_SEASON}
-					/>
-				)}
-			</section>
+									<MetricCard
+										label="Binary Brier"
+										value={fmtNum(defconValidation?.binary_model_brier, 3)}
+										detail="Previous surfaced model"
+									/>
+									<MetricCard
+										label="Calibration Error"
+										value={fmtNum(defconValidation?.model_ece, 3)}
+										detail={`Raw count ${fmtNum(defconValidation?.count_model_ece, 3)}`}
+									/>
+									<MetricCard
+										label="Predictions"
+										value={fmtNum(defconValidation?.n_predictions, 0)}
+										detail={`${fmtSignedRate(defconValidation?.model_improvement_vs_constant)} vs constant`}
+										tone={toneFromValue(
+											defconValidation?.model_improvement_vs_constant,
+										)}
+									/>
+								</div>
+
+								<div
+									className={`mt-4 grid items-start gap-4 ${
+										calibration.length > 0 ? "xl:grid-cols-2" : ""
+									}`}
+								>
+									{activeTab === "defcon" && calibration.length > 0 ? (
+										<CalibrationChart buckets={calibration} />
+									) : null}
+									<div>
+										<div className="overflow-x-auto rounded-md border border-zinc-200 dark:border-zinc-800">
+											<table className="w-full min-w-[36rem] border-collapse text-sm">
+												<thead className="bg-zinc-100 text-left text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+													<tr>
+														<th className="px-3 py-2 font-medium">
+															<span className="flex items-center gap-1">
+																Bucket
+																<InfoTooltip
+																	text={`Buckets group predicted probabilities into 10 percentage point bands: 0 = 0% to under 10%, 1 = 10% to under 20%, etc. Mean Predicted is compared with Observed Rate. Buckets with fewer than ${MIN_BUCKET_PREDICTIONS} predictions are greyed out because their observed rate is too noisy to read as calibration error.`}
+																/>
+															</span>
+														</th>
+														<th className="px-3 py-2 font-medium">
+															Predictions
+														</th>
+														<th className="px-3 py-2 font-medium">
+															Mean Predicted
+														</th>
+														<th className="px-3 py-2 font-medium">
+															Observed Rate
+														</th>
+														<th className="px-3 py-2 font-medium">Abs Error</th>
+													</tr>
+												</thead>
+												<tbody>
+													{defconValidation?.calibration.length === 0 ? (
+														<EmptyTableRow
+															columns={5}
+															message="No predictions can be scored yet. Each needs the following gameweek's results, so the first appear once GW2 is complete."
+														/>
+													) : null}
+													{calibration.map((row) => {
+														const isSmall = isSmallBucket(row);
+														return (
+															<tr
+																key={row.bin}
+																className={`border-zinc-100 border-t dark:border-zinc-800 ${
+																	isSmall
+																		? "text-zinc-400 dark:text-zinc-500"
+																		: ""
+																}`}
+															>
+																<td className="px-3 py-2">{row.bin}</td>
+																<td className="px-3 py-2">
+																	{fmtNum(row.n, 0)}
+																	{isSmall ? " (small sample)" : null}
+																</td>
+																<td className="px-3 py-2">
+																	{fmtRate(row.mean_predicted)}
+																</td>
+																<td className="px-3 py-2">
+																	{fmtRate(row.observed_rate)}
+																</td>
+																<td className="px-3 py-2">
+																	{fmtRate(row.abs_error)}
+																</td>
+															</tr>
+														);
+													})}
+												</tbody>
+											</table>
+										</div>
+										{hasSmallBuckets ? (
+											<p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
+												Greyed buckets have fewer than {MIN_BUCKET_PREDICTIONS}{" "}
+												predictions, so their error is mostly noise rather than
+												miscalibration.
+											</p>
+										) : null}
+									</div>
+								</div>
+							</>
+						) : (
+							<UnavailableSeasonNote
+								season={season}
+								reason="FPL introduced defensive contribution points in 2025-26."
+							/>
+						)}
+					</section>
+				</ModelTabPanel>
+
+				<ModelTabPanel
+					baseId={baseId}
+					tabId="club"
+					isActive={activeTab === "club"}
+				>
+					<section aria-busy={isLoadingSeason} className={resultSectionClass}>
+						<div className="mb-3">
+							<h3 className="font-semibold text-base">Recent Club Form</h3>
+							<p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
+								Season-to-date baselines compared with those baselines plus
+								recent club-form context. Historical FDR is excluded because
+								point-in-time rating snapshots are unavailable.
+							</p>
+						</div>
+						{hasMatchContext ? (
+							<div className="overflow-x-auto rounded-md border border-zinc-200 dark:border-zinc-800">
+								<table className="w-full min-w-[46rem] border-collapse text-sm">
+									<thead className="bg-zinc-100 text-left text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+										<tr>
+											<th className="px-3 py-2 font-medium">Target</th>
+											<th className="px-3 py-2 font-medium">Predictions</th>
+											<th className="px-3 py-2 font-medium">Baseline MAE</th>
+											<th className="px-3 py-2 font-medium">
+												Baseline Plus Form MAE
+											</th>
+											<th className="px-3 py-2 font-medium">MAE Improvement</th>
+											<th className="px-3 py-2 font-medium">
+												RMSE Improvement
+											</th>
+										</tr>
+									</thead>
+									<tbody>
+										{clubRows.length === 0 ? (
+											// With the default 5-gameweek window and horizon and 40 training
+											// rows, GW11 is the first scorable gameweek, needing results to GW16.
+											<EmptyTableRow
+												columns={6}
+												message="No gameweeks can be scored yet. Each needs the following five gameweeks of results and enough earlier club rows to train on, so results start once GW16 is complete."
+											/>
+										) : null}
+										{clubRows.map((row) => (
+											<tr
+												key={row.target}
+												className="border-zinc-100 border-t dark:border-zinc-800"
+											>
+												<th className="px-3 py-2 text-left font-medium text-zinc-700 dark:text-zinc-200">
+													{targetLabel(row.target)}
+												</th>
+												<td className="px-3 py-2">
+													{fmtNum(row.n_predictions, 0)}
+												</td>
+												<td className="px-3 py-2">
+													{fmtNum(row.baseline_mae, 3)}
+												</td>
+												<td className="px-3 py-2">
+													{fmtNum(row.baseline_plus_form_mae, 3)}
+												</td>
+												<td
+													className={`px-3 py-2 font-semibold ${toneClass(
+														toneFromValue(row.mae_improvement),
+													)}`}
+												>
+													{fmtSignedNum(row.mae_improvement)} (
+													{fmtSignedRate(row.mae_improvement_pct)})
+												</td>
+												<td
+													className={`px-3 py-2 font-semibold ${toneClass(
+														toneFromValue(row.rmse_improvement),
+													)}`}
+												>
+													{fmtSignedNum(row.rmse_improvement)} (
+													{fmtSignedRate(row.rmse_improvement_pct)})
+												</td>
+											</tr>
+										))}
+									</tbody>
+								</table>
+							</div>
+						) : (
+							<UnavailableSeasonNote
+								season={season}
+								reason="Earlier archives have no per-fixture club data."
+								startSeason={FORM_EVIDENCE_START_SEASON}
+							/>
+						)}
+					</section>
+				</ModelTabPanel>
+			</div>
 		</div>
 	);
 }

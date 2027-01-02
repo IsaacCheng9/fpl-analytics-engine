@@ -286,7 +286,7 @@ test.describe("FPL Analytics Engine smoke suite", () => {
 			.toBe("defcon");
 	});
 
-	test("renders all Research validation panels and switches xPts horizons", async ({
+	test("renders Research verdict strip, tabs through all models, and switches xPts horizons", async ({
 		page,
 	}) => {
 		await page.goto("/?tab=evidence");
@@ -294,7 +294,34 @@ test.describe("FPL Analytics Engine smoke suite", () => {
 		const researchTab = page.getByRole("tab", { name: "Research" });
 		await expect(researchTab).toHaveAttribute("aria-selected", "true");
 
-		// Verify all four validation panels render real archived data.
+		// Verify all four executive verdict cards render above the fold.
+		const verdictStrip = page.getByRole("region", {
+			name: "What works and what doesn't",
+		});
+		await expect(verdictStrip).toBeVisible();
+		await expect(
+			verdictStrip.getByRole("button", {
+				name: /Expected points beat projected xGI/,
+			}),
+		).toBeVisible();
+		await expect(
+			verdictStrip.getByRole("button", {
+				name: /Minutes persist, xGI swings revert/,
+			}),
+		).toBeVisible();
+		await expect(
+			verdictStrip.getByRole("button", {
+				name: /DefCon is well-calibrated/,
+			}),
+		).toBeVisible();
+		await expect(
+			verdictStrip.getByRole("button", {
+				name: /Recent club form does not beat the season baseline/,
+			}),
+		).toBeVisible();
+
+		// Expected Points starts active while secondary model panels stay hidden.
+		const modelTabs = page.getByRole("tablist", { name: "Research Models" });
 		const xptsHeading = page.getByRole("heading", {
 			name: "Expected Points (xPts) Model",
 		});
@@ -309,28 +336,12 @@ test.describe("FPL Analytics Engine smoke suite", () => {
 		});
 
 		await expect(xptsHeading).toBeVisible();
-		await expect(formHeading).toBeVisible();
-		await expect(defconHeading).toBeVisible();
-		await expect(clubHeading).toBeVisible();
-
-		// Confirm real data rows populate each validation table.
+		await expect(formHeading).toBeHidden();
+		await expect(defconHeading).toBeHidden();
+		await expect(clubHeading).toBeHidden();
 		await expect(
-			page.getByRole("rowheader", { name: "Expected Points (xPts)" }).first(),
+			page.getByRole("rowheader", { name: /Expected Points \(xPts\)/ }).first(),
 		).toBeVisible();
-		await expect(
-			page.getByRole("rowheader", { name: /Projected xGI \(Default Sort\)/ }),
-		).toBeVisible();
-		await expect(
-			page.getByRole("rowheader", { name: "Future Club xG", exact: true }),
-		).toBeVisible();
-		await expect(
-			page.getByRole("rowheader", { name: "Future Club xGC", exact: true }),
-		).toBeVisible();
-		const defconSection = page.locator("section", { has: defconHeading });
-		await expect(defconSection.locator("table tbody tr").first()).toBeVisible();
-		expect(
-			await defconSection.locator("table tbody tr").count(),
-		).toBeGreaterThan(1);
 
 		// Switch Expected Points horizon across 1 GW -> 3 GW -> 5 GW and wait for
 		// each horizon's backtest response to render.
@@ -351,6 +362,43 @@ test.describe("FPL Analytics Engine smoke suite", () => {
 			await expect(button).toHaveAttribute("aria-pressed", "true");
 			await expect(xptsSection.getByText(topPattern).first()).toBeVisible();
 		}
+
+		// Switch to Form & Minutes via the tab bar and confirm real rows render.
+		await modelTabs.getByRole("tab", { name: "Form & Minutes" }).click();
+		await expect(formHeading).toBeVisible();
+		await expect(xptsHeading).toBeHidden();
+		await expect(
+			page.getByRole("rowheader", { name: /Projected xGI \(Default Sort\)/ }),
+		).toBeVisible();
+
+		// Jump to DefCon Calibration via its verdict card and verify both the
+		// reliability diagram and calibration table render.
+		await verdictStrip
+			.getByRole("button", { name: /DefCon is well-calibrated/ })
+			.click();
+		await expect(defconHeading).toBeVisible();
+		const defconSection = page.locator("section", { has: defconHeading });
+		await expect(defconSection.locator("table tbody tr").first()).toBeVisible();
+		expect(
+			await defconSection.locator("table tbody tr").count(),
+		).toBeGreaterThan(1);
+		const reliabilitySvg = defconSection
+			.locator("svg.recharts-surface")
+			.first();
+		await expect(reliabilitySvg).toBeVisible();
+		const chartBox = await reliabilitySvg.boundingBox();
+		expect(chartBox?.width ?? 0).toBeGreaterThan(100);
+		expect(chartBox?.height ?? 0).toBeGreaterThan(100);
+
+		// Switch to Club Form via the model tablist and verify both targets render.
+		await modelTabs.getByRole("tab", { name: "Club Form" }).click();
+		await expect(clubHeading).toBeVisible();
+		await expect(
+			page.getByRole("rowheader", { name: "Future Club xG", exact: true }),
+		).toBeVisible();
+		await expect(
+			page.getByRole("rowheader", { name: "Future Club xGC", exact: true }),
+		).toBeVisible();
 	});
 
 	test("serves deep-linked built bundle routes and immutable /assets/*", async ({
