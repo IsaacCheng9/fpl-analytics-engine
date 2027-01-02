@@ -238,3 +238,38 @@ describe("urlState integer parsing and evidence season sync", () => {
 		).toBeNull();
 	});
 });
+
+describe("actual comparison visibility", () => {
+	test("round-trips form_actuals only when it differs from the default", () => {
+		writeUrlState({
+			...DEFAULT_URL_STATE,
+			actualComparisons: { goals: true, assists: false },
+		});
+		expect(
+			new URLSearchParams(window.location.search).get("form_actuals"),
+		).toBe("goals");
+		expect(readUrlState().actualComparisons).toEqual({
+			goals: true,
+			assists: false,
+		});
+
+		writeUrlState({
+			...DEFAULT_URL_STATE,
+			actualComparisons: { goals: true, assists: true },
+		});
+		expect(
+			new URLSearchParams(window.location.search).get("form_actuals"),
+		).toBe("goals,assists");
+
+		writeUrlState(DEFAULT_URL_STATE);
+		expect(
+			new URLSearchParams(window.location.search).get("form_actuals"),
+		).toBeNull();
+
+		window.history.replaceState(null, "", "/?form_actuals=assists,bogus");
+		expect(readUrlState().actualComparisons).toEqual({
+			goals: false,
+			assists: true,
+		});
+	});
+});

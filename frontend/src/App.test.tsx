@@ -6359,3 +6359,57 @@ test("hides replacement-mode Plan button for candidates missing from current-con
 		screen.queryByRole("button", { name: "Plan transfer: Saka to GhostMid" }),
 	).not.toBeInTheDocument();
 });
+
+test("resets actual comparison toggles on Clear Active Filters, chip clear, and filter presets", async () => {
+	render(withProviders(<App />));
+	await screen.findByText("Haaland");
+
+	const goalsToggle = screen.getByLabelText("Goals vs xG");
+	const assistsToggle = screen.getByLabelText("Assists vs xA");
+	expect(goalsToggle).not.toBeChecked();
+	expect(assistsToggle).not.toBeChecked();
+	expect(
+		screen.queryByRole("button", { name: "Clear Active Filters" }),
+	).not.toBeInTheDocument();
+
+	// Enabling actual comparisons alone activates the filter chip and Clear Active Filters.
+	fireEvent.click(goalsToggle);
+	fireEvent.click(assistsToggle);
+	expect(goalsToggle).toBeChecked();
+	expect(assistsToggle).toBeChecked();
+	expect(
+		screen.getByRole("button", { name: /Goals vs xG, Assists vs xA/ }),
+	).toBeInTheDocument();
+	expect(new URLSearchParams(window.location.search).get("form_actuals")).toBe(
+		"goals,assists",
+	);
+
+	fireEvent.click(screen.getByRole("button", { name: "Clear Active Filters" }));
+	expect(goalsToggle).not.toBeChecked();
+	expect(assistsToggle).not.toBeChecked();
+	expect(
+		screen.queryByRole("button", { name: "Clear Active Filters" }),
+	).not.toBeInTheDocument();
+	expect(
+		new URLSearchParams(window.location.search).get("form_actuals"),
+	).toBeNull();
+
+	// Clicking the active filter chip directly also resets actual comparisons.
+	fireEvent.click(goalsToggle);
+	expect(goalsToggle).toBeChecked();
+	fireEvent.click(screen.getByRole("button", { name: /Goals vs xG/ }));
+	expect(goalsToggle).not.toBeChecked();
+
+	// Applying a filter preset also resets both actual comparison checkboxes.
+	fireEvent.click(goalsToggle);
+	fireEvent.click(assistsToggle);
+	expect(goalsToggle).toBeChecked();
+	expect(assistsToggle).toBeChecked();
+	openMoreFilters();
+	fireEvent.click(screen.getByRole("button", { name: "Value Attack" }));
+	expect(goalsToggle).not.toBeChecked();
+	expect(assistsToggle).not.toBeChecked();
+	expect(
+		new URLSearchParams(window.location.search).get("form_actuals"),
+	).toBeNull();
+});

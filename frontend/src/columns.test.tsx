@@ -40,6 +40,22 @@ function makeFormPlayer(
 		delta_xg90: 0,
 		delta_xa90: 0,
 		delta_xgi90: 0,
+		window_goals: 1,
+		window_assists: 0,
+		season_goals: 5,
+		season_assists: 2,
+		window_goals90: 0.2,
+		window_assists90: 0,
+		season_goals90: 0.5,
+		season_assists90: 0.2,
+		window_goals_minus_xg: 0.4,
+		season_goals_minus_xg: 1.2,
+		window_assists_minus_xa: -0.3,
+		season_assists_minus_xa: 0.6,
+		window_goals_minus_xg90: 0.08,
+		season_goals_minus_xg90: 0.12,
+		window_assists_minus_xa90: -0.06,
+		season_assists_minus_xa90: 0.06,
 		est_xg90: 0.4,
 		est_xa90: 0.2,
 		est_xgi90: 0.6,
@@ -1246,5 +1262,192 @@ describe("Attacking Form xPts and xPts per million columns", () => {
 			"Missing",
 			"NaNVal",
 		]);
+	});
+});
+
+describe("actual comparison columns", () => {
+	const ids = (columns: ReturnType<typeof buildFormColumns>) =>
+		columns.map((column) => column.id);
+
+	test("pins actual count and per-90 keys in FORM_HEAT_KEYS and omits descriptive deltas", () => {
+		for (const key of [
+			"window_goals",
+			"window_goals90",
+			"season_goals",
+			"season_goals90",
+			"window_assists",
+			"window_assists90",
+			"season_assists",
+			"season_assists90",
+		]) {
+			expect(FORM_HEAT_KEYS).toContain(key);
+		}
+		for (const key of [
+			"window_goals_minus_xg",
+			"window_goals_minus_xg90",
+			"season_goals_minus_xg",
+			"season_goals_minus_xg90",
+			"window_assists_minus_xa",
+			"window_assists_minus_xa90",
+			"season_assists_minus_xa",
+			"season_assists_minus_xa90",
+		]) {
+			expect(FORM_HEAT_KEYS).not.toContain(key);
+		}
+	});
+
+	test("are hidden by default and shown per comparison when enabled", () => {
+		const ranges = computeRanges([], FORM_HEAT_KEYS);
+		expect(
+			ids(buildFormColumns(ranges, DEFAULT_ATTACKING_METRICS)),
+		).not.toContain("window_goals_minus_xg");
+		expect(
+			ids(buildFormColumns(ranges, DEFAULT_ATTACKING_METRICS)),
+		).not.toContain("window_goals90");
+
+		const goalsOnly = ids(
+			buildFormColumns(ranges, DEFAULT_ATTACKING_METRICS, undefined, {
+				goals: true,
+				assists: false,
+			}),
+		);
+		expect(goalsOnly).toContain("window_goals");
+		expect(goalsOnly).toContain("window_goals90");
+		expect(goalsOnly).toContain("season_goals_minus_xg");
+		expect(goalsOnly).toContain("season_goals_minus_xg90");
+		expect(goalsOnly).not.toContain("window_assists");
+		expect(goalsOnly).not.toContain("window_assists90");
+
+		const both = ids(
+			buildFormColumns(ranges, DEFAULT_ATTACKING_METRICS, undefined, {
+				goals: true,
+				assists: true,
+			}),
+		);
+		for (const id of [
+			"window_goals",
+			"window_goals_minus_xg",
+			"window_goals90",
+			"window_goals_minus_xg90",
+			"season_goals",
+			"season_goals_minus_xg",
+			"season_goals90",
+			"season_goals_minus_xg90",
+			"window_assists",
+			"window_assists_minus_xa",
+			"window_assists90",
+			"window_assists_minus_xa90",
+			"season_assists",
+			"season_assists_minus_xa",
+			"season_assists90",
+			"season_assists_minus_xa90",
+		]) {
+			expect(both).toContain(id);
+		}
+	});
+
+	test("render shaded counts and per-90 rates with unshaded signed deltas", () => {
+		const players = [
+			makeFormPlayer({
+				element: 1,
+				web_name: "Over",
+				window_goals: 3,
+				window_goals90: 0.75,
+				window_goals_minus_xg: 1.2,
+				window_goals_minus_xg90: 0.35,
+				season_goals: 8,
+				season_goals90: 0.64,
+				season_goals_minus_xg: 0,
+				season_goals_minus_xg90: 0,
+				window_assists: 2,
+				window_assists90: 0.45,
+				window_assists_minus_xa: 0.6,
+				window_assists_minus_xa90: 0.15,
+				season_assists: 5,
+				season_assists90: 0.38,
+				season_assists_minus_xa: -0.4,
+				season_assists_minus_xa90: -0.09,
+			}),
+			makeFormPlayer({
+				element: 2,
+				web_name: "Under",
+				window_goals: 0,
+				window_goals90: 0.1,
+				window_goals_minus_xg: -1.1,
+				window_goals_minus_xg90: -0.32,
+				season_goals: 1,
+				season_goals90: 0.12,
+				season_goals_minus_xg: -0.5,
+				season_goals_minus_xg90: -0.14,
+				window_assists: 0,
+				window_assists90: 0.05,
+				window_assists_minus_xa: -0.5,
+				window_assists_minus_xa90: -0.12,
+				season_assists: 1,
+				season_assists90: 0.08,
+				season_assists_minus_xa: 0.7,
+				season_assists_minus_xa90: 0.18,
+			}),
+		];
+		const columns = buildFormColumns(
+			computeRanges(players, FORM_HEAT_KEYS),
+			DEFAULT_ATTACKING_METRICS,
+			undefined,
+			{ goals: true, assists: true },
+		);
+		render(<DataTable data={players} columns={columns} />);
+		expect(
+			screen.getByRole("button", { name: "Window Goals" }),
+		).toBeInTheDocument();
+		expect(
+			screen.getByRole("button", { name: "Window Goals Per 90" }),
+		).toBeInTheDocument();
+		expect(
+			screen.getByRole("button", { name: "Window Goals +/- xG" }),
+		).toBeInTheDocument();
+		expect(
+			screen.getByRole("button", { name: "Window Goals +/- xG Per 90" }),
+		).toBeInTheDocument();
+		expect(
+			screen.getByRole("button", { name: "Window Assists Per 90" }),
+		).toBeInTheDocument();
+		expect(
+			screen.getByRole("button", { name: "Season Assists +/- xA Per 90" }),
+		).toBeInTheDocument();
+
+		const cellBg = (text: string) =>
+			screen.getByText(text).closest("td")?.style.backgroundColor ?? "";
+
+		// Counts format as integers and use sequential green shading.
+		expect(cellBg("8")).toContain("rgba(34, 197, 94");
+		expect(cellBg("5")).toContain("rgba(34, 197, 94");
+		// Per-90 rates format to two decimals and use sequential green shading.
+		expect(cellBg("0.75")).toContain("rgba(34, 197, 94");
+		expect(cellBg("0.45")).toContain("rgba(34, 197, 94");
+		// Finishing deltas (total and per-90) stay unshaded for positive,
+		// negative, and zero values so hot/cold streaks are not coloured good/bad.
+		expect(cellBg("+1.20")).toBe("");
+		expect(cellBg("+0.35")).toBe("");
+		expect(cellBg("-1.10")).toBe("");
+		expect(cellBg("-0.32")).toBe("");
+		expect(cellBg("+0.60")).toBe("");
+		expect(cellBg("-0.09")).toBe("");
+		const headerCells = Array.from(document.querySelectorAll("thead th"));
+		const overRow = screen.getByText("Over").closest("tr");
+		expect(overRow).not.toBeNull();
+		const overCells = Array.from(
+			(overRow as HTMLTableRowElement).querySelectorAll("td"),
+		);
+		for (const header of [
+			"Season Goals +/- xG",
+			"Season Goals +/- xG Per 90",
+		]) {
+			const th = screen.getByRole("button", { name: header }).closest("th");
+			expect(th).not.toBeNull();
+			const idx = headerCells.indexOf(th as HTMLTableCellElement);
+			expect(idx).toBeGreaterThan(-1);
+			expect(overCells[idx]?.textContent).toBe("0.00");
+			expect(overCells[idx]?.style.backgroundColor).toBe("");
+		}
 	});
 });

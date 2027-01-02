@@ -88,6 +88,7 @@ export function useDashboardTableData(
 		minHitRate,
 		ownershipFilter,
 		attackingMetrics,
+		actualComparisons,
 		attackingThreatFilters,
 		clubColumnVisibility,
 		transferFilters,
@@ -127,8 +128,14 @@ export function useDashboardTableData(
 				computeRanges(formHeatRows, FORM_HEAT_KEYS),
 				attackingMetrics,
 				historicalReplacementPriceByElement,
+				actualComparisons,
 			),
-		[formHeatRows, attackingMetrics, historicalReplacementPriceByElement],
+		[
+			formHeatRows,
+			attackingMetrics,
+			historicalReplacementPriceByElement,
+			actualComparisons,
+		],
 	);
 	const defconColumns = useMemo(
 		() =>
