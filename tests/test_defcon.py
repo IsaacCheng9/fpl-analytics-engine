@@ -1,6 +1,10 @@
 """Tests for the empirical-Bayes DefCon hit-probability model."""
 
 import math
+import os
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import polars as pl
@@ -164,6 +168,30 @@ def test_negative_binomial_tail_handles_degenerate_counts() -> None:
     assert defcon._negbin_at_least(-1, 2.0, 0.5) == 1.0
     assert defcon._negbin_at_least(1, 0.0, 0.5) == 0.0
     assert defcon._negbin_at_least(1, 2.0, 1.0) == 0.0
+    assert defcon._negbin_at_least(10, 5.0, 0.0) == 1.0
+    assert defcon._negbin_at_least(10, 5.0, -0.1) == 1.0
+
+    # Verify recurrence matches log-gamma across typical and extreme parameters,
+    # including an underflowing pmf[0] case (shape=1000, prob=0.4).
+    for threshold in (1, 10, 12):
+        for shape, prob in ((2.5, 0.6), (80.0, 0.9), (600.0, 0.985), (1000.0, 0.4)):
+            log_prob = math.log(prob)
+            log_comp = math.log1p(-prob)
+            lgamma_shape = math.lgamma(shape)
+            cdf = sum(
+                math.exp(
+                    math.lgamma(k + shape)
+                    - lgamma_shape
+                    - math.lgamma(k + 1)
+                    + shape * log_prob
+                    + k * log_comp
+                )
+                for k in range(threshold)
+            )
+            expected = max(0.0, 1.0 - cdf)
+            assert defcon._negbin_at_least(threshold, shape, prob) == pytest.approx(
+                expected, rel=1e-12, abs=1e-12
+            )
 
 
 @pytest.mark.parametrize("counts", [[6, 10], [8, 8]])
@@ -212,24 +240,67 @@ def test_count_model_rewards_higher_contribution_counts() -> None:
 
 
 def test_count_calibration_shrinks_overconfident_bucket() -> None:
-    predictions = pl.DataFrame(
-        {
-            "element": [1],
-            "count_prob": [0.8],
-        }
+    state = defcon._DefconReplayState(
+        _frame([]),
+        max_state_gw=0,
+        min_minutes=1,
+        prior_strength=defcon.DEFAULT_PRIOR_STRENGTH,
+        empirical_bayes=True,
+        min_games_for_prior=3,
+        prior=None,
     )
-    calibration_rows = pl.DataFrame(
-        {
-            "count_prob": [0.81, 0.82, 0.83, 0.84],
-            "hit": [0.0, 0.0, 0.0, 0.0],
-        }
-    )
+    bucket = defcon._prob_bin_index(0.8, bins=10)
+    state.bin_counts[bucket] = 4
+    state.bin_hits[bucket] = 0.0
 
-    calibrated = defcon._apply_count_calibration(
-        predictions, calibration_rows, bins=10, prior_strength=1
-    )
+    calibrated_prob = state.calibrate(0.8, bins=10, calibration_prior_strength=1.0)
+    assert calibrated_prob == pytest.approx((0.0 + 1.0 * 0.8) / (4 + 1.0))
+    assert calibrated_prob < 0.8
 
-    assert calibrated["prob"][0] < predictions["count_prob"][0]
+    # End-to-end check: player with high early counts who then misses shrinks
+    # their calibrated probability below the raw count probability.
+    rows = [
+        _count_game(1, 1, count=20),
+        _count_game(1, 2, count=20),
+        _count_game(1, 3, count=0),
+        _count_game(1, 4, count=0),
+        _count_game(1, 5, count=20),
+    ]
+    frame = pl.DataFrame(rows, schema_overrides={"defcon_hit": pl.Boolean})
+    table = defcon.calibrated_defcon_count_probabilities(
+        frame,
+        as_of_gw=5,
+        calibration_bins=1,
+        calibration_prior_strength=1.0,
+    )
+    row = table.filter(pl.col("element") == 1).to_dicts()[0]
+    assert row["prob"] < row["count_prob"]
+
+
+def test_negbin_at_least_subnormal_pmf0_matches_exact_log_gamma() -> None:
+    shape = 1042.0
+    prob = 0.49
+    threshold = 1085
+    pmf0 = math.exp(shape * math.log(prob))
+    assert 0.0 < pmf0 < sys.float_info.min
+
+    log_prob = math.log(prob)
+    log_comp = math.log1p(-prob)
+    lg_shape = math.lgamma(shape)
+    exact_cdf = sum(
+        math.exp(
+            math.lgamma(k + shape)
+            - lg_shape
+            - math.lgamma(k + 1)
+            + shape * log_prob
+            + k * log_comp
+        )
+        for k in range(threshold)
+    )
+    expected = max(0.0, 1.0 - exact_cdf)
+
+    actual = defcon._negbin_at_least(threshold, shape, prob)
+    assert actual == pytest.approx(expected, rel=0.0, abs=1e-15)
 
 
 def test_backtest_count_probabilities_returns_calibrated_model() -> None:
@@ -312,14 +383,14 @@ def test_count_backtest_only_builds_history_through_selected_weeks(
     monkeypatch: pytest.MonkeyPatch, gw_range: range
 ) -> None:
     history = _frame([_count_game(1, gw, count=8) for gw in range(1, 9)])
-    model = defcon._count_and_binary_probabilities
-    calls = []
+    original_advance = defcon._DefconReplayState.advance
+    calls: list[int] = []
 
-    def record_predictions(history, as_of_gw, *args):
-        calls.append(as_of_gw)
-        return model(history, as_of_gw, *args)
+    def record_advance(self: defcon._DefconReplayState, gw: int) -> None:
+        calls.append(gw)
+        original_advance(self, gw)
 
-    monkeypatch.setattr(defcon, "_count_and_binary_probabilities", record_predictions)
+    monkeypatch.setattr(defcon._DefconReplayState, "advance", record_advance)
 
     defcon.backtest_defcon_count_probabilities(history, gw_range)
 
@@ -521,13 +592,15 @@ def test_calibrated_count_probabilities_skip_unused_binary_history(
         ]
     )
     binary_calls: list[int] = []
-    original_binary = defcon.defcon_probabilities
+    original_binary = defcon._DefconReplayState.binary_priors
 
-    def record_binary(frame, as_of_gw, *args, **kwargs):
-        binary_calls.append(as_of_gw)
-        return original_binary(frame, as_of_gw, *args, **kwargs)
+    def record_binary(
+        self: defcon._DefconReplayState,
+    ) -> dict[str, tuple[float, float]]:
+        binary_calls.append(self.current_gw)
+        return original_binary(self)
 
-    monkeypatch.setattr(defcon, "defcon_probabilities", record_binary)
+    monkeypatch.setattr(defcon._DefconReplayState, "binary_priors", record_binary)
 
     result = defcon.calibrated_defcon_count_probabilities(history, as_of_gw=4)
 
@@ -555,12 +628,37 @@ def test_calibrated_count_probabilities_can_omit_the_binary_model(
         raise AssertionError("The binary model must not be fitted")
 
     monkeypatch.setattr(defcon, "defcon_probabilities", reject_binary)
+    monkeypatch.setattr(defcon._DefconReplayState, "binary_priors", reject_binary)
     count_only = defcon.calibrated_defcon_count_probabilities(
         history, as_of_gw=4, min_minutes=min_minutes, include_binary=False
     )
 
     assert full.is_empty() is (min_minutes == 200)
     assert_frame_equal(count_only, full.drop("binary_prob"), check_row_order=False)
+
+
+def test_backtest_count_probabilities_can_omit_binary_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    history = _frame(
+        [
+            _count_game(e, r, count=8 + 4 * ((e + r) % 2))
+            for e in (1, 2, 3)
+            for r in (1, 2, 3, 4)
+        ]
+    )
+    full = defcon.backtest_defcon_count_probabilities(history)
+
+    def reject_binary(*args, **kwargs):
+        raise AssertionError("The binary model must not be fitted")
+
+    monkeypatch.setattr(defcon._DefconReplayState, "binary_priors", reject_binary)
+    count_only = defcon.backtest_defcon_count_probabilities(
+        history, include_binary=False
+    )
+
+    assert "binary_prob" not in count_only.columns
+    assert_frame_equal(count_only, full.drop("binary_prob"))
 
 
 def _coded_count_game(
@@ -1001,10 +1099,35 @@ def test_min_minutes_zero_excludes_zero_minute_rows_across_models() -> None:
     ) == [(1, 3), (1, 4), (2, 2), (2, 4)]
 
 
-def test_min_minutes_zero_excludes_zero_minute_players_on_real_snapshots() -> None:
+@pytest.fixture(scope="module")
+def _real_defcon_snapshots() -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
+    """Load committed 2024-25, 2025-26, and 2026-27 histories once per module."""
     data_root = Path("data")
-    h25 = pl.read_parquet(data_root / "2025-26" / "enriched.parquet")
-    h26 = pl.read_parquet(data_root / "2026-27" / "enriched.parquet")
+    return (
+        pl.read_parquet(data_root / "2024-25" / "enriched.parquet"),
+        pl.read_parquet(data_root / "2025-26" / "enriched.parquet"),
+        pl.read_parquet(data_root / "2026-27" / "enriched.parquet"),
+    )
+
+
+@pytest.fixture(scope="module")
+def _real_2026_27_backtests(
+    _real_defcon_snapshots: tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame],
+) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
+    """Compute 2026-27 baseline and prior-backed backtests once per module."""
+    _, h25, h26 = _real_defcon_snapshots
+    prior_25 = defcon.prior_season_defcon(h25, min_minutes=60)
+    base_26 = defcon.backtest_defcon_count_probabilities(h26, min_minutes=60)
+    with_prior_26 = defcon.backtest_defcon_count_probabilities(
+        h26, min_minutes=60, prior=prior_25
+    )
+    return h26, base_26, with_prior_26
+
+
+def test_min_minutes_zero_excludes_zero_minute_players_on_real_snapshots(
+    _real_defcon_snapshots: tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame],
+) -> None:
+    _, h25, h26 = _real_defcon_snapshots
     latest_gw = h26["round"].max()
     assert isinstance(latest_gw, int)
 
@@ -1037,12 +1160,7 @@ def test_min_minutes_zero_excludes_zero_minute_players_on_real_snapshots() -> No
     cal_1 = defcon.calibrated_defcon_count_probabilities(
         h26, latest_gw, min_minutes=1, prior=prior_1
     )
-    assert_frame_equal(
-        cal_0.sort("element"),
-        cal_1.sort("element"),
-        rel_tol=1e-12,
-        abs_tol=1e-12,
-    )
+    assert_frame_equal(cal_0.sort("element"), cal_1.sort("element"), check_exact=True)
     assert set(cal_0["element"].to_list()).isdisjoint(zero_minute_outfield_26)
 
     bt_0 = defcon.backtest_defcon_count_probabilities(h26, min_minutes=0, prior=prior_0)
@@ -1050,8 +1168,7 @@ def test_min_minutes_zero_excludes_zero_minute_players_on_real_snapshots() -> No
     assert_frame_equal(
         bt_0.sort("as_of_gw", "element", "was_home", "hit"),
         bt_1.sort("as_of_gw", "element", "was_home", "hit"),
-        rel_tol=1e-12,
-        abs_tol=1e-12,
+        check_exact=True,
     )
 
 
@@ -1061,11 +1178,12 @@ LIVE_BRIER_DETERIORATION_TOLERANCE = 0.015
 LIVE_MAX_ECE = 0.06
 
 
-def test_backtest_real_snapshots_improve_2026_27_and_preserve_2025_26() -> None:
-    data_root = Path("data")
-    h24 = pl.read_parquet(data_root / "2024-25" / "enriched.parquet")
-    h25 = pl.read_parquet(data_root / "2025-26" / "enriched.parquet")
-    h26 = pl.read_parquet(data_root / "2026-27" / "enriched.parquet")
+def test_backtest_real_snapshots_improve_2026_27_and_preserve_2025_26(
+    _real_defcon_snapshots: tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame],
+    _real_2026_27_backtests: tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame],
+) -> None:
+    h24, h25, h26 = _real_defcon_snapshots
+    _, base_26_all, with_prior_26_all = _real_2026_27_backtests
 
     prior_24 = defcon.prior_season_defcon(h24, min_minutes=60)
     assert prior_24.is_empty()
@@ -1073,12 +1191,10 @@ def test_backtest_real_snapshots_improve_2026_27_and_preserve_2025_26() -> None:
     with_prior_25 = defcon.backtest_defcon_count_probabilities(
         h25, min_minutes=60, prior=prior_24
     )
-    # Polars parallel group_by can shift empirical-Bayes variance by 1 ULP.
     assert_frame_equal(
         base_25.sort("as_of_gw", "element", "was_home", "hit"),
         with_prior_25.sort("as_of_gw", "element", "was_home", "hit"),
-        rel_tol=1e-12,
-        abs_tol=1e-12,
+        check_exact=True,
     )
 
     max_round = h26["round"].max() if not h26.is_empty() else None
@@ -1090,12 +1206,11 @@ def test_backtest_real_snapshots_improve_2026_27_and_preserve_2025_26() -> None:
 
     # Freeze the strict Brier-dominance regression window at GW1-GW15 so later
     # weekly data refreshes (GW16-GW38) cannot break CI on sampling noise.
-    h26_frozen = h26.filter(pl.col("round") <= FROZEN_LIVE_REGRESSION_AS_OF_GW)
-    prior_25 = defcon.prior_season_defcon(h25, min_minutes=60)
-    assert not prior_25.is_empty()
-    base_26 = defcon.backtest_defcon_count_probabilities(h26_frozen, min_minutes=60)
-    with_prior_26 = defcon.backtest_defcon_count_probabilities(
-        h26_frozen, min_minutes=60, prior=prior_25
+    # Because the backtest is strictly point-in-time, filtering as_of_gw < 15
+    # matches running on history filtered to round <= 15.
+    base_26 = base_26_all.filter(pl.col("as_of_gw") < FROZEN_LIVE_REGRESSION_AS_OF_GW)
+    with_prior_26 = with_prior_26_all.filter(
+        pl.col("as_of_gw") < FROZEN_LIVE_REGRESSION_AS_OF_GW
     )
 
     prob_brier_prior = defcon.brier_score(with_prior_26, "prob")
@@ -1123,22 +1238,16 @@ def test_backtest_real_snapshots_improve_2026_27_and_preserve_2025_26() -> None:
     )
 
 
-def test_live_2026_27_count_model_has_no_material_deterioration() -> None:
+def test_live_2026_27_count_model_has_no_material_deterioration(
+    _real_2026_27_backtests: tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame],
+) -> None:
     """Guard live 2026-27 DefCon health without brittle strict dominance."""
-    data_root = Path("data")
-    h25 = pl.read_parquet(data_root / "2025-26" / "enriched.parquet")
-    h26 = pl.read_parquet(data_root / "2026-27" / "enriched.parquet")
+    h26, base_26, with_prior_26 = _real_2026_27_backtests
 
     max_round = h26["round"].max() if not h26.is_empty() else None
     if not isinstance(max_round, int) or max_round < 2:
         pytest.skip(f"2026-27 snapshot has max round {max_round}; need at least GW2.")
 
-    prior_25 = defcon.prior_season_defcon(h25, min_minutes=60)
-    assert not prior_25.is_empty()
-    base_26 = defcon.backtest_defcon_count_probabilities(h26, min_minutes=60)
-    with_prior_26 = defcon.backtest_defcon_count_probabilities(
-        h26, min_minutes=60, prior=prior_25
-    )
     assert not base_26.is_empty()
     assert not with_prior_26.is_empty()
 
@@ -1269,3 +1378,73 @@ def test_count_backtest_scores_each_double_gameweek_venue_once() -> None:
     by_venue = dict(scored.select("was_home", "count_prob").iter_rows())
     assert scored.height == 2
     assert by_venue[True] < by_venue[False]
+
+
+def test_replay_calibrated_defcon_matches_per_gw_live_model() -> None:
+    history = _venue_history(rounds=8)
+    replayed = defcon.replay_calibrated_defcon_probabilities(
+        history,
+        score_gameweeks=range(4, 8),
+        min_minutes=60,
+    )
+    for gw in range(4, 8):
+        venues = pl.DataFrame(
+            {
+                "element": [e for e in range(1, 21) for _ in (False, True)],
+                "was_home": [h for _ in range(1, 21) for h in (False, True)],
+            }
+        )
+        expected = (
+            defcon.calibrated_defcon_count_probabilities(
+                history,
+                gw,
+                min_minutes=60,
+                include_binary=False,
+                venues=venues,
+            )
+            .select("as_of_gw", "element", "was_home", "prob")
+            .sort("element", "was_home")
+        )
+        actual = (
+            replayed.filter(pl.col("as_of_gw") == gw)
+            .select("as_of_gw", "element", "was_home", "prob")
+            .sort("element", "was_home")
+        )
+        assert_frame_equal(actual, expected, check_exact=True)
+
+
+def test_defcon_models_are_bit_deterministic_across_polars_threads() -> None:
+    probe = """
+import json
+from pathlib import Path
+import polars as pl
+from fpl_analytics_engine import defcon
+
+h25 = pl.read_parquet(Path("data/2025-26/enriched.parquet"))
+h26 = pl.read_parquet(Path("data/2026-27/enriched.parquet"))
+prior = defcon.prior_season_defcon(h25, min_minutes=60)
+live = defcon.calibrated_defcon_count_probabilities(
+    h26, as_of_gw=12, min_minutes=60, prior=prior
+).sort("element", "was_home")
+bt = defcon.backtest_defcon_count_probabilities(
+    h26, range(1, 13), min_minutes=60, prior=prior
+).sort("as_of_gw", "element", "was_home", "hit")
+print(json.dumps({"live": live.to_dicts(), "bt": bt.to_dicts()}, sort_keys=True))
+"""
+
+    def run_probe(threads: str) -> str:
+        completed = subprocess.run(
+            [sys.executable, "-c", probe],
+            check=True,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "POLARS_MAX_THREADS": threads},
+        )
+        return completed.stdout
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        outputs = dict(
+            zip(("1", "4", "8"), pool.map(run_probe, ("1", "4", "8")), strict=True)
+        )
+    assert outputs["1"] == outputs["4"]
+    assert outputs["1"] == outputs["8"]

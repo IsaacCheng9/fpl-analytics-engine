@@ -3,7 +3,8 @@
   "buildCommand": "cd frontend && bun install --frozen-lockfile && bun run build",
   "regions": ["lhr1"],
   "env": {
-    "PYTHONPATH": "src"
+    "PYTHONPATH": "src",
+    "POLARS_MAX_THREADS": "2"
   },
   "build": {
     "env": {

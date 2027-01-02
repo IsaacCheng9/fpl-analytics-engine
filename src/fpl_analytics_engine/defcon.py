@@ -14,6 +14,7 @@ games up to and including ``as_of_gw`` inform either the prior or the player.
 """
 
 import math
+import sys
 from typing import cast
 
 import polars as pl
@@ -174,31 +175,6 @@ def venue_multipliers(
             .truediv(pl.len() + VENUE_PRIOR_APPEARANCES)
             .alias("multiplier")
         )
-    )
-
-
-def _next_appearances(history: pl.DataFrame, min_minutes: int) -> pl.DataFrame:
-    """Return each eligible appearance's venue and realised DefCon hit."""
-    return history.filter(
-        _eligible_minutes(min_minutes) & pl.col("defcon_hit").is_not_null()
-    ).select(
-        "element",
-        pl.col("round").cast(pl.Int64).alias("next_round"),
-        _venue_col(history),
-        pl.col("defcon_hit").cast(pl.Float64).alias("hit"),
-    )
-
-
-def _attach_outcomes(
-    predictions: pl.DataFrame, appearances: pl.DataFrame
-) -> pl.DataFrame:
-    """Pair each venue-specific prediction with its realised appearances."""
-    return predictions.join(
-        appearances,
-        on=["element", "next_round", "was_home"],
-        how="inner",
-        nulls_equal=True,
-        maintain_order="left_right",
     )
 
 
@@ -593,33 +569,51 @@ def expected_calibration_error(calibration: pl.DataFrame) -> float | None:
 def _negbin_at_least(threshold: int, shape: float, prob: float) -> float:
     """Return P(X >= threshold) for X ~ NegativeBinomial(shape, prob).
 
-    Computed by summing the PMF over 0..threshold-1 with ``math.lgamma`` so it
-    works for a non-integer shape without SciPy. Treat zero shape or unit
-    success probability as a point mass at zero.
+    Sum the PMF over 0..threshold-1 via the exact recurrence
+    ``pmf[k] = pmf[k - 1] * (shape + k - 1) / k * (1 - prob)`` without SciPy,
+    falling back to log-gamma if ``pmf[0]`` underflows below normal range
+    (``sys.float_info.min``). Treat zero shape or unit success probability as a
+    point mass at zero.
     """
     if threshold <= 0:
         return 1.0
     if shape <= 0 or prob >= 1.0:
         return 0.0
+    if prob <= 0.0:
+        return 1.0
 
+    q = 1.0 - prob
     log_prob = math.log(prob)
-    log_complement = math.log1p(-prob)
-    cdf = 0.0
-    for k in range(threshold):
-        log_pmf = (
-            math.lgamma(k + shape)
-            - math.lgamma(shape)
-            - math.lgamma(k + 1)
-            + shape * log_prob
-            + k * log_complement
-        )
-        cdf += math.exp(log_pmf)
+    pmf = math.exp(shape * log_prob)
+    if pmf < sys.float_info.min:
+        log_complement = math.log1p(-prob)
+        lgamma_shape = math.lgamma(shape)
+        cdf = 0.0
+        for k in range(threshold):
+            cdf += math.exp(
+                math.lgamma(k + shape)
+                - lgamma_shape
+                - math.lgamma(k + 1)
+                + shape * log_prob
+                + k * log_complement
+            )
+        return max(0.0, 1.0 - cdf)
+
+    cdf = pmf
+    for k in range(1, threshold):
+        pmf *= (shape + k - 1.0) / k * q
+        cdf += pmf
     return max(0.0, 1.0 - cdf)
 
 
-def _probability_bin(prob: str, bins: int) -> pl.Expr:
-    """Return an expression that maps a probability column to a bucket."""
-    return (pl.col(prob) * bins).floor().clip(0, bins - 1).cast(pl.Int64)
+def _prob_bin_index(prob: float, bins: int) -> int:
+    """Map a scalar probability to its calibration bucket index."""
+    bucket = math.floor(prob * bins)
+    if bucket < 0:
+        return 0
+    if bucket >= bins:
+        return bins - 1
+    return bucket
 
 
 def _gamma_position_priors(
@@ -848,88 +842,603 @@ def defcon_count_probabilities(
     )
 
 
-def _count_and_binary_probabilities(
-    history: pl.DataFrame,
-    as_of_gw: int,
-    prior_strength: float,
-    min_minutes: int,
-    empirical_bayes: bool,
-    min_games_for_prior: int,
-    prior: pl.DataFrame | None = None,
-    venues: pl.DataFrame | None = None,
-) -> pl.DataFrame:
-    """Return count and binary model probabilities for one as-of gameweek."""
-    count_model = defcon_count_probabilities(
-        history,
-        as_of_gw,
-        prior_strength,
-        min_minutes,
-        empirical_bayes,
-        min_games_for_prior,
-        prior,
-        venues,
-    ).rename({"prob": "count_prob"})
-    binary_model = defcon_probabilities(
-        history,
-        as_of_gw,
-        prior_strength,
-        min_minutes,
-        empirical_bayes,
-        min_games_for_prior,
-    ).select(
-        "element",
-        "as_of_gw",
-        pl.col("prob").alias("binary_prob"),
+def _build_prior_lookup(
+    prior: pl.DataFrame | None, has_code: bool
+) -> dict[int, tuple[float, float, int | None]]:
+    """Index cross-season DefCon priors by stable player ``code``."""
+    if (
+        prior is None
+        or prior.is_empty()
+        or not has_code
+        or not {"code", "prior_count", "prior_games"}.issubset(prior.columns)
+    ):
+        return {}
+    has_threshold = "prior_threshold" in prior.columns
+    selected = prior.select(
+        pl.col("code").cast(pl.Int64),
+        pl.col("prior_count").cast(pl.Float64),
+        pl.col("prior_games").cast(pl.Float64),
+        (
+            pl.col("prior_threshold").cast(pl.Int64)
+            if has_threshold
+            else pl.lit(None, dtype=pl.Int64)
+        ).alias("prior_threshold"),
     )
-    return count_model.join(binary_model, on=["element", "as_of_gw"], how="left")
+    lookup: dict[int, tuple[float, float, int | None]] = {}
+    for code, count, games, threshold in selected.iter_rows():
+        if code is not None and count is not None and games is not None:
+            lookup[int(code)] = (
+                float(count),
+                float(games),
+                None if threshold is None else int(threshold),
+            )
+    return lookup
 
 
-def _apply_count_calibration(
-    predictions: pl.DataFrame,
-    calibration_rows: pl.DataFrame,
-    bins: int,
-    prior_strength: float,
-) -> pl.DataFrame:
-    """Calibrate count probabilities from prior prediction buckets.
+def _appearances_by_round(
+    history: pl.DataFrame, min_minutes: int, max_round: int
+) -> dict[int, list[tuple[int, bool | None, float]]]:
+    """Partition eligible appearances by round in deterministic order."""
+    eligible = history.filter(
+        (pl.col("round") <= max_round)
+        & _eligible_minutes(min_minutes)
+        & pl.col("defcon_hit").is_not_null()
+    )
+    if eligible.is_empty():
+        return {}
+    venue_expr = _venue_col(history)
+    ordered = eligible.with_columns(
+        pl.col("round").cast(pl.Int64).alias("_round"),
+        pl.col("element").cast(pl.Int64).alias("_element"),
+        venue_expr.alias("_was_home"),
+        pl.col("defcon_hit").cast(pl.Float64).alias("_hit"),
+    )
+    sort_cols = ["_round", "_element", "_was_home"]
+    for col in ("kickoff_time", "fixture"):
+        if col in ordered.columns:
+            sort_cols.append(col)
+    sort_cols.append("_hit")
+    ordered = ordered.sort(sort_cols, nulls_last=True)
 
-    The raw count model is sharp but overconfident. For each probability bucket,
-    prior scored appearances provide an observed hit rate, counting each
-    double-gameweek fixture separately. Each current prediction is then shrunk
-    toward that bucket outcome, using its own raw count probability as the
-    prior mean so unseen buckets degrade gracefully.
+    by_round: dict[int, list[tuple[int, bool | None, float]]] = {}
+    for rnd, element, was_home, hit in ordered.select(
+        "_round", "_element", "_was_home", "_hit"
+    ).iter_rows():
+        by_round.setdefault(int(rnd), []).append((int(element), was_home, float(hit)))
+    return by_round
+
+
+class _DefconReplayState:
+    """Maintain point-in-time DefCon player, venue, and calibration state.
+
+    Pre-aggregates per-round increments once in ``O(N log N)`` time so stepping
+    across gameweeks updates running dictionaries in ``O(1)`` per player-match
+    with deterministic summation order across Polars thread counts.
     """
-    if predictions.is_empty():
-        return predictions
 
-    if calibration_rows.is_empty():
-        return predictions.with_columns(pl.col("count_prob").alias("prob"))
+    def __init__(
+        self,
+        history: pl.DataFrame,
+        max_state_gw: int,
+        *,
+        min_minutes: int,
+        prior_strength: float,
+        empirical_bayes: bool,
+        min_games_for_prior: int,
+        prior: pl.DataFrame | None,
+    ) -> None:
+        """Pre-aggregate per-round player metadata, counts, and venue splits."""
+        self.prior_strength = prior_strength
+        self.empirical_bayes = empirical_bayes
+        self.min_games_for_prior = min_games_for_prior
+        self.position_dtype: pl.DataType | type[pl.DataType] = history.schema.get(
+            "position", pl.String
+        )
+        has_code = "code" in history.columns
+        self.prior_by_code = _build_prior_lookup(prior, has_code)
 
-    calibration = (
-        calibration_rows.with_columns(
-            _probability_bin("count_prob", bins).alias("calibration_bin")
-        )
-        .group_by("calibration_bin", maintain_order=True)
-        .agg(
-            pl.len().alias("calibration_n"),
-            pl.col("hit").sum().alias("calibration_hits"),
-        )
-    )
-    return (
-        predictions.with_columns(
-            _probability_bin("count_prob", bins).alias("calibration_bin")
-        )
-        .join(calibration, on="calibration_bin", how="left")
-        .with_columns(
-            pl.col("calibration_n").fill_null(0),
-            pl.col("calibration_hits").fill_null(0),
-        )
-        .with_columns(
+        # Running state updated strictly in ascending round order.
+        self.player_meta: dict[
+            int, tuple[str | None, str | None, str | None, int | None]
+        ] = {}
+        # element -> [threshold, total_count, hits, games]
+        self.player_stats: dict[int, list[int | float]] = {}
+        # (position, was_home) -> [count_sum, appearances]
+        self.venue_stats: dict[tuple[str, bool], list[int | float]] = {}
+        # position -> [count_sum, appearances]
+        self.pos_venue_totals: dict[str, list[int | float]] = {}
+        self.bin_counts: dict[int, int] = {}
+        self.bin_hits: dict[int, float] = {}
+        self.current_gw = 0
+
+        self._meta_by_round: dict[
+            int, list[tuple[int, str | None, str | None, str | None, int | None]]
+        ] = {}
+        self._player_by_round: dict[int, list[tuple[int, int, float, int, int]]] = {}
+        self._venue_by_round: dict[int, list[tuple[str, bool, float, int]]] = {}
+
+        if history.is_empty() or max_state_gw < 1:
+            return
+
+        pit = history.filter(pl.col("round") <= max_state_gw)
+        if pit.is_empty():
+            return
+
+        # Resolve latest metadata from ALL point-in-time rows, not only
+        # eligible appearances, so mid-season transfers update immediately.
+        meta_sort = ["round"]
+        if "kickoff_time" in pit.columns:
+            meta_sort.append("kickoff_time")
+        if "fixture" in pit.columns:
+            meta_sort.append("fixture")
+        meta_aggs = [
+            pl.col("web_name").last(),
+            pl.col("position").cast(pl.String).last(),
+            pl.col("team_name").last(),
             (
-                (pl.col("calibration_hits") + prior_strength * pl.col("count_prob"))
-                / (pl.col("calibration_n") + prior_strength)
-            ).alias("prob")
+                pl.col("code").cast(pl.Int64).last()
+                if has_code
+                else pl.lit(None, dtype=pl.Int64)
+            ).alias("code"),
+        ]
+        meta_rounds = (
+            pit.sort(meta_sort, nulls_last=True)
+            .group_by(
+                pl.col("round").cast(pl.Int64).alias("_round"),
+                pl.col("element").cast(pl.Int64).alias("_element"),
+                maintain_order=True,
+            )
+            .agg(meta_aggs)
+            .sort("_element", "_round")
+            .filter(
+                pl.col("_round").eq(pl.col("_round").first().over("_element"))
+                | pl.col("web_name").ne_missing(
+                    pl.col("web_name").shift(1).over("_element")
+                )
+                | pl.col("position").ne_missing(
+                    pl.col("position").shift(1).over("_element")
+                )
+                | pl.col("team_name").ne_missing(
+                    pl.col("team_name").shift(1).over("_element")
+                )
+                | pl.col("code").ne_missing(pl.col("code").shift(1).over("_element"))
+            )
+            .sort("_round", "_element")
         )
-        .drop("calibration_bin", "calibration_n", "calibration_hits")
+        for rnd, el, web_name, pos, team_name, code in meta_rounds.iter_rows():
+            self._meta_by_round.setdefault(int(rnd), []).append(
+                (
+                    int(el),
+                    web_name,
+                    pos,
+                    team_name,
+                    None if code is None else int(code),
+                )
+            )
+
+        eligible = pit.filter(
+            _eligible_minutes(min_minutes) & pl.col("defcon_hit").is_not_null()
+        )
+        if eligible.is_empty():
+            return
+
+        elig_sort = [
+            col
+            for col in ("round", "element", "kickoff_time", "fixture")
+            if col in eligible.columns
+        ]
+        if elig_sort:
+            eligible = eligible.sort(elig_sort)
+
+        player_rounds = (
+            eligible.group_by(
+                pl.col("round").cast(pl.Int64).alias("_round"),
+                pl.col("element").cast(pl.Int64).alias("_element"),
+                maintain_order=True,
+            )
+            .agg(
+                pl.col("defcon_threshold").first().cast(pl.Int64).alias("threshold"),
+                pl.col("defensive_contribution")
+                .sum()
+                .cast(pl.Float64)
+                .alias("total_count"),
+                pl.col("defcon_hit").sum().cast(pl.Int64).alias("hits"),
+                pl.len().cast(pl.Int64).alias("games"),
+            )
+            .sort("_round", "_element")
+        )
+        for rnd, el, threshold, total_count, hits, games in player_rounds.iter_rows():
+            self._player_by_round.setdefault(int(rnd), []).append(
+                (
+                    int(el),
+                    int(threshold),
+                    float(total_count),
+                    int(hits),
+                    int(games),
+                )
+            )
+
+        if "was_home" in eligible.columns:
+            venue_rows = (
+                eligible.with_columns(
+                    pl.col("round").cast(pl.Int64).alias("_round"),
+                    pl.col("position").cast(pl.String).alias("_position"),
+                    pl.col("was_home").cast(pl.Boolean).alias("_was_home"),
+                    pl.col("defensive_contribution").cast(pl.Float64).alias("_count"),
+                )
+                .drop_nulls(["_position", "_was_home", "_count"])
+                .group_by("_round", "_position", "_was_home")
+                .agg(
+                    pl.col("_count").sum().alias("count_sum"),
+                    pl.len().cast(pl.Int64).alias("n"),
+                )
+                .sort("_round", "_position", "_was_home")
+            )
+            for rnd, pos, was_home, count_sum, n in venue_rows.iter_rows():
+                self._venue_by_round.setdefault(int(rnd), []).append(
+                    (str(pos), bool(was_home), float(count_sum), int(n))
+                )
+
+        # Ingest any pre-GW1 rows so state matches ``round <= gw`` exactly.
+        pre_rounds = sorted(
+            {
+                r
+                for r in (
+                    set(self._meta_by_round)
+                    | set(self._player_by_round)
+                    | set(self._venue_by_round)
+                )
+                if r < 1
+            }
+        )
+        for rnd in pre_rounds:
+            self._ingest_round(rnd)
+
+    def _ingest_round(self, rnd: int) -> None:
+        """Apply one gameweek's pre-aggregated increments to running state."""
+        for el, web_name, pos, team_name, code in self._meta_by_round.get(rnd, ()):
+            self.player_meta[el] = (web_name, pos, team_name, code)
+        for el, threshold, total_count, hits, games in self._player_by_round.get(
+            rnd, ()
+        ):
+            existing = self.player_stats.get(el)
+            if existing is None:
+                self.player_stats[el] = [threshold, total_count, hits, games]
+            else:
+                existing[1] += total_count
+                existing[2] += hits
+                existing[3] += games
+        for pos, was_home, count_sum, n in self._venue_by_round.get(rnd, ()):
+            key = (pos, was_home)
+            venue_entry = self.venue_stats.get(key)
+            if venue_entry is None:
+                self.venue_stats[key] = [count_sum, n]
+            else:
+                venue_entry[0] += count_sum
+                venue_entry[1] += n
+            pos_entry = self.pos_venue_totals.get(pos)
+            if pos_entry is None:
+                self.pos_venue_totals[pos] = [count_sum, n]
+            else:
+                pos_entry[0] += count_sum
+                pos_entry[1] += n
+
+    def advance(self, gw: int) -> None:
+        """Advance running state inclusively through gameweek ``gw``."""
+        for rnd in range(self.current_gw + 1, gw + 1):
+            self._ingest_round(rnd)
+        if gw > self.current_gw:
+            self.current_gw = gw
+
+    def gamma_priors(self) -> dict[str, tuple[float, float]]:
+        """Estimate Gamma(shape, rate) priors per position deterministically."""
+        by_pos: dict[str, list[tuple[float, int]]] = {}
+        for el in sorted(self.player_stats):
+            meta = self.player_meta.get(el)
+            pos = None if meta is None else meta[1]
+            if pos is None:
+                continue
+            stats = self.player_stats[el]
+            by_pos.setdefault(pos, []).append((float(stats[1]), int(stats[3])))
+
+        priors: dict[str, tuple[float, float]] = {}
+        for pos in sorted(by_pos):
+            entries = by_pos[pos]
+            total_games = sum(games for _, games in entries)
+            if total_games == 0:
+                continue
+            mean = sum(count for count, _ in entries) / total_games
+            rate = self.prior_strength
+            if self.empirical_bayes and mean > 0.0:
+                rated = [
+                    (count, games)
+                    for count, games in entries
+                    if games >= self.min_games_for_prior
+                ]
+                n_rated = len(rated)
+                if n_rated >= 2:
+                    rates = [count / games for count, games in rated]
+                    mean_rate = sum(rates) / n_rated
+                    observed_var = sum((r - mean_rate) ** 2 for r in rates) / (
+                        n_rated - 1
+                    )
+                    sampling_var = sum(mean / games for _, games in rated) / n_rated
+                    between_var = observed_var - sampling_var
+                    if between_var <= 0.0:
+                        rate = MAX_CONCENTRATION
+                    else:
+                        rate = min(
+                            max(mean / between_var, MIN_CONCENTRATION),
+                            MAX_CONCENTRATION,
+                        )
+            priors[pos] = (mean * rate, rate)
+        return priors
+
+    def binary_priors(self) -> dict[str, tuple[float, float]]:
+        """Estimate Beta(alpha, beta) priors per position deterministically."""
+        by_pos: dict[str, list[tuple[int, int]]] = {}
+        for el in sorted(self.player_stats):
+            meta = self.player_meta.get(el)
+            pos = None if meta is None else meta[1]
+            if pos is None:
+                continue
+            stats = self.player_stats[el]
+            by_pos.setdefault(pos, []).append((int(stats[2]), int(stats[3])))
+
+        priors: dict[str, tuple[float, float]] = {}
+        for pos in sorted(by_pos):
+            entries = by_pos[pos]
+            total_games = sum(games for _, games in entries)
+            if total_games == 0:
+                continue
+            mean = sum(hits for hits, _ in entries) / total_games
+            concentration = self.prior_strength
+            if self.empirical_bayes and 0.0 < mean < 1.0:
+                rated = [
+                    (hits, games)
+                    for hits, games in entries
+                    if games >= self.min_games_for_prior
+                ]
+                n_rated = len(rated)
+                if n_rated >= 2:
+                    rates = [hits / games for hits, games in rated]
+                    mean_rate = sum(rates) / n_rated
+                    observed_var = sum((r - mean_rate) ** 2 for r in rates) / (
+                        n_rated - 1
+                    )
+                    sampling_var = (
+                        sum(mean * (1.0 - mean) / games for _, games in rated) / n_rated
+                    )
+                    between_var = observed_var - sampling_var
+                    if between_var > 0.0:
+                        estimate = mean * (1.0 - mean) / between_var - 1.0
+                        concentration = min(
+                            max(estimate, MIN_CONCENTRATION), MAX_CONCENTRATION
+                        )
+            priors[pos] = (mean * concentration, (1.0 - mean) * concentration)
+        return priors
+
+    def venue_multipliers(self) -> dict[tuple[str, bool], float]:
+        """Compute current shrunk venue multipliers per (position, was_home)."""
+        mults: dict[tuple[str, bool], float] = {}
+        for (pos, was_home), (v_count, v_n) in self.venue_stats.items():
+            p_count, p_n = self.pos_venue_totals[pos]
+            if p_count > 0.0:
+                pos_mean = p_count / p_n
+                mults[(pos, was_home)] = (
+                    (v_count / pos_mean) + VENUE_PRIOR_APPEARANCES
+                ) / (v_n + VENUE_PRIOR_APPEARANCES)
+        return mults
+
+    def count_prob(
+        self,
+        element: int,
+        was_home: bool | None,
+        priors: dict[str, tuple[float, float]],
+        mults: dict[tuple[str, bool], float],
+    ) -> float:
+        """Compute raw Negative-Binomial DefCon hit probability for one row."""
+        threshold, total_count, _hits, games = self.player_stats[element]
+        meta = self.player_meta.get(element)
+        pos = None if meta is None else meta[1]
+        code = None if meta is None else meta[3]
+
+        shape_prior, rate_prior = (
+            priors.get(pos, (self.prior_strength, 1.0))
+            if pos is not None
+            else (self.prior_strength, 1.0)
+        )
+        prior_entry = None if code is None else self.prior_by_code.get(code)
+        if prior_entry is not None:
+            p_count, p_games, p_thresh = prior_entry
+            if p_games >= PRIOR_MIN_GAMES and (
+                p_thresh is None or p_thresh == int(threshold)
+            ):
+                weight = min(p_games, PRIOR_MAX_WEIGHT_GAMES)
+                prior_mean = p_count / p_games
+                post_shape = shape_prior + prior_mean * weight + float(total_count)
+                post_rate = rate_prior + weight + int(games)
+            else:
+                post_shape = shape_prior + float(total_count)
+                post_rate = rate_prior + int(games)
+        else:
+            post_shape = shape_prior + float(total_count)
+            post_rate = rate_prior + int(games)
+
+        multiplier = (
+            1.0
+            if (was_home is None or pos is None)
+            else mults.get((pos, was_home), 1.0)
+        )
+        return _negbin_at_least(
+            int(threshold), post_shape, post_rate / (post_rate + multiplier)
+        )
+
+    def binary_prob(
+        self, element: int, b_priors: dict[str, tuple[float, float]]
+    ) -> float | None:
+        """Compute Beta-Binomial DefCon hit probability for one player."""
+        meta = self.player_meta.get(element)
+        pos = None if meta is None else meta[1]
+        if pos is None or pos not in b_priors:
+            return None
+        _threshold, _total_count, hits, games = self.player_stats[element]
+        alpha_prior, beta_prior = b_priors[pos]
+        alpha = alpha_prior + int(hits)
+        beta = beta_prior + (int(games) - int(hits))
+        return alpha / (alpha + beta)
+
+    def calibrate(
+        self, count_prob: float, bins: int, calibration_prior_strength: float
+    ) -> float:
+        """Shrink one raw count probability towards prior bucket hit rates."""
+        if not self.bin_counts:
+            return count_prob
+        bucket = _prob_bin_index(count_prob, bins)
+        n = self.bin_counts.get(bucket, 0)
+        hits = self.bin_hits.get(bucket, 0.0)
+        return (hits + calibration_prior_strength * count_prob) / (
+            n + calibration_prior_strength
+        )
+
+    def update_calibration(
+        self,
+        next_appearances: list[tuple[int, bool | None, float]],
+        bins: int,
+        priors: dict[str, tuple[float, float]],
+        mults: dict[tuple[str, bool], float],
+        prob_cache: dict[tuple[int, bool | None], float],
+    ) -> None:
+        """Accumulate realised next-round appearances into calibration bins."""
+        for element, was_home, hit in next_appearances:
+            if element not in self.player_stats:
+                continue
+            key = (element, was_home)
+            raw_prob = prob_cache.get(key)
+            if raw_prob is None:
+                raw_prob = self.count_prob(element, was_home, priors, mults)
+                prob_cache[key] = raw_prob
+            bucket = _prob_bin_index(raw_prob, bins)
+            self.bin_counts[bucket] = self.bin_counts.get(bucket, 0) + 1
+            self.bin_hits[bucket] = self.bin_hits.get(bucket, 0.0) + hit
+
+
+def replay_calibrated_defcon_probabilities(
+    history: pl.DataFrame,
+    score_gameweeks: range | list[int],
+    *,
+    prior_strength: float = DEFAULT_PRIOR_STRENGTH,
+    min_minutes: int = 1,
+    empirical_bayes: bool = True,
+    min_games_for_prior: int = 3,
+    calibration_bins: int = DEFAULT_COUNT_CALIBRATION_BINS,
+    calibration_prior_strength: float = DEFAULT_COUNT_CALIBRATION_PRIOR_STRENGTH,
+    prior: pl.DataFrame | None = None,
+    venues_by_gw: dict[int, list[tuple[int, bool | None]]] | None = None,
+) -> pl.DataFrame:
+    """Replay calibrated DefCon count probabilities in a single pass.
+
+    Maintain point-in-time player stats, venue multipliers, and calibration
+    buckets across gameweeks ``1..max(score_gameweeks)`` so callers such as
+    expected-points backtests avoid refitting DefCon from scratch per week.
+
+    Args:
+        history: Enriched per-gameweek history.
+        score_gameweeks: As-of gameweeks for which calibrated probabilities are
+            emitted.
+        prior_strength: Fallback Gamma rate (in games) for small samples.
+        min_minutes: Minimum minutes for an eligible DefCon appearance.
+        empirical_bayes: Estimate the Gamma rate per position from the data.
+        min_games_for_prior: Minimum games for a player to inform the prior.
+        calibration_bins: Number of probability buckets for count calibration.
+        calibration_prior_strength: Pseudo-prediction strength for each bucket.
+        prior: Optional output of :func:`prior_season_defcon` for the previous
+            season.
+        venues_by_gw: Optional mapping from ``as_of_gw`` to the list of
+            ``(element, was_home)`` pairs to score. When omitted, emits both
+            ``True`` and ``False`` venues for every eligible player.
+
+    Returns:
+        DataFrame with ``as_of_gw``, ``element``, ``was_home``, and calibrated
+        ``prob``.
+    """
+    schema = {
+        "as_of_gw": pl.Int64,
+        "element": pl.Int64,
+        "was_home": pl.Boolean,
+        "prob": pl.Float64,
+    }
+    gws = sorted({int(gw) for gw in score_gameweeks if int(gw) >= 1})
+    if history.is_empty() or not gws:
+        return pl.DataFrame(schema=schema)
+
+    max_gw = gws[-1]
+    score_set = set(gws)
+    state = _DefconReplayState(
+        history,
+        max_state_gw=max_gw,
+        min_minutes=min_minutes,
+        prior_strength=prior_strength,
+        empirical_bayes=empirical_bayes,
+        min_games_for_prior=min_games_for_prior,
+        prior=prior,
+    )
+    app_by_round = _appearances_by_round(history, min_minutes, max_round=max_gw + 1)
+
+    out_gw: list[int] = []
+    out_el: list[int] = []
+    out_home: list[bool | None] = []
+    out_prob: list[float] = []
+
+    for gw in range(1, max_gw + 1):
+        state.advance(gw)
+        if not state.player_stats:
+            continue
+        priors = state.gamma_priors()
+        mults = state.venue_multipliers()
+        prob_cache: dict[tuple[int, bool | None], float] = {}
+
+        if gw in score_set:
+            if venues_by_gw is None:
+                requested = [
+                    (el, was_home)
+                    for el in sorted(state.player_stats)
+                    for was_home in (False, True)
+                ]
+            else:
+                requested = venues_by_gw.get(gw, [])
+            for el, was_home in requested:
+                if el not in state.player_stats:
+                    continue
+                key = (el, was_home)
+                raw = prob_cache.get(key)
+                if raw is None:
+                    raw = state.count_prob(el, was_home, priors, mults)
+                    prob_cache[key] = raw
+                out_gw.append(gw)
+                out_el.append(el)
+                out_home.append(was_home)
+                out_prob.append(
+                    state.calibrate(raw, calibration_bins, calibration_prior_strength)
+                )
+
+        if gw < max_gw:
+            next_app = app_by_round.get(gw + 1)
+            if next_app:
+                state.update_calibration(
+                    next_app, calibration_bins, priors, mults, prob_cache
+                )
+
+    if not out_gw:
+        return pl.DataFrame(schema=schema)
+    return pl.DataFrame(
+        {
+            "as_of_gw": out_gw,
+            "element": out_el,
+            "was_home": out_home,
+            "prob": out_prob,
+        },
+        schema=schema,
     )
 
 
@@ -943,6 +1452,8 @@ def backtest_defcon_count_probabilities(
     calibration_bins: int = DEFAULT_COUNT_CALIBRATION_BINS,
     calibration_prior_strength: float = DEFAULT_COUNT_CALIBRATION_PRIOR_STRENGTH,
     prior: pl.DataFrame | None = None,
+    *,
+    include_binary: bool = True,
 ) -> pl.DataFrame:
     """Score the recalibrated count model against following-GW outcomes.
 
@@ -964,102 +1475,127 @@ def backtest_defcon_count_probabilities(
         calibration_prior_strength: Pseudo-prediction strength for each bucket.
         prior: Optional output of :func:`prior_season_defcon` forwarded to the
             count probability model.
+        include_binary: Compute the diagnostic ``binary_prob`` column from the
+            same running player stats when True.
 
     Returns:
         Per-appearance rows with calibrated ``prob``, uncalibrated
-        ``count_prob``, ``binary_prob`` and realised ``hit``.
+        ``count_prob``, optional ``binary_prob``, and realised ``hit``.
     """
     if history.is_empty():
         return pl.DataFrame()
-    max_round = cast(int, history["round"].max())
+    max_round = cast(int | None, history["round"].max())
+    if max_round is None or max_round < 2:
+        return pl.DataFrame()
     if gw_range is None:
         gw_range = range(1, max_round)
     score_gameweeks = [gw for gw in gw_range if 1 <= gw < max_round]
     if not score_gameweeks:
         return pl.DataFrame()
 
-    appearances = _next_appearances(history, min_minutes)
+    last_gw = max(score_gameweeks)
+    score_set = set(score_gameweeks)
+    state = _DefconReplayState(
+        history,
+        max_state_gw=last_gw,
+        min_minutes=min_minutes,
+        prior_strength=prior_strength,
+        empirical_bayes=empirical_bayes,
+        min_games_for_prior=min_games_for_prior,
+        prior=prior,
+    )
+    app_by_round = _appearances_by_round(history, min_minutes, max_round=last_gw + 1)
 
-    frames = [
-        _count_and_binary_probabilities(
-            history,
-            as_of_gw,
-            prior_strength,
-            min_minutes,
-            empirical_bayes,
-            min_games_for_prior,
-            prior,
-            appearances.filter(pl.col("next_round") == as_of_gw + 1),
-        ).with_columns(pl.lit(as_of_gw + 1, dtype=pl.Int64).alias("next_round"))
-        for as_of_gw in range(1, max(score_gameweeks) + 1)
-    ]
-    if not frames:
-        return pl.DataFrame()
-
-    raw_scored = _attach_outcomes(pl.concat(frames, how="vertical"), appearances)
-
-    calibrated_frames = []
-    for as_of_gw in score_gameweeks:
-        predictions = raw_scored.filter(pl.col("as_of_gw") == as_of_gw)
-        calibration_rows = raw_scored.filter(pl.col("next_round") <= as_of_gw)
-        if predictions.is_empty():
+    rows_by_gw: dict[int, list[tuple[object, ...]]] = {}
+    for gw in range(1, last_gw + 1):
+        state.advance(gw)
+        if not state.player_stats:
             continue
-        calibrated_frames.append(
-            _apply_count_calibration(
-                predictions,
-                calibration_rows,
-                calibration_bins,
-                calibration_prior_strength,
+        next_app = app_by_round.get(gw + 1)
+        if not next_app:
+            continue
+
+        priors = state.gamma_priors()
+        mults = state.venue_multipliers()
+        b_priors = (
+            state.binary_priors() if (include_binary and gw in score_set) else None
+        )
+        prob_cache: dict[tuple[int, bool | None], float] = {}
+        binary_cache: dict[int, float | None] = {}
+
+        if gw in score_set:
+            gw_rows: list[tuple[object, ...]] = []
+            for element, was_home, hit in next_app:
+                if element not in state.player_stats:
+                    continue
+                key = (element, was_home)
+                c_prob = prob_cache.get(key)
+                if c_prob is None:
+                    c_prob = state.count_prob(element, was_home, priors, mults)
+                    prob_cache[key] = c_prob
+                cal_prob = state.calibrate(
+                    c_prob, calibration_bins, calibration_prior_strength
+                )
+                meta = state.player_meta.get(element)
+                web_name, pos, team_name = (
+                    (None, None, None) if meta is None else meta[:3]
+                )
+                _threshold, _total_count, hits, games = state.player_stats[element]
+                games_i, hits_i = int(games), int(hits)
+                raw_rate = hits_i / games_i
+                prefix = (
+                    element,
+                    web_name,
+                    pos,
+                    team_name,
+                    games_i,
+                    hits_i,
+                    raw_rate,
+                    c_prob,
+                    was_home,
+                    gw,
+                )
+                if b_priors is not None:
+                    if element not in binary_cache:
+                        binary_cache[element] = state.binary_prob(element, b_priors)
+                    gw_rows.append(
+                        (*prefix, binary_cache[element], gw + 1, hit, cal_prob)
+                    )
+                else:
+                    gw_rows.append((*prefix, gw + 1, hit, cal_prob))
+            if gw_rows:
+                rows_by_gw[gw] = gw_rows
+
+        if gw < last_gw:
+            state.update_calibration(
+                next_app, calibration_bins, priors, mults, prob_cache
             )
-        )
-    if not calibrated_frames:
-        return pl.DataFrame()
-    return pl.concat(calibrated_frames, how="vertical")
 
-
-def _raw_count_calibration_rows(
-    history: pl.DataFrame,
-    max_as_of_gw: int,
-    prior_strength: float,
-    min_minutes: int,
-    empirical_bayes: bool,
-    min_games_for_prior: int,
-    prior: pl.DataFrame | None = None,
-) -> pl.DataFrame:
-    """Build point-in-time raw count predictions paired with realised next-GW hits.
-
-    Skip both the unused binary model and nested per-gameweek calibration loops
-    because :func:`_apply_count_calibration` only reads ``count_prob`` and
-    ``hit``.
-    """
-    if history.is_empty() or max_as_of_gw < 1:
-        return pl.DataFrame()
-    max_round = cast(int, history["round"].max())
-    last_gw = min(max_as_of_gw, max_round - 1)
-    if last_gw < 1:
+    ordered_rows: list[tuple[object, ...]] = []
+    for gw in score_gameweeks:
+        gw_rows_out = rows_by_gw.get(gw)
+        if gw_rows_out:
+            ordered_rows.extend(gw_rows_out)
+    if not ordered_rows:
         return pl.DataFrame()
 
-    appearances = _next_appearances(history, min_minutes)
-
-    frames = [
-        defcon_count_probabilities(
-            history,
-            gw,
-            prior_strength,
-            min_minutes,
-            empirical_bayes,
-            min_games_for_prior,
-            prior,
-            appearances.filter(pl.col("next_round") == gw + 1),
-        ).select(
-            "element",
-            "was_home",
-            pl.col("prob").alias("count_prob"),
-            pl.lit(gw + 1, dtype=pl.Int64).alias("next_round"),
-        )
-        for gw in range(1, last_gw + 1)
-    ]
-    return _attach_outcomes(pl.concat(frames, how="vertical"), appearances)
+    schema: dict[str, pl.DataType | type[pl.DataType]] = {
+        "element": pl.Int64,
+        "web_name": pl.String,
+        "position": state.position_dtype,
+        "team_name": pl.String,
+        "games": pl.UInt32,
+        "hits": pl.UInt32,
+        "raw_rate": pl.Float64,
+        "count_prob": pl.Float64,
+        "was_home": pl.Boolean,
+        "as_of_gw": pl.Int64,
+        **({"binary_prob": pl.Float64} if include_binary else {}),
+        "next_round": pl.Int64,
+        "hit": pl.Float64,
+        "prob": pl.Float64,
+    }
+    return pl.DataFrame(ordered_rows, schema=schema, orient="row")
 
 
 def calibrated_defcon_count_probabilities(
@@ -1100,53 +1636,104 @@ def calibrated_defcon_count_probabilities(
         hit-rate, uncalibrated count probability, ``was_home``, and, when
         ``include_binary`` is set, binary-model probability.
     """
-    columns = [
-        "element",
-        "web_name",
-        "position",
-        "team_name",
-        "games",
-        "hits",
-        "raw_rate",
-        "prob",
-        "count_prob",
-        *(["binary_prob"] if include_binary else []),
-        "was_home",
-        "as_of_gw",
-    ]
-    model_args = (
-        history,
-        as_of_gw,
-        prior_strength,
-        min_minutes,
-        empirical_bayes,
-        min_games_for_prior,
-        prior,
-        venues,
-    )
-    current = (
-        _count_and_binary_probabilities(*model_args)
-        if include_binary
-        else defcon_count_probabilities(*model_args).rename({"prob": "count_prob"})
-    )
-    if current.is_empty():
-        return current.with_columns(
-            pl.lit(None, dtype=pl.Float64).alias("prob")
-        ).select(columns)
+    position_dtype = history.schema.get("position", pl.String)
+    schema: dict[str, pl.DataType | type[pl.DataType]] = {
+        "element": pl.Int64,
+        "web_name": pl.String,
+        "position": position_dtype,
+        "team_name": pl.String,
+        "games": pl.UInt32,
+        "hits": pl.UInt32,
+        "raw_rate": pl.Float64,
+        "prob": pl.Float64,
+        "count_prob": pl.Float64,
+        **({"binary_prob": pl.Float64} if include_binary else {}),
+        "was_home": pl.Boolean,
+        "as_of_gw": pl.Int64,
+    }
+    if history.is_empty() or as_of_gw < 1:
+        return pl.DataFrame(schema=schema)
+    max_round = cast(int | None, history["round"].max())
+    if max_round is None:
+        return pl.DataFrame(schema=schema)
 
-    calibration_rows = _raw_count_calibration_rows(
+    state_end = min(as_of_gw, max_round)
+    state = _DefconReplayState(
         history,
-        max_as_of_gw=as_of_gw - 1,
-        prior_strength=prior_strength,
+        max_state_gw=state_end,
         min_minutes=min_minutes,
+        prior_strength=prior_strength,
         empirical_bayes=empirical_bayes,
         min_games_for_prior=min_games_for_prior,
         prior=prior,
     )
-    calibrated = _apply_count_calibration(
-        current,
-        calibration_rows,
-        calibration_bins,
-        calibration_prior_strength,
+    last_cal_gw = min(as_of_gw - 1, max_round - 1)
+    app_by_round = (
+        _appearances_by_round(history, min_minutes, max_round=last_cal_gw + 1)
+        if last_cal_gw >= 1
+        else {}
     )
-    return calibrated.select(columns)
+    for gw in range(1, last_cal_gw + 1):
+        state.advance(gw)
+        if not state.player_stats:
+            continue
+        next_app = app_by_round.get(gw + 1)
+        if not next_app:
+            continue
+        priors = state.gamma_priors()
+        mults = state.venue_multipliers()
+        state.update_calibration(next_app, calibration_bins, priors, mults, {})
+
+    state.advance(state_end)
+    if not state.player_stats:
+        return pl.DataFrame(schema=schema)
+
+    priors = state.gamma_priors()
+    mults = state.venue_multipliers()
+    b_priors = state.binary_priors() if include_binary else None
+
+    venues_by_el: dict[int, list[bool | None]] = {}
+    if venues is not None and not venues.is_empty():
+        unique_venues = (
+            venues.select(
+                pl.col("element").cast(pl.Int64),
+                pl.col("was_home").cast(pl.Boolean),
+            )
+            .unique()
+            .sort("element", "was_home", nulls_last=True)
+        )
+        for el, was_home in unique_venues.iter_rows():
+            if el is not None:
+                venues_by_el.setdefault(int(el), []).append(was_home)
+
+    rows: list[tuple[object, ...]] = []
+    for el in sorted(state.player_stats):
+        meta = state.player_meta.get(el)
+        web_name, pos, team_name = (None, None, None) if meta is None else meta[:3]
+        _threshold, _total_count, hits, games = state.player_stats[el]
+        games_i, hits_i = int(games), int(hits)
+        raw_rate = hits_i / games_i
+        b_prob = None if b_priors is None else state.binary_prob(el, b_priors)
+        for was_home in venues_by_el.get(el, [None]):
+            c_prob = state.count_prob(el, was_home, priors, mults)
+            cal_prob = state.calibrate(
+                c_prob, calibration_bins, calibration_prior_strength
+            )
+            prefix = (
+                el,
+                web_name,
+                pos,
+                team_name,
+                games_i,
+                hits_i,
+                raw_rate,
+                cal_prob,
+                c_prob,
+            )
+            rows.append(
+                (*prefix, b_prob, was_home, as_of_gw)
+                if include_binary
+                else (*prefix, was_home, as_of_gw)
+            )
+
+    return pl.DataFrame(rows, schema=schema, orient="row")
