@@ -7,7 +7,11 @@ import type {
 	ExpectedPointsValidation,
 	FormValidation,
 } from "../api";
-import { buildVerdictItems, ModelEvidence } from "./ModelEvidence";
+import {
+	bestMetricValue,
+	buildVerdictItems,
+	ModelEvidence,
+} from "./ModelEvidence";
 
 const validation: DefconProbabilityValidation = {
 	n_predictions: 3002,
@@ -69,8 +73,10 @@ function renderEvidence(
 test("greys out calibration buckets with too few predictions", () => {
 	renderEvidence();
 
+	fireEvent.click(screen.getByRole("tab", { name: "DefCon Calibration" }));
 	const smallRow = screen.getByText("2 (small sample)").closest("tr");
 	const largeRow = screen.getByText("3000").closest("tr");
+	expect(smallRow).toBeVisible();
 	expect(smallRow).toHaveClass("text-zinc-400");
 	expect(largeRow).not.toHaveClass("text-zinc-400");
 	expect(
@@ -120,12 +126,9 @@ test("explains when no form-signal gameweeks can be scored", () => {
 		signals: [],
 	});
 
-	expect(
-		screen.getByText(/results start once GW10 is complete/),
-	).toBeInTheDocument();
-	expect(
-		screen.getByText("Not enough scored gameweeks yet"),
-	).toBeInTheDocument();
+	fireEvent.click(screen.getByRole("tab", { name: "Form & Minutes" }));
+	expect(screen.getByText(/results start once GW10 is complete/)).toBeVisible();
+	expect(screen.getByText("Not enough scored gameweeks yet")).toBeVisible();
 });
 
 test("shows a single-slate persistence estimate without an interval", () => {
@@ -153,6 +156,7 @@ test("shows a single-slate persistence estimate without an interval", () => {
 		],
 	});
 
+	fireEvent.click(screen.getByRole("tab", { name: "Form & Minutes" }));
 	const card = (label: string) =>
 		within(screen.getByText(label).parentElement as HTMLElement);
 	const swing = card("Recent xGI Per 90 Swing That Persists");
@@ -219,17 +223,10 @@ test.each([
 		clubValidation: sampleClubValidation,
 	});
 
-	expect(screen.getByText("Player Form Signals")).toBeInTheDocument();
-	expect(
-		screen
-			.getAllByText(new RegExp(`Not available for ${season}\\.`))
-			.map((note) => note.closest("section")?.querySelector("h3")?.textContent),
-	).toEqual(["DefCon Probability Model"]);
-	expect(screen.queryByText("Calibrated Count Brier")).not.toBeInTheDocument();
-
 	const xptsSection = screen
 		.getByText("Expected Points (xPts) Model")
 		.closest("section") as HTMLElement;
+	expect(xptsSection).toBeVisible();
 	expect(
 		within(xptsSection).getByText("xPts Rank Correlation"),
 	).toBeInTheDocument();
@@ -243,9 +240,22 @@ test.each([
 		within(xptsSection).queryByText("Vs FPL ep_next (Snapshot-Matched Subset)"),
 	).not.toBeInTheDocument();
 
+	fireEvent.click(screen.getByRole("tab", { name: "Form & Minutes" }));
+	expect(screen.getByText("Player Form Signals")).toBeVisible();
+
+	fireEvent.click(screen.getByRole("tab", { name: "DefCon Calibration" }));
+	expect(
+		screen
+			.getAllByText(new RegExp(`Not available for ${season}\\.`))
+			.map((note) => note.closest("section")?.querySelector("h3")?.textContent),
+	).toEqual(["DefCon Probability Model"]);
+	expect(screen.queryByText("Calibrated Count Brier")).not.toBeInTheDocument();
+
+	fireEvent.click(screen.getByRole("tab", { name: "Club Form" }));
 	const clubSection = screen
 		.getByText("Recent Club Form")
 		.closest("section") as HTMLElement;
+	expect(clubSection).toBeVisible();
 	expect(within(clubSection).getByText("Baseline MAE")).toBeInTheDocument();
 	expect(within(clubSection).getByText("Future Club xG")).toBeInTheDocument();
 });
@@ -257,6 +267,7 @@ test("switches the form horizon and describes a single gameweek", () => {
 		onFormHorizonChange,
 	});
 
+	fireEvent.click(screen.getByRole("tab", { name: "Form & Minutes" }));
 	const horizons = within(
 		screen.getByRole("group", { name: "Form Backtest Horizon" }),
 	);
@@ -473,9 +484,11 @@ test("highlights the best-performing rows across expected points, form, and minu
 
 	// Player Form Signals highlights Projected xGI (Default Sort) and Minutes
 	// Forecast highlights the lowest MAE row (Recency Blend).
+	fireEvent.click(screen.getByRole("tab", { name: "Form & Minutes" }));
 	const formSection = screen
 		.getByText("Player Form Signals")
 		.closest("section") as HTMLElement;
+	expect(formSection).toBeVisible();
 	const bestFormRow = within(formSection)
 		.getByText("Projected xGI (Default Sort)")
 		.closest("tr") as HTMLElement;
@@ -591,31 +604,76 @@ test("switches model tabs via the tab bar, keyboard arrows, and verdict cards", 
 		"Club Form",
 	]);
 
-	const panelFor = (name: string) =>
-		screen.getByRole("tabpanel", { name }) as HTMLElement;
+	const panelForTab = (tab: HTMLElement) => {
+		const panelId = tab.getAttribute("aria-controls");
+		expect(panelId).toBeTruthy();
+		return document.getElementById(panelId as string) as HTMLElement;
+	};
 
-	// Expected Points starts active; all other panels are hidden.
-	expect(tabs[0]).toHaveAttribute("aria-selected", "true");
-	expect(panelFor("Expected Points")).not.toHaveClass("hidden");
-	expect(panelFor("Form & Minutes")).toHaveClass("hidden");
-	expect(panelFor("DefCon Calibration")).toHaveClass("hidden");
-	expect(panelFor("Club Form")).toHaveClass("hidden");
+	// Every tab wires aria-controls to its matching tabIndex={0} tabpanel.
+	for (const tab of tabs) {
+		const panel = panelForTab(tab);
+		expect(panel).not.toBeNull();
+		expect(panel).toHaveAttribute("role", "tabpanel");
+		expect(panel).toHaveAttribute("aria-labelledby", tab.id);
+		expect(panel).toHaveAttribute("tabindex", "0");
+	}
+
+	const expectActiveTab = (activeIndex: number) => {
+		const activeTab = tabs[activeIndex];
+		const activeName = activeTab.textContent ?? "";
+		const activePanel = panelForTab(activeTab);
+		tabs.forEach((tab, index) => {
+			const isCurrent = index === activeIndex;
+			expect(tab).toHaveAttribute("aria-selected", String(isCurrent));
+			expect(tab).toHaveAttribute("tabindex", isCurrent ? "0" : "-1");
+			const panel = panelForTab(tab);
+			if (isCurrent) {
+				expect(panel).not.toHaveAttribute("hidden");
+				expect(panel).toBeVisible();
+			} else {
+				expect(panel).toHaveAttribute("hidden");
+				expect(panel).not.toBeVisible();
+			}
+		});
+		// Only the active panel is exposed to accessible tabpanel queries.
+		expect(screen.getByRole("tabpanel", { name: activeName })).toBe(
+			activePanel,
+		);
+		expect(screen.getAllByRole("tabpanel")).toEqual([activePanel]);
+	};
+
+	// Expected Points starts active; all other panels are semantically hidden.
+	expectActiveTab(0);
+
+	// ArrowLeft from the first tab wraps to the last tab and moves focus.
+	tabs[0].focus();
+	fireEvent.keyDown(tabs[0], { key: "ArrowLeft" });
+	expectActiveTab(3);
+	expect(tabs[3]).toHaveFocus();
+
+	// ArrowRight from the last tab wraps back to the first tab and moves focus.
+	fireEvent.keyDown(tabs[3], { key: "ArrowRight" });
+	expectActiveTab(0);
+	expect(tabs[0]).toHaveFocus();
 
 	// Clicking a tab activates its panel.
 	fireEvent.click(tabs[1]);
-	expect(tabs[1]).toHaveAttribute("aria-selected", "true");
-	expect(panelFor("Expected Points")).toHaveClass("hidden");
-	expect(panelFor("Form & Minutes")).not.toHaveClass("hidden");
+	expectActiveTab(1);
 
-	// Keyboard ArrowRight moves to DefCon Calibration, End jumps to Club Form.
+	// ArrowRight moves to DefCon Calibration, ArrowLeft steps back, End/Home jump.
 	fireEvent.keyDown(tabs[1], { key: "ArrowRight" });
-	expect(tabs[2]).toHaveAttribute("aria-selected", "true");
-	expect(panelFor("DefCon Calibration")).not.toHaveClass("hidden");
-	fireEvent.keyDown(tabs[2], { key: "End" });
-	expect(tabs[3]).toHaveAttribute("aria-selected", "true");
-	expect(panelFor("Club Form")).not.toHaveClass("hidden");
+	expectActiveTab(2);
+	expect(tabs[2]).toHaveFocus();
+	fireEvent.keyDown(tabs[2], { key: "ArrowLeft" });
+	expectActiveTab(1);
+	expect(tabs[1]).toHaveFocus();
+	fireEvent.keyDown(tabs[1], { key: "End" });
+	expectActiveTab(3);
+	expect(tabs[3]).toHaveFocus();
 	fireEvent.keyDown(tabs[3], { key: "Home" });
-	expect(tabs[0]).toHaveAttribute("aria-selected", "true");
+	expectActiveTab(0);
+	expect(tabs[0]).toHaveFocus();
 
 	// Clicking a verdict card jumps to its matching model tab.
 	const strip = screen.getByRole("region", {
@@ -626,16 +684,62 @@ test("switches model tabs via the tab bar, keyboard arrows, and verdict cards", 
 			name: /Recent club form does not beat the season baseline/,
 		}),
 	);
-	expect(tabs[3]).toHaveAttribute("aria-selected", "true");
-	expect(panelFor("Club Form")).not.toHaveClass("hidden");
+	expectActiveTab(3);
 
 	fireEvent.click(
 		within(strip).getByRole("button", {
 			name: /DefCon is well-calibrated/,
 		}),
 	);
-	expect(tabs[2]).toHaveAttribute("aria-selected", "true");
-	expect(panelFor("DefCon Calibration")).not.toHaveClass("hidden");
+	expectActiveTab(2);
+});
+
+test("bestMetricValue picks unique or partial winners and returns null on all-equal ties or sparse inputs", () => {
+	// Non-first highest winner.
+	expect(bestMetricValue([0.2, 0.5, 0.3], "highest")).toBe(0.5);
+	// All-equal ties return null so every row is not stamped Best.
+	expect(bestMetricValue([0.5, 0.5, 0.5], "highest")).toBeNull();
+	expect(bestMetricValue([0.5, 0.5, 0.5], "lowest")).toBeNull();
+	// Partial ties still highlight co-winners.
+	expect(bestMetricValue([0.5, 0.5, 0.3], "highest")).toBe(0.5);
+	expect(bestMetricValue([0.3, 0.5, 0.3], "lowest")).toBe(0.3);
+	// Negative values compare properly in both directions.
+	expect(bestMetricValue([-0.8, -0.2, -0.5], "highest")).toBe(-0.2);
+	expect(bestMetricValue([-0.8, -0.2, -0.5], "lowest")).toBe(-0.8);
+	// Fewer than two finite values mixed with nulls or non-finite entries.
+	expect(bestMetricValue([null, 0.5, undefined, Number.NaN], "highest")).toBe(
+		null,
+	);
+	expect(bestMetricValue([null, Number.POSITIVE_INFINITY, 0.5], "lowest")).toBe(
+		null,
+	);
+	expect(bestMetricValue([null, 0.2, 0.7, undefined], "highest")).toBe(0.7);
+});
+
+test("does not stamp Best on any row when all table metrics tie", () => {
+	renderEvidence(validation, emptyFormValidation, {
+		expectedPointsValidation: {
+			...expectedPoints1Gw,
+			ep_next_signals: [],
+			signals: [
+				{
+					signal: "expected_points",
+					rank_correlation: 0.25,
+					top_points: 4.5,
+					pair_accuracy: 0.6,
+				},
+				{
+					signal: "projected_xgi",
+					rank_correlation: 0.25,
+					top_points: 4.5,
+					pair_accuracy: 0.6,
+				},
+			],
+		},
+	});
+
+	const table = screen.getByRole("table");
+	expect(within(table).queryByText("Best")).not.toBeInTheDocument();
 });
 
 test("shows a neutral unavailable DefCon verdict on pre-2025-26 seasons", () => {

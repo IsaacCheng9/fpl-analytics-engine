@@ -1,4 +1,10 @@
-import { type KeyboardEvent, useId, useRef, useState } from "react";
+import {
+	type KeyboardEvent,
+	type ReactNode,
+	useId,
+	useRef,
+	useState,
+} from "react";
 import type {
 	ClubFormValidation,
 	DefconProbabilityValidation,
@@ -490,7 +496,7 @@ function VerdictCard({
 			type="button"
 			aria-current={isActive ? "true" : undefined}
 			onClick={onSelect}
-			className={`flex h-full cursor-pointer flex-col justify-between rounded-md border p-3.5 text-left focus-visible:outline-2 focus-visible:outline-sky-500 ${accentStyle.border} ${
+			className={`flex h-full cursor-pointer flex-col rounded-md border p-3.5 text-left focus-visible:outline-2 focus-visible:outline-sky-500 ${accentStyle.border} ${
 				isActive
 					? "border-zinc-400 bg-zinc-50/80 ring-1 ring-zinc-300 dark:border-zinc-500 dark:bg-zinc-900 dark:ring-zinc-600"
 					: "border-zinc-200 bg-white hover:border-zinc-300 hover:bg-zinc-50/50 dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700 dark:hover:bg-zinc-800/40"
@@ -507,7 +513,7 @@ function VerdictCard({
 						className={`font-medium text-[11px] ${
 							isActive
 								? "text-zinc-700 dark:text-zinc-200"
-								: "text-zinc-400 dark:text-zinc-500"
+								: "text-zinc-500 dark:text-zinc-400"
 						}`}
 					>
 						{isActive ? "Viewing" : "Inspect"}
@@ -521,6 +527,31 @@ function VerdictCard({
 				</p>
 			</div>
 		</button>
+	);
+}
+
+function ModelTabPanel({
+	baseId,
+	tabId,
+	isActive,
+	children,
+}: {
+	baseId: string;
+	tabId: EvidenceModelTab;
+	isActive: boolean;
+	children: ReactNode;
+}) {
+	return (
+		<div
+			id={`${baseId}-panel-${tabId}`}
+			role="tabpanel"
+			aria-labelledby={`${baseId}-tab-${tabId}`}
+			// biome-ignore lint/a11y/noNoninteractiveTabindex: WAI-ARIA tabs pattern makes the active tabpanel focusable.
+			tabIndex={0}
+			hidden={!isActive}
+		>
+			{children}
+		</div>
 	);
 }
 
@@ -568,9 +599,9 @@ function targetLabel(target: string): string {
 	return target;
 }
 
-// Identify the winning metric across at least two finite rows so a lone row is
-// not labelled Best without a comparison.
-function bestMetricValue(
+// Identify the winning metric across at least two finite rows with a real
+// spread, so a lone row or all-equal table is not labelled Best.
+export function bestMetricValue(
 	values: Array<number | null | undefined>,
 	direction: "highest" | "lowest",
 ): number | null {
@@ -580,7 +611,12 @@ function bestMetricValue(
 	if (finite.length < 2) {
 		return null;
 	}
-	return direction === "highest" ? Math.max(...finite) : Math.min(...finite);
+	const min = Math.min(...finite);
+	const max = Math.max(...finite);
+	if (min === max) {
+		return null;
+	}
+	return direction === "highest" ? max : min;
 }
 
 const BEST_ROW_CLASS = "bg-emerald-50/70 dark:bg-emerald-950/30";
@@ -1335,13 +1371,12 @@ export function ModelEvidence({
 					})}
 				</div>
 
-				{/* Inactive panels stay hidden with CSS display:none so the browser
-				    shows only the active model without vertical scrolling. */}
-				<div
-					id={`${baseId}-panel-xpts`}
-					role="tabpanel"
-					aria-labelledby={`${baseId}-tab-xpts`}
-					className={activeTab === "xpts" ? undefined : "hidden"}
+				{/* Inactive panels use native hidden so only the active model is
+				    exposed visually and in the accessibility tree. */}
+				<ModelTabPanel
+					baseId={baseId}
+					tabId="xpts"
+					isActive={activeTab === "xpts"}
 				>
 					<ExpectedPointsSection
 						validation={expectedPointsValidation}
@@ -1353,13 +1388,12 @@ export function ModelEvidence({
 						selectedHorizon={expectedPointsHorizon}
 						onHorizonChange={onExpectedPointsHorizonChange}
 					/>
-				</div>
+				</ModelTabPanel>
 
-				<div
-					id={`${baseId}-panel-form`}
-					role="tabpanel"
-					aria-labelledby={`${baseId}-tab-form`}
-					className={activeTab === "form" ? undefined : "hidden"}
+				<ModelTabPanel
+					baseId={baseId}
+					tabId="form"
+					isActive={activeTab === "form"}
 				>
 					<FormSignalSection
 						validation={formValidation}
@@ -1368,13 +1402,12 @@ export function ModelEvidence({
 						selectedHorizon={formHorizon}
 						onHorizonChange={onFormHorizonChange}
 					/>
-				</div>
+				</ModelTabPanel>
 
-				<div
-					id={`${baseId}-panel-defcon`}
-					role="tabpanel"
-					aria-labelledby={`${baseId}-tab-defcon`}
-					className={activeTab === "defcon" ? undefined : "hidden"}
+				<ModelTabPanel
+					baseId={baseId}
+					tabId="defcon"
+					isActive={activeTab === "defcon"}
 				>
 					<section aria-busy={isLoadingSeason} className={resultSectionClass}>
 						<div className="mb-3">
@@ -1506,13 +1539,12 @@ export function ModelEvidence({
 							/>
 						)}
 					</section>
-				</div>
+				</ModelTabPanel>
 
-				<div
-					id={`${baseId}-panel-club`}
-					role="tabpanel"
-					aria-labelledby={`${baseId}-tab-club`}
-					className={activeTab === "club" ? undefined : "hidden"}
+				<ModelTabPanel
+					baseId={baseId}
+					tabId="club"
+					isActive={activeTab === "club"}
 				>
 					<section aria-busy={isLoadingSeason} className={resultSectionClass}>
 						<div className="mb-3">
@@ -1595,7 +1627,7 @@ export function ModelEvidence({
 							/>
 						)}
 					</section>
-				</div>
+				</ModelTabPanel>
 			</div>
 		</div>
 	);

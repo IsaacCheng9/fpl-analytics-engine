@@ -224,34 +224,42 @@ test("renders the research tab with backtest summaries", async () => {
 	await waitFor(() => {
 		expect(screen.getByText("Backtested Evidence")).toBeInTheDocument();
 	});
-	expect(screen.getByText("Player Form Signals")).toBeInTheDocument();
-	expect(screen.getByText("+2.8%")).toBeInTheDocument();
-	expect(screen.getByText("95% interval -3.4% to +8.3%")).toBeInTheDocument();
-	expect(screen.getByText("+42.8%")).toBeInTheDocument();
-	expect(screen.getByText("Projected xGI (Default Sort)")).toBeInTheDocument();
+	const modelTabs = within(
+		screen.getByRole("tablist", { name: "Research Models" }),
+	);
+	expect(screen.getByText("Expected Points (xPts) Model")).toBeVisible();
+
+	fireEvent.click(modelTabs.getByRole("tab", { name: "Form & Minutes" }));
+	expect(screen.getByText("Player Form Signals")).toBeVisible();
+	expect(screen.getByText("+2.8%")).toBeVisible();
+	expect(screen.getByText("95% interval -3.4% to +8.3%")).toBeVisible();
+	expect(screen.getByText("+42.8%")).toBeVisible();
+	expect(screen.getByText("Projected xGI (Default Sort)")).toBeVisible();
 	expect(
 		screen.getByText("Projected xGI (Ignoring Recent Minutes)"),
-	).toBeInTheDocument();
-	expect(
-		screen.getByText("Recency Blend (Projected Mins)"),
-	).toBeInTheDocument();
-	expect(screen.getByText("14.8")).toBeInTheDocument();
-	expect(screen.getByText("DefCon Probability Model")).toBeInTheDocument();
-	expect(screen.getByText("Calibrated Count Brier")).toBeInTheDocument();
-	expect(screen.getByText("0.139")).toBeInTheDocument();
-	expect(screen.getByText("+1.4% vs binary")).toBeInTheDocument();
-	expect(screen.getByText("Future Club xG")).toBeInTheDocument();
-	expect(screen.getByText("Future Club xGC")).toBeInTheDocument();
-	expect(screen.getByText("Recent Club Form")).toBeInTheDocument();
-	expect(screen.getByText("Baseline MAE")).toBeInTheDocument();
-	expect(screen.getByText(/Historical FDR is excluded/)).toBeInTheDocument();
+	).toBeVisible();
+	expect(screen.getByText("Recency Blend (Projected Mins)")).toBeVisible();
+	expect(screen.getByText("14.8")).toBeVisible();
+
+	fireEvent.click(modelTabs.getByRole("tab", { name: "DefCon Calibration" }));
+	expect(screen.getByText("DefCon Probability Model")).toBeVisible();
+	expect(screen.getByText("Calibrated Count Brier")).toBeVisible();
+	expect(screen.getByText("0.139")).toBeVisible();
+	expect(screen.getByText("+1.4% vs binary")).toBeVisible();
 	const bucketHeader = screen.getByRole("columnheader", { name: /Bucket/ });
 	fireEvent.click(
 		within(bucketHeader).getByRole("button", { name: "Show explanation" }),
 	);
 	expect(
 		screen.getByText(/Buckets group predicted probabilities/),
-	).toBeInTheDocument();
+	).toBeVisible();
+
+	fireEvent.click(modelTabs.getByRole("tab", { name: "Club Form" }));
+	expect(screen.getByText("Recent Club Form")).toBeVisible();
+	expect(screen.getByText("Future Club xG")).toBeVisible();
+	expect(screen.getByText("Future Club xGC")).toBeVisible();
+	expect(screen.getByText("Baseline MAE")).toBeVisible();
+	expect(screen.getByText(/Historical FDR is excluded/)).toBeVisible();
 	await waitFor(() => {
 		const calls = vi.mocked(fetch).mock.calls.map(([input]) => String(input));
 		expect(
@@ -354,6 +362,12 @@ test("defaults research to the last complete season early in a live season", asy
 		expect(screen.getByText("Future Club xG")).toBeInTheDocument();
 	}
 
+	fireEvent.click(
+		within(screen.getByRole("tablist", { name: "Research Models" })).getByRole(
+			"tab",
+			{ name: "Form & Minutes" },
+		),
+	);
 	const formHorizons = within(
 		screen.getByRole("group", { name: "Form Backtest Horizon" }),
 	);
