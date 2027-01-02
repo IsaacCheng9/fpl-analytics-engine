@@ -231,15 +231,14 @@ test("starts collapsed by default and hides mode switcher until expanded", async
 
 	fireEvent.click(showButton);
 
-	expect(screen.getByRole("button", { name: "Hide Chart" })).toHaveAttribute(
-		"aria-expanded",
-		"true",
-	);
 	expect(
-		screen.getByRole("region", { name: "Attacking Form Scatter Chart" }),
+		await screen.findByRole("button", { name: "Hide Chart" }),
+	).toHaveAttribute("aria-expanded", "true");
+	expect(
+		await screen.findByRole("region", { name: "Attacking Form Scatter Chart" }),
 	).toBeInTheDocument();
 	expect(
-		screen.getByRole("button", { name: "Projected xGI vs Price" }),
+		await screen.findByRole("button", { name: "Projected xGI vs Price" }),
 	).toHaveAttribute("aria-pressed", "true");
 	expect(window.localStorage.getItem("fpl-form-scatter-collapsed")).toBe(
 		"false",
@@ -259,11 +258,13 @@ test("skips chart computation until the chart is expanded", async () => {
 	expect(readProjectedXgi).not.toHaveBeenCalled();
 
 	fireEvent.click(screen.getByRole("button", { name: "Show Chart" }));
-	expect(readProjectedXgi).toHaveBeenCalled();
+	await waitFor(() => {
+		expect(readProjectedXgi).toHaveBeenCalled();
+	});
 	await screen.findByText("Projected xGI");
 });
 
-test("contains a chart failure and recovers when the mode changes", async () => {
+test("contains a chart failure and recovers on retry", async () => {
 	window.localStorage.setItem("fpl-form-scatter-collapsed", "false");
 	const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
 	scatterPlotState.failureEnabled = true;
@@ -275,13 +276,52 @@ test("contains a chart failure and recovers when the mode changes", async () => 
 		);
 
 		scatterPlotState.failureEnabled = false;
-		fireEvent.click(
-			screen.getByRole("button", { name: "Est. xGI/90 vs Projected Minutes" }),
-		);
-		expect(await screen.findByText("Projected Minutes")).toBeInTheDocument();
+		fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+		expect(await screen.findByText("Projected xGI")).toBeInTheDocument();
 		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 	} finally {
 		scatterPlotState.failureEnabled = false;
+		consoleError.mockRestore();
+	}
+});
+
+test("contains a rejected lazy FormScatterPlot chunk import", async () => {
+	window.localStorage.setItem("fpl-form-scatter-collapsed", "false");
+	const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+	vi.resetModules();
+	vi.doMock("./FormScatterPlot", () =>
+		Promise.reject(
+			new TypeError(
+				"Failed to fetch dynamically imported module: https://test/assets/FormScatterPlot-old.js",
+			),
+		),
+	);
+	try {
+		const { FormScatter: FreshFormScatter } = await import("./FormScatter");
+		render(<FreshFormScatter players={samplePlayers} />);
+
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			"Unable to load Attacking Form Chart",
+		);
+		expect(scatterPlotState.lastProps).toBeNull();
+		expect(
+			screen.getByRole("button", { name: "Reload page" }),
+		).toBeInTheDocument();
+	} finally {
+		vi.doMock("./FormScatterPlot", async (importOriginal) => {
+			const actual = await importOriginal<typeof import("./FormScatterPlot")>();
+			return {
+				...actual,
+				FormScatterPlot: (props: FormScatterPlotProps) => {
+					scatterPlotState.lastProps = props;
+					if (scatterPlotState.failureEnabled) {
+						throw new Error("Simulated chart failure");
+					}
+					return <actual.FormScatterPlot {...props} />;
+				},
+			};
+		});
+		vi.resetModules();
 		consoleError.mockRestore();
 	}
 });
@@ -535,16 +575,16 @@ test("handles single-point, zero-xPts, and non-positive price edge cases in xPts
 	expect(zeroPricePoint?.xptsPerMillion).toBeNull();
 });
 
-test("falls back safely when localStorage is invalid or throws", () => {
+test("falls back safely when localStorage is invalid or throws", async () => {
 	window.localStorage.setItem("fpl-form-scatter-collapsed", "false");
 	window.localStorage.setItem("fpl-form-scatter-mode", "unknown-mode");
 	window.localStorage.setItem("fpl-form-scatter-xpts-horizon", "99");
 
 	const { unmount } = render(<FormScatter players={samplePlayers} />);
 	expect(
-		screen.getByRole("heading", { name: "Projected xGI vs Price" }),
+		await screen.findByRole("heading", { name: "Projected xGI vs Price" }),
 	).toBeInTheDocument();
-	fireEvent.click(screen.getByRole("button", { name: "xPts vs Price" }));
+	fireEvent.click(await screen.findByRole("button", { name: "xPts vs Price" }));
 	expect(
 		within(screen.getByRole("group", { name: "Horizon" })).getByRole("button", {
 			name: "1 GW",
@@ -706,12 +746,12 @@ test("handles single-point geometry cleanly across all three modes", async () =>
 	expect(screen.getByText("Equal Rate (y = x)")).toBeInTheDocument();
 });
 
-test("renders empty state when no players qualify for the active mode", () => {
+test("renders empty state when no players qualify for the active mode", async () => {
 	window.localStorage.setItem("fpl-form-scatter-collapsed", "false");
 	const { rerender } = render(<FormScatter players={[]} />);
 
 	expect(
-		screen.getByText("No qualifying players for this mode and filter."),
+		await screen.findByText("No qualifying players for this mode and filter."),
 	).toBeInTheDocument();
 
 	rerender(
@@ -830,7 +870,37 @@ test("groups points by position, supports squad/shortlist colour mode, and handl
 	expect(within(region).queryByText("In Picks")).not.toBeInTheDocument();
 });
 
-test("highlights only the hovered dot across series and handles hover-then-click", async () => {
+test("preserves colourBy selection across Hide Chart and Show Chart", async () => {
+	window.localStorage.setItem("fpl-form-scatter-collapsed", "false");
+	render(
+		<FormScatter
+			players={samplePlayers}
+			ownedElements={new Set([2, 3])}
+			shortlist={[3, 4]}
+		/>,
+	);
+
+	const squadButton = await screen.findByRole("button", {
+		name: "Squad / Shortlist",
+	});
+	fireEvent.click(squadButton);
+	expect(squadButton).toHaveAttribute("aria-pressed", "true");
+	expect(screen.getByText("In Picks")).toBeInTheDocument();
+
+	fireEvent.click(screen.getByRole("button", { name: "Hide Chart" }));
+	expect(
+		screen.queryByRole("region", { name: "Attacking Form Scatter Chart" }),
+	).not.toBeInTheDocument();
+
+	fireEvent.click(screen.getByRole("button", { name: "Show Chart" }));
+	const restoredSquadButton = await screen.findByRole("button", {
+		name: "Squad / Shortlist",
+	});
+	expect(restoredSquadButton).toHaveAttribute("aria-pressed", "true");
+	expect(screen.getByText("In Picks")).toBeInTheDocument();
+});
+
+test("applies CSS hover class without React hover state churn and handles hover-then-click", async () => {
 	window.localStorage.setItem("fpl-form-scatter-collapsed", "false");
 	const onPlayerClick = vi.fn();
 	const { container } = render(
@@ -847,37 +917,26 @@ test("highlights only the hovered dot across series and handles hover-then-click
 	const getCircles = () =>
 		Array.from(container.querySelectorAll(".recharts-scatter-symbol circle"));
 	expect(getCircles().every((c) => c.getAttribute("r") === "5")).toBe(true);
+	expect(getCircles().every((c) => c.classList.contains("scatter-dot"))).toBe(
+		true,
+	);
 	expect(getCircles()[0]).toHaveStyle({ cursor: "pointer" });
 
-	// Hover the first series dot (GK, element 1); index-0 dots in other series stay r=5.
+	// Hover styling is CSS-driven, so mouseEnter/mouseLeave never mutates SVG
+	// radii or triggers React state updates across series.
 	fireEvent.mouseEnter(getCircles()[0]);
-	expect(getCircles().map((c) => c.getAttribute("r"))).toEqual([
-		"7",
-		"5",
-		"5",
-		"5",
-	]);
+	expect(getCircles().every((c) => c.getAttribute("r") === "5")).toBe(true);
 
-	// Hovering another dot and receiving a late mouseLeave from the first keeps the second active.
 	fireEvent.mouseEnter(getCircles()[2]);
 	fireEvent.mouseLeave(getCircles()[0]);
-	expect(getCircles().map((c) => c.getAttribute("r"))).toEqual([
-		"5",
-		"5",
-		"7",
-		"5",
-	]);
+	expect(getCircles().every((c) => c.getAttribute("r") === "5")).toBe(true);
 
-	// Clicking the hovered dot fires onPlayerClick and clears the hover ring.
+	// Clicking a hovered dot still fires onPlayerClick with the right element.
 	fireEvent.click(getCircles()[2]);
 	expect(onPlayerClick).toHaveBeenCalledTimes(1);
 	expect(onPlayerClick).toHaveBeenCalledWith(3);
-	expect(getCircles().every((c) => c.getAttribute("r") === "5")).toBe(true);
 
-	// Hover then leave resets radius cleanly.
-	fireEvent.mouseEnter(getCircles()[1]);
-	expect(getCircles()[1].getAttribute("r")).toBe("7");
-	fireEvent.mouseLeave(getCircles()[1]);
+	fireEvent.mouseLeave(getCircles()[2]);
 	expect(getCircles().every((c) => c.getAttribute("r") === "5")).toBe(true);
 });
 

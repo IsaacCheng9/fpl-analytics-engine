@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { Position } from "../api";
 import {
 	ACTUAL_COMPARISON_LABELS,
@@ -45,8 +46,7 @@ export function DashboardFilterBar({
 	asOfGw,
 	latestGw,
 	fplTeamId,
-	fplTeamInput,
-	canImportFplTeam,
+	fplTeamResetKey = 0,
 	showMoreFilters,
 	hasMoreFilters,
 	moreFilterCount,
@@ -66,7 +66,6 @@ export function DashboardFilterBar({
 	onMinGamesChange,
 	onWindowSizeChange,
 	onAsOfGwChange,
-	onFplTeamInputChange,
 	onImportFplTeam,
 	onClearFplTeam,
 	onToggleMoreFilters,
@@ -94,8 +93,7 @@ export function DashboardFilterBar({
 	asOfGw: number | null;
 	latestGw: number;
 	fplTeamId: number | null;
-	fplTeamInput: string;
-	canImportFplTeam: boolean;
+	fplTeamResetKey?: number;
 	showMoreFilters: boolean;
 	hasMoreFilters: boolean;
 	moreFilterCount: number;
@@ -115,8 +113,7 @@ export function DashboardFilterBar({
 	onMinGamesChange: (value: number | null) => void;
 	onWindowSizeChange: (value: number | null) => void;
 	onAsOfGwChange: (value: number | null) => void;
-	onFplTeamInputChange: (value: string) => void;
-	onImportFplTeam: () => void;
+	onImportFplTeam: (teamId: number) => void;
 	onClearFplTeam: () => void;
 	onToggleMoreFilters: () => void;
 	onApplyFilterPreset: (preset: FilterPreset) => void;
@@ -134,6 +131,25 @@ export function DashboardFilterBar({
 	onResetTransferFilters: () => void;
 }) {
 	const showTransferFilters = isPlayerTab(tab);
+	// Keep the team ID draft local so typing digits never re-renders App,
+	// DataTable, or FormScatter; resync when fplTeamId or history state changes.
+	const [fplTeamInput, setFplTeamInput] = useState(
+		() => fplTeamId?.toString() ?? "",
+	);
+	const [prevTeamSync, setPrevTeamSync] = useState({
+		fplTeamId,
+		fplTeamResetKey,
+	});
+	if (
+		prevTeamSync.fplTeamId !== fplTeamId ||
+		prevTeamSync.fplTeamResetKey !== fplTeamResetKey
+	) {
+		setPrevTeamSync({ fplTeamId, fplTeamResetKey });
+		setFplTeamInput(fplTeamId?.toString() ?? "");
+	}
+	const parsedFplTeamInput = Number(fplTeamInput);
+	const canImportFplTeam =
+		Number.isInteger(parsedFplTeamInput) && parsedFplTeamInput > 0;
 
 	return (
 		<div
@@ -310,7 +326,9 @@ export function DashboardFilterBar({
 						className={`items-end gap-2 sm:flex ${showMoreFilters ? "flex" : "hidden"}`}
 						onSubmit={(event) => {
 							event.preventDefault();
-							onImportFplTeam();
+							if (canImportFplTeam) {
+								onImportFplTeam(parsedFplTeamInput);
+							}
 						}}
 					>
 						<label className={labelClass}>
@@ -322,7 +340,7 @@ export function DashboardFilterBar({
 								placeholder="e.g. 12345"
 								className={`${inputClass} w-32`}
 								value={fplTeamInput}
-								onChange={(event) => onFplTeamInputChange(event.target.value)}
+								onChange={(event) => setFplTeamInput(event.target.value)}
 							/>
 						</label>
 						<button
@@ -336,7 +354,10 @@ export function DashboardFilterBar({
 							<button
 								type="button"
 								className="mb-0 rounded-md px-2 py-1.5 font-medium text-sm text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-								onClick={onClearFplTeam}
+								onClick={() => {
+									setFplTeamInput("");
+									onClearFplTeam();
+								}}
 							>
 								Clear
 							</button>

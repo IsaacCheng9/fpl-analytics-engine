@@ -19,6 +19,7 @@ import {
 	normaliseSellingPriceOverride,
 	type PlannerChip,
 	type PlannerHorizon,
+	POINTS_PER_HIT,
 	resolveTransfers,
 	sellingPrice,
 	type TransferDraft,
@@ -36,6 +37,8 @@ const MAX_TWO_TRANSFER_INCOMING_PRIMARY = 8;
 const MAX_TWO_TRANSFER_INCOMING_GW1 = 4;
 const MAX_TWO_TRANSFER_INCOMING_ENABLERS = 2;
 const MAX_TWO_TRANSFER_EVALUATIONS = 500;
+const TWO_TRANSFER_SAFETY_EPSILON_POINTS = 0.25;
+const TWO_TRANSFER_SAFETY_EPSILON_XGI = 0.025;
 
 type PlayingPosition = "GK" | "DEF" | "MID" | "FWD";
 
@@ -178,16 +181,64 @@ function getSellingPriceOverride(
 	return normaliseSellingPriceOverride(raw);
 }
 
-function findMinPriceTenths(
+type ClubMinPrice = {
+	team: string | null;
+	minPriceTenths: number;
+};
+
+// Precompute the cheapest incoming price per club sorted ascending so
+// per-pair minimum price lookup checks at most a few clubs with zero array copies.
+function buildClubMinPrices(
 	candidates: readonly IncomingCandidate[],
-): number | null {
-	let minPrice: number | null = null;
+): ClubMinPrice[] {
+	const minByClub = new Map<string | null, number>();
 	for (const candidate of candidates) {
-		if (minPrice === null || candidate.buyTenths < minPrice) {
-			minPrice = candidate.buyTenths;
+		const existing = minByClub.get(candidate.team);
+		if (existing === undefined || candidate.buyTenths < existing) {
+			minByClub.set(candidate.team, candidate.buyTenths);
 		}
 	}
-	return minPrice;
+	const entries: ClubMinPrice[] = [];
+	for (const [team, minPriceTenths] of minByClub) {
+		entries.push({ team, minPriceTenths });
+	}
+	entries.sort((left, right) => left.minPriceTenths - right.minPriceTenths);
+	return entries;
+}
+
+function findMinPriceTenthsForPair(
+	minPriceEntries: readonly ClubMinPrice[],
+	clubCounts: ReadonlyMap<string, number>,
+	outA: OutgoingCandidate,
+	outB: OutgoingCandidate,
+): number | null {
+	for (const entry of minPriceEntries) {
+		if (isSingleLegClubLegal(clubCounts, outA, outB, entry.team)) {
+			return entry.minPriceTenths;
+		}
+	}
+	return null;
+}
+
+function findTopAffordablePriceTenths(
+	candidates: readonly IncomingCandidate[] | null,
+	clubCounts: ReadonlyMap<string, number>,
+	outA: OutgoingCandidate,
+	outB: OutgoingCandidate,
+	maxBuyTenths: number,
+): number | null {
+	if (candidates === null) {
+		return null;
+	}
+	for (const candidate of candidates) {
+		if (
+			candidate.buyTenths <= maxBuyTenths &&
+			isSingleLegClubLegal(clubCounts, outA, outB, candidate.team)
+		) {
+			return candidate.buyTenths;
+		}
+	}
+	return null;
 }
 
 function isSingleLegClubLegal(
@@ -211,6 +262,9 @@ function isSingleLegClubLegal(
 // budget enablers that can fund the top option on the paired leg.
 function selectIncomingForPairLeg(
 	eligible: readonly IncomingCandidate[],
+	clubCounts: ReadonlyMap<string, number>,
+	outA: OutgoingCandidate,
+	outB: OutgoingCandidate,
 	combinedBudgetTenths: number,
 	pairedMinPriceTenths: number,
 	pairedTopPriceTenths: number | null,
@@ -225,7 +279,11 @@ function selectIncomingForPairLeg(
 		if (chosen.length >= MAX_TWO_TRANSFER_INCOMING_PRIMARY) {
 			break;
 		}
-		if (candidate.buyTenths <= maxBuyTenths) {
+		if (
+			candidate.buyTenths <= maxBuyTenths &&
+			!chosenIds.has(candidate.element) &&
+			isSingleLegClubLegal(clubCounts, outA, outB, candidate.team)
+		) {
 			chosen.push(candidate);
 			chosenIds.add(candidate.element);
 		}
@@ -239,7 +297,8 @@ function selectIncomingForPairLeg(
 			}
 			if (
 				candidate.buyTenths <= maxBuyTenths &&
-				!chosenIds.has(candidate.element)
+				!chosenIds.has(candidate.element) &&
+				isSingleLegClubLegal(clubCounts, outA, outB, candidate.team)
 			) {
 				chosen.push(candidate);
 				chosenIds.add(candidate.element);
@@ -260,7 +319,8 @@ function selectIncomingForPairLeg(
 			}
 			if (
 				candidate.buyTenths <= enablerMaxBuyTenths &&
-				!chosenIds.has(candidate.element)
+				!chosenIds.has(candidate.element) &&
+				isSingleLegClubLegal(clubCounts, outA, outB, candidate.team)
 			) {
 				chosen.push(candidate);
 				chosenIds.add(candidate.element);
@@ -279,6 +339,120 @@ function selectIncomingForPairLeg(
 	}
 
 	return chosen;
+}
+
+// Compare two candidate pairs in best-first order (negative means left is better).
+function comparePairCandidates(
+	left: PairCandidate,
+	right: PairCandidate,
+): number {
+	const gainDiff = right.fastDelta - left.fastDelta;
+	if (Math.abs(gainDiff) > FLOAT_EPSILON) {
+		return gainDiff;
+	}
+	if (left.remainingBankTenths !== right.remainingBankTenths) {
+		return right.remainingBankTenths - left.remainingBankTenths;
+	}
+	if (left.unavailableOutgoingCount !== right.unavailableOutgoingCount) {
+		return right.unavailableOutgoingCount - left.unavailableOutgoingCount;
+	}
+	if (left.doubtfulOutgoingCount !== right.doubtfulOutgoingCount) {
+		return right.doubtfulOutgoingCount - left.doubtfulOutgoingCount;
+	}
+	if (left.outA.element !== right.outA.element) {
+		return left.outA.element - right.outA.element;
+	}
+	if (left.outB.element !== right.outB.element) {
+		return left.outB.element - right.outB.element;
+	}
+	if (left.inA.element !== right.inA.element) {
+		return left.inA.element - right.inA.element;
+	}
+	return left.inB.element - right.inB.element;
+}
+
+// Return true when a candidate with raw fields would strictly beat an existing
+// worst entry in the bounded top-K heap, avoiding PairCandidate allocation for
+// the vast majority of rejected pairs.
+function beatsWorstPair(
+	worst: PairCandidate,
+	fastDelta: number,
+	remainingBankTenths: number,
+	unavailableOutgoingCount: number,
+	doubtfulOutgoingCount: number,
+	outAElement: number,
+	outBElement: number,
+	inAElement: number,
+	inBElement: number,
+): boolean {
+	const gainDiff = worst.fastDelta - fastDelta;
+	if (Math.abs(gainDiff) > FLOAT_EPSILON) {
+		return gainDiff < 0;
+	}
+	if (remainingBankTenths !== worst.remainingBankTenths) {
+		return remainingBankTenths > worst.remainingBankTenths;
+	}
+	if (unavailableOutgoingCount !== worst.unavailableOutgoingCount) {
+		return unavailableOutgoingCount > worst.unavailableOutgoingCount;
+	}
+	if (doubtfulOutgoingCount !== worst.doubtfulOutgoingCount) {
+		return doubtfulOutgoingCount > worst.doubtfulOutgoingCount;
+	}
+	if (outAElement !== worst.outA.element) {
+		return outAElement < worst.outA.element;
+	}
+	if (outBElement !== worst.outB.element) {
+		return outBElement < worst.outB.element;
+	}
+	if (inAElement !== worst.inA.element) {
+		return inAElement < worst.inA.element;
+	}
+	return inBElement < worst.inB.element;
+}
+
+// Maintain a bounded heap where index 0 is the worst (largest under
+// comparePairCandidates) entry among the retained top K candidates.
+function pushTopPairHeap(
+	heap: PairCandidate[],
+	candidate: PairCandidate,
+	capacity: number,
+): void {
+	if (heap.length < capacity) {
+		let index = heap.length;
+		heap.push(candidate);
+		while (index > 0) {
+			const parent = (index - 1) >> 1;
+			if (comparePairCandidates(heap[index], heap[parent]) <= 0) {
+				break;
+			}
+			const tmp = heap[parent];
+			heap[parent] = heap[index];
+			heap[index] = tmp;
+			index = parent;
+		}
+		return;
+	}
+	heap[0] = candidate;
+	let index = 0;
+	const length = heap.length;
+	while (true) {
+		const left = (index << 1) + 1;
+		if (left >= length) {
+			break;
+		}
+		const right = left + 1;
+		let worstChild = left;
+		if (right < length && comparePairCandidates(heap[right], heap[left]) > 0) {
+			worstChild = right;
+		}
+		if (comparePairCandidates(heap[worstChild], heap[index]) <= 0) {
+			break;
+		}
+		const tmp = heap[index];
+		heap[index] = heap[worstChild];
+		heap[worstChild] = tmp;
+		index = worstChild;
+	}
 }
 
 function exceedsClubLimitAfterPair(
@@ -694,6 +868,7 @@ export function suggestTransfers({
 
 	const baseSquadSlots: FastSquadSlot[] = [];
 	const outgoingCandidates: OutgoingCandidate[] = [];
+	const seenOutgoingElements = new Set<number>();
 	for (const row of squadRows) {
 		const position = playerPosition(row);
 		if (!isPlayingPosition(position)) {
@@ -761,6 +936,9 @@ export function suggestTransfers({
 				rawRem > 0,
 			hasValidGw1: includeGw1Candidates,
 		});
+		if (seenOutgoingElements.has(row.pick.element)) {
+			continue;
+		}
 		const override = getSellingPriceOverride(
 			sellingPriceOverrides,
 			row.pick.element,
@@ -769,6 +947,7 @@ export function suggestTransfers({
 		if (sell === null) {
 			continue;
 		}
+		seenOutgoingElements.add(row.pick.element);
 		const isUnavailable =
 			overriddenOut ||
 			(!overriddenAvailable &&
@@ -801,8 +980,12 @@ export function suggestTransfers({
 		MID: [],
 		FWD: [],
 	};
+	const seenIncomingElements = new Set<number>();
 	for (const current of currentPlayers) {
-		if (squadByElement.has(current.element)) {
+		if (
+			squadByElement.has(current.element) ||
+			seenIncomingElements.has(current.element)
+		) {
 			continue;
 		}
 		if (!isPlayingPosition(current.position)) {
@@ -859,6 +1042,7 @@ export function suggestTransfers({
 					typeof form.expected_points === "number" &&
 					Number.isFinite(form.expected_points)));
 		const gw1Projection = rawGw1 ?? 0;
+		seenIncomingElements.add(current.element);
 		eligibleByPosition[current.position].push({
 			current,
 			element: current.element,
@@ -1066,9 +1250,18 @@ export function suggestTransfers({
 		baselineEffectiveHorizon,
 		includeGw1Candidates,
 	);
-	const pairCandidates: PairCandidate[] = [];
-	const seenPairKeys = new Set<string>();
+	const minPriceByPosition: Record<PlayingPosition, ClubMinPrice[]> = {
+		GK: buildClubMinPrices(eligibleByPosition.GK),
+		DEF: buildClubMinPrices(eligibleByPosition.DEF),
+		MID: buildClubMinPrices(eligibleByPosition.MID),
+		FWD: buildClubMinPrices(eligibleByPosition.FWD),
+	};
+	const topPairsHeap: PairCandidate[] = [];
 
+	// Every emitted tuple (outA, inA, outB, inB) is unique by construction:
+	// leftIndex < rightIndex with distinct outgoing elements gives unique
+	// outA < outB; poolA and poolB deduplicate incoming elements; inA !== inB;
+	// and samePosition enforces inA < inB while cross-position pools are disjoint.
 	for (
 		let leftIndex = 0;
 		leftIndex < outgoingCandidates.length;
@@ -1086,19 +1279,21 @@ export function suggestTransfers({
 			const combinedBudgetTenths =
 				bankTenths + outA.sellTenths + outB.sellTenths;
 
-			const eligibleA = eligibleByPosition[outA.position].filter((candidate) =>
-				isSingleLegClubLegal(clubCounts, outA, outB, candidate.team),
-			);
 			const samePosition = outA.position === outB.position;
-			const eligibleB = samePosition
-				? eligibleA
-				: eligibleByPosition[outB.position].filter((candidate) =>
-						isSingleLegClubLegal(clubCounts, outA, outB, candidate.team),
-					);
-			const minPriceA = findMinPriceTenths(eligibleA);
+			const minPriceA = findMinPriceTenthsForPair(
+				minPriceByPosition[outA.position],
+				clubCounts,
+				outA,
+				outB,
+			);
 			const minPriceB = samePosition
 				? minPriceA
-				: findMinPriceTenths(eligibleB);
+				: findMinPriceTenthsForPair(
+						minPriceByPosition[outB.position],
+						clubCounts,
+						outA,
+						outB,
+					);
 			if (minPriceA === null || minPriceB === null) {
 				continue;
 			}
@@ -1106,58 +1301,74 @@ export function suggestTransfers({
 				continue;
 			}
 
-			const topAffordableA =
-				eligibleA.find(
-					(candidate) =>
-						candidate.buyTenths <= combinedBudgetTenths - minPriceB,
-				) ?? null;
-			const topAffordableB =
-				eligibleB.find(
-					(candidate) =>
-						candidate.buyTenths <= combinedBudgetTenths - minPriceA,
-				) ?? null;
+			const eligibleA = eligibleByPosition[outA.position];
+			const eligibleB = eligibleByPosition[outB.position];
+			const topAffordablePriceA = findTopAffordablePriceTenths(
+				eligibleA,
+				clubCounts,
+				outA,
+				outB,
+				combinedBudgetTenths - minPriceB,
+			);
+			const topAffordablePriceB = samePosition
+				? topAffordablePriceA
+				: findTopAffordablePriceTenths(
+						eligibleB,
+						clubCounts,
+						outA,
+						outB,
+						combinedBudgetTenths - minPriceA,
+					);
 
 			const eligibleGw1A =
 				eligibleByPositionByGw1 !== null
-					? eligibleByPositionByGw1[outA.position].filter((candidate) =>
-							isSingleLegClubLegal(clubCounts, outA, outB, candidate.team),
-						)
+					? eligibleByPositionByGw1[outA.position]
 					: null;
 			const eligibleGw1B =
 				eligibleByPositionByGw1 !== null
-					? samePosition
-						? eligibleGw1A
-						: eligibleByPositionByGw1[outB.position].filter((candidate) =>
-								isSingleLegClubLegal(clubCounts, outA, outB, candidate.team),
-							)
+					? eligibleByPositionByGw1[outB.position]
 					: null;
-			const topAffordableGw1A =
-				eligibleGw1A?.find(
-					(candidate) =>
-						candidate.buyTenths <= combinedBudgetTenths - minPriceB,
-				) ?? null;
-			const topAffordableGw1B =
-				eligibleGw1B?.find(
-					(candidate) =>
-						candidate.buyTenths <= combinedBudgetTenths - minPriceA,
-				) ?? null;
+			const topAffordableGw1PriceA = findTopAffordablePriceTenths(
+				eligibleGw1A,
+				clubCounts,
+				outA,
+				outB,
+				combinedBudgetTenths - minPriceB,
+			);
+			const topAffordableGw1PriceB = samePosition
+				? topAffordableGw1PriceA
+				: findTopAffordablePriceTenths(
+						eligibleGw1B,
+						clubCounts,
+						outA,
+						outB,
+						combinedBudgetTenths - minPriceA,
+					);
 
 			const poolA = selectIncomingForPairLeg(
 				eligibleA,
+				clubCounts,
+				outA,
+				outB,
 				combinedBudgetTenths,
 				minPriceB,
-				topAffordableB?.buyTenths ?? null,
+				topAffordablePriceB,
 				eligibleGw1A,
-				topAffordableGw1B?.buyTenths ?? null,
+				topAffordableGw1PriceB,
 			);
-			const poolB = selectIncomingForPairLeg(
-				eligibleB,
-				combinedBudgetTenths,
-				minPriceA,
-				topAffordableA?.buyTenths ?? null,
-				eligibleGw1B,
-				topAffordableGw1A?.buyTenths ?? null,
-			);
+			const poolB = samePosition
+				? poolA
+				: selectIncomingForPairLeg(
+						eligibleB,
+						clubCounts,
+						outA,
+						outB,
+						combinedBudgetTenths,
+						minPriceA,
+						topAffordablePriceA,
+						eligibleGw1B,
+						topAffordableGw1PriceA,
+					);
 
 			const unavailableOutgoingCount =
 				(outA.isUnavailable ? 1 : 0) + (outB.isUnavailable ? 1 : 0);
@@ -1179,11 +1390,6 @@ export function suggestTransfers({
 					if (exceedsClubLimitAfterPair(clubCounts, outA, inA, outB, inB)) {
 						continue;
 					}
-					const key = `${outA.element}-${inA.element}|${outB.element}-${inB.element}`;
-					if (seenPairKeys.has(key)) {
-						continue;
-					}
-					seenPairKeys.add(key);
 
 					const fastDelta = scorePairDelta(
 						outA.squadSlotIndex,
@@ -1191,59 +1397,98 @@ export function suggestTransfers({
 						outB.squadSlotIndex,
 						inB.slot,
 					);
-					pairCandidates.push({
-						outA,
-						inA,
-						outB,
-						inB,
-						fastDelta,
-						remainingBankTenths: combinedBudgetTenths - spendTenths,
-						unavailableOutgoingCount,
-						doubtfulOutgoingCount,
-					});
+					const remainingBankTenths = combinedBudgetTenths - spendTenths;
+					if (
+						topPairsHeap.length === MAX_TWO_TRANSFER_EVALUATIONS &&
+						!beatsWorstPair(
+							topPairsHeap[0],
+							fastDelta,
+							remainingBankTenths,
+							unavailableOutgoingCount,
+							doubtfulOutgoingCount,
+							outA.element,
+							outB.element,
+							inA.element,
+							inB.element,
+						)
+					) {
+						continue;
+					}
+					pushTopPairHeap(
+						topPairsHeap,
+						{
+							outA,
+							inA,
+							outB,
+							inB,
+							fastDelta,
+							remainingBankTenths,
+							unavailableOutgoingCount,
+							doubtfulOutgoingCount,
+						},
+						MAX_TWO_TRANSFER_EVALUATIONS,
+					);
 				}
 			}
 		}
 	}
 
-	pairCandidates.sort((left, right) => {
-		const gainDiff = right.fastDelta - left.fastDelta;
-		if (Math.abs(gainDiff) > FLOAT_EPSILON) {
-			return gainDiff;
-		}
-		if (left.remainingBankTenths !== right.remainingBankTenths) {
-			return right.remainingBankTenths - left.remainingBankTenths;
-		}
-		if (left.unavailableOutgoingCount !== right.unavailableOutgoingCount) {
-			return right.unavailableOutgoingCount - left.unavailableOutgoingCount;
-		}
-		if (left.doubtfulOutgoingCount !== right.doubtfulOutgoingCount) {
-			return right.doubtfulOutgoingCount - left.doubtfulOutgoingCount;
-		}
-		if (left.outA.element !== right.outA.element) {
-			return left.outA.element - right.outA.element;
-		}
-		if (left.outB.element !== right.outB.element) {
-			return left.outB.element - right.outB.element;
-		}
-		if (left.inA.element !== right.inA.element) {
-			return left.inA.element - right.inA.element;
-		}
-		return left.inB.element - right.inB.element;
-	});
+	topPairsHeap.sort(comparePairCandidates);
 
-	const evalCount = Math.min(
-		pairCandidates.length,
-		MAX_TWO_TRANSFER_EVALUATIONS,
-	);
-	for (let index = 0; index < evalCount; index += 1) {
-		const pair = pairCandidates[index];
+	const waivesHits = chip === "wildcard" || chip === "freehit";
+	const twoTransferHitCost =
+		baselineMetric === "points" && !waivesHits
+			? Math.max(0, 2 - (freeTransfers ?? 1)) * POINTS_PER_HIT
+			: 0;
+	const baselineChipGross = baseline.planned?.grossDelta ?? 0;
+	const safetyEpsilon =
+		baselineMetric === "points"
+			? TWO_TRANSFER_SAFETY_EPSILON_POINTS
+			: TWO_TRANSFER_SAFETY_EPSILON_XGI;
+	// Track the top-limit confirmed net deltas so we can stop evaluating once
+	// remaining fast-scored candidates cannot catch the kth move even with a
+	// generous safety buffer.
+	const topConfirmedNetDeltas: number[] = [];
+
+	for (let index = 0; index < topPairsHeap.length; index += 1) {
+		const pair = topPairsHeap[index];
+		const estimatedGrossDelta = pair.fastDelta + baselineChipGross;
+		const upperBoundNetDelta = estimatedGrossDelta - twoTransferHitCost;
+		const upperBoundIncrementalNet = pair.fastDelta - twoTransferHitCost;
+		if (
+			upperBoundNetDelta + safetyEpsilon <= minNetGain ||
+			upperBoundIncrementalNet + safetyEpsilon <= minNetGain
+		) {
+			break;
+		}
+		if (
+			topConfirmedNetDeltas.length >= limit &&
+			estimatedGrossDelta + safetyEpsilon <
+				topConfirmedNetDeltas[limit - 1] + twoTransferHitCost
+		) {
+			break;
+		}
+
 		const ranked = evaluateMove([
 			[pair.outA, pair.inA],
 			[pair.outB, pair.inB],
 		]);
 		if (ranked !== null) {
 			rankedSuggestions.push(ranked);
+			const netDelta = ranked.suggestion.netDelta;
+			if (
+				topConfirmedNetDeltas.length < limit ||
+				netDelta > topConfirmedNetDeltas[limit - 1]
+			) {
+				let insertAt = topConfirmedNetDeltas.length;
+				while (insertAt > 0 && topConfirmedNetDeltas[insertAt - 1] < netDelta) {
+					insertAt -= 1;
+				}
+				topConfirmedNetDeltas.splice(insertAt, 0, netDelta);
+				if (topConfirmedNetDeltas.length > limit) {
+					topConfirmedNetDeltas.pop();
+				}
+			}
 		}
 	}
 

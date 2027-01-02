@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import {
 	type CSSProperties,
+	memo,
 	type ReactNode,
 	type Ref,
 	useId,
@@ -166,7 +167,7 @@ function PaginationControls<T>({
 	);
 }
 
-export function DataTable<T>({
+function DataTableInner<T>({
 	data,
 	columns,
 	onRowClick,
@@ -511,3 +512,5 @@ export function DataTable<T>({
 		</div>
 	);
 }
+
+export const DataTable = memo(DataTableInner) as typeof DataTableInner;

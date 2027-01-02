@@ -3,7 +3,9 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { ApiError } from "./api";
 import {
 	createQueryClient,
+	LIVE_OVERLAY_GC_TIME_MS,
 	LIVE_OVERLAY_STALE_TIME_MS,
+	SNAPSHOT_GC_TIME_MS,
 	SNAPSHOT_QUERY_OPTIONS,
 	shouldRetryQuery,
 } from "./queryClient";
@@ -14,17 +16,21 @@ afterEach(() => {
 });
 
 describe("queryClient defaults", () => {
-	test("defaults to live-overlay freshness with window-focus refetching", () => {
+	test("defaults to live-overlay freshness with 30-minute gcTime and window-focus refetching", () => {
 		const client = createQueryClient();
 		const defaults = client.getDefaultOptions().queries;
 
 		expect(defaults?.staleTime).toBe(LIVE_OVERLAY_STALE_TIME_MS);
+		expect(defaults?.gcTime).toBe(LIVE_OVERLAY_GC_TIME_MS);
+		expect(defaults?.gcTime).toBe(30 * 60_000);
 		expect(defaults?.refetchOnWindowFocus).toBe(true);
 		expect(defaults?.retry).toBe(shouldRetryQuery);
 	});
 
-	test("marks immutable snapshot options as infinitely fresh without focus refetches", () => {
+	test("marks immutable snapshot options as infinitely fresh with 60-minute gcTime", () => {
 		expect(SNAPSHOT_QUERY_OPTIONS.staleTime).toBe(Number.POSITIVE_INFINITY);
+		expect(SNAPSHOT_QUERY_OPTIONS.gcTime).toBe(SNAPSHOT_GC_TIME_MS);
+		expect(SNAPSHOT_QUERY_OPTIONS.gcTime).toBe(60 * 60_000);
 		expect(SNAPSHOT_QUERY_OPTIONS.refetchOnWindowFocus).toBe(false);
 	});
 
@@ -121,6 +127,52 @@ describe("queryClient defaults", () => {
 		expect(queryFn).toHaveBeenCalledTimes(1);
 
 		unsubscribeRemounted();
+		client.unmount();
+		client.clear();
+	});
+
+	test("retains inactive live-overlay and snapshot queries past the 5-minute default gcTime", async () => {
+		vi.useFakeTimers();
+		const client = createQueryClient();
+		client.mount();
+
+		const liveQueryFn = vi.fn().mockResolvedValue("live-v1");
+		const liveObserver = new QueryObserver<string>(client, {
+			queryKey: ["form", 5, 0, null],
+			queryFn: liveQueryFn,
+		});
+		const unsubLive = liveObserver.subscribe(() => {});
+		await vi.waitFor(() => {
+			expect(liveObserver.getCurrentResult().data).toBe("live-v1");
+		});
+		unsubLive();
+
+		const snapshotQueryFn = vi.fn().mockResolvedValue("snap-v1");
+		const snapshotObserver = new QueryObserver<string>(client, {
+			queryKey: ["clubs", "2025-26", 5, 30],
+			queryFn: snapshotQueryFn,
+			...SNAPSHOT_QUERY_OPTIONS,
+		});
+		const unsubSnap = snapshotObserver.subscribe(() => {});
+		await vi.waitFor(() => {
+			expect(snapshotObserver.getCurrentResult().data).toBe("snap-v1");
+		});
+		unsubSnap();
+
+		// Past TanStack Query's 5-minute default (10 min): both stay cached.
+		vi.advanceTimersByTime(10 * 60_000);
+		expect(client.getQueryData(["form", 5, 0, null])).toBe("live-v1");
+		expect(client.getQueryData(["clubs", "2025-26", 5, 30])).toBe("snap-v1");
+
+		// Past live-overlay gcTime (35 min total): live query evicted, snapshot kept.
+		vi.advanceTimersByTime(25 * 60_000);
+		expect(client.getQueryData(["form", 5, 0, null])).toBeUndefined();
+		expect(client.getQueryData(["clubs", "2025-26", 5, 30])).toBe("snap-v1");
+
+		// Past snapshot gcTime (65 min total): snapshot evicted.
+		vi.advanceTimersByTime(30 * 60_000);
+		expect(client.getQueryData(["clubs", "2025-26", 5, 30])).toBeUndefined();
+
 		client.unmount();
 		client.clear();
 	});

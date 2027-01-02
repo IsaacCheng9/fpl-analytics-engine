@@ -1,9 +1,11 @@
-import { beforeEach, describe, expect, test } from "vitest";
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { DEFAULT_PLAYER_WINDOW } from "./state";
 import {
 	DEFAULT_URL_STATE,
 	readHistoryUrlState,
 	readUrlState,
+	useUrlState,
 	writeUrlState,
 } from "./urlState";
 
@@ -271,5 +273,170 @@ describe("actual comparison visibility", () => {
 			goals: false,
 			assists: true,
 		});
+	});
+});
+
+describe("useUrlState search debouncing", () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+	});
+
+	test("coalesces rapid playerSearch edits into a single replaceState after 150 ms", () => {
+		const replaceSpy = vi.spyOn(window.history, "replaceState");
+		const pushSpy = vi.spyOn(window.history, "pushState");
+		const { result } = renderHook(() => useUrlState());
+		replaceSpy.mockClear();
+		pushSpy.mockClear();
+
+		act(() => {
+			result.current[1].playerSearch("s");
+		});
+		act(() => {
+			vi.advanceTimersByTime(50);
+		});
+		act(() => {
+			result.current[1].playerSearch("sa");
+		});
+		act(() => {
+			vi.advanceTimersByTime(50);
+		});
+		act(() => {
+			result.current[1].playerSearch("saka");
+		});
+		act(() => {
+			vi.advanceTimersByTime(149);
+		});
+
+		expect(replaceSpy).not.toHaveBeenCalled();
+		expect(pushSpy).not.toHaveBeenCalled();
+		expect(window.location.search).toBe("");
+
+		act(() => {
+			vi.advanceTimersByTime(1);
+		});
+
+		expect(replaceSpy).toHaveBeenCalledTimes(1);
+		expect(pushSpy).not.toHaveBeenCalled();
+		expect(window.location.search).toBe("?q=saka");
+	});
+
+	test("flushes pending search query onto departing history entry before pushState on navigation", () => {
+		const replaceSpy = vi.spyOn(window.history, "replaceState");
+		const pushSpy = vi.spyOn(window.history, "pushState");
+		const { result } = renderHook(() => useUrlState());
+		replaceSpy.mockClear();
+		pushSpy.mockClear();
+
+		act(() => {
+			result.current[1].playerSearch("saka");
+		});
+		act(() => {
+			vi.advanceTimersByTime(50);
+		});
+		expect(replaceSpy).not.toHaveBeenCalled();
+		expect(pushSpy).not.toHaveBeenCalled();
+
+		act(() => {
+			result.current[1].selectedElement(7);
+		});
+
+		expect(replaceSpy).toHaveBeenCalledTimes(1);
+		expect(replaceSpy.mock.calls[0]?.[2]).toBe("/?q=saka");
+		expect(pushSpy).toHaveBeenCalledTimes(1);
+		expect(pushSpy.mock.calls[0]?.[2]).toBe("/?q=saka&player=7");
+		expect(replaceSpy.mock.invocationCallOrder[0]).toBeLessThan(
+			pushSpy.mock.invocationCallOrder[0],
+		);
+		expect(window.location.search).toBe("?q=saka&player=7");
+
+		act(() => {
+			vi.advanceTimersByTime(200);
+		});
+		expect(replaceSpy).toHaveBeenCalledTimes(1);
+		expect(pushSpy).toHaveBeenCalledTimes(1);
+	});
+
+	test("cancels pending search timer and writes both immediately on non-search filter change", () => {
+		const replaceSpy = vi.spyOn(window.history, "replaceState");
+		const pushSpy = vi.spyOn(window.history, "pushState");
+		const { result } = renderHook(() => useUrlState());
+		replaceSpy.mockClear();
+		pushSpy.mockClear();
+
+		act(() => {
+			result.current[1].playerSearch("saka");
+		});
+		act(() => {
+			vi.advanceTimersByTime(50);
+		});
+		expect(replaceSpy).not.toHaveBeenCalled();
+
+		act(() => {
+			result.current[1].position("MID");
+		});
+
+		expect(replaceSpy).toHaveBeenCalledTimes(1);
+		expect(pushSpy).not.toHaveBeenCalled();
+		const params = new URLSearchParams(window.location.search);
+		expect(params.get("q")).toBe("saka");
+		expect(params.get("position")).toBe("MID");
+
+		act(() => {
+			vi.advanceTimersByTime(200);
+		});
+		expect(replaceSpy).toHaveBeenCalledTimes(1);
+		expect(pushSpy).not.toHaveBeenCalled();
+	});
+
+	test("cancels pending search timer on popstate so restored URL stays untouched", () => {
+		const replaceSpy = vi.spyOn(window.history, "replaceState");
+		const pushSpy = vi.spyOn(window.history, "pushState");
+		const { result } = renderHook(() => useUrlState());
+		replaceSpy.mockClear();
+		pushSpy.mockClear();
+
+		act(() => {
+			result.current[1].playerSearch("saka");
+		});
+		act(() => {
+			vi.advanceTimersByTime(50);
+		});
+		expect(replaceSpy).not.toHaveBeenCalled();
+
+		const restoredState = { ...DEFAULT_URL_STATE, tab: "defcon" as const };
+		window.history.replaceState(
+			{ fplUrlState: restoredState },
+			"",
+			"/?tab=defcon",
+		);
+		replaceSpy.mockClear();
+
+		act(() => {
+			window.dispatchEvent(
+				new PopStateEvent("popstate", {
+					state: { fplUrlState: restoredState },
+				}),
+			);
+		});
+
+		expect(result.current[0].tab).toBe("defcon");
+		expect(result.current[0].playerSearch).toBe("");
+		expect(window.location.search).toBe("?tab=defcon");
+		replaceSpy.mockClear();
+		pushSpy.mockClear();
+
+		act(() => {
+			vi.advanceTimersByTime(200);
+		});
+
+		expect(replaceSpy).not.toHaveBeenCalled();
+		expect(pushSpy).not.toHaveBeenCalled();
+		expect(window.location.search).toBe("?tab=defcon");
+		expect(result.current[0].playerSearch).toBe("");
 	});
 });

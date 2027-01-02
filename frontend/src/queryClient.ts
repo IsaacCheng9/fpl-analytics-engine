@@ -5,14 +5,24 @@ import { ApiError } from "./api";
 // for endpoints overlaid with live FPL bootstrap data.
 export const LIVE_OVERLAY_STALE_TIME_MS = 15 * 60_000;
 
+// Keep inactive live-overlay queries cached past their 15-minute staleTime so
+// switching tabs or views reuses cached payloads instead of evicting after the
+// 5-minute React Query default.
+export const LIVE_OVERLAY_GC_TIME_MS = 30 * 60_000;
+
 // Keep live FPL team imports fresher because entry picks hit the FPL API
 // directly with no edge caching.
 export const LIVE_TEAM_STALE_TIME_MS = 60_000;
+
+// Retain immutable snapshot payloads for an hour after unmount so revisiting
+// Model Evidence or Club Form does not refetch archived data.
+export const SNAPSHOT_GC_TIME_MS = 60 * 60_000;
 
 // Keep immutable snapshot queries (club form, backtest validation, and
 // archived-season player detail) fresh for the lifetime of a deployment.
 export const SNAPSHOT_QUERY_OPTIONS = {
 	staleTime: Number.POSITIVE_INFINITY,
+	gcTime: SNAPSHOT_GC_TIME_MS,
 	refetchOnWindowFocus: false,
 } as const;
 
@@ -37,6 +47,7 @@ export function createQueryClient(): QueryClient {
 		defaultOptions: {
 			queries: {
 				staleTime: LIVE_OVERLAY_STALE_TIME_MS,
+				gcTime: LIVE_OVERLAY_GC_TIME_MS,
 				refetchOnWindowFocus: true,
 				retry: shouldRetryQuery,
 			},

@@ -155,6 +155,20 @@ export const DEFAULT_URL_STATE: UrlState = {
 const SEASON_PATTERN = /^(\d{4})-(\d{2})$/;
 const MIN_EVIDENCE_SEASON_YEAR = 2023;
 const HISTORY_STATE_KEY = "fplUrlState";
+const SEARCH_URL_DEBOUNCE_MS = 150;
+const URL_STATE_KEYS = Object.keys(DEFAULT_URL_STATE) as Array<keyof UrlState>;
+
+function onlyPlayerSearchChanged(previous: UrlState, next: UrlState): boolean {
+	if (previous.playerSearch === next.playerSearch) {
+		return false;
+	}
+	for (const key of URL_STATE_KEYS) {
+		if (key !== "playerSearch" && !Object.is(previous[key], next[key])) {
+			return false;
+		}
+	}
+	return true;
+}
 
 function isBrowser() {
 	return typeof window !== "undefined";
@@ -743,9 +757,18 @@ export function useUrlState(
 	const onRestoreRef = useRef(onRestore);
 	onRestoreRef.current = onRestore;
 	const navigationRef = useRef(navigationKey(state));
+	const lastWrittenStateRef = useRef<UrlState | null>(null);
+	const pendingSearchWriteRef = useRef<{
+		state: UrlState;
+		timerId: ReturnType<typeof setTimeout>;
+	} | null>(null);
 
 	useEffect(() => {
 		function restore(event: PopStateEvent) {
+			if (pendingSearchWriteRef.current !== null) {
+				clearTimeout(pendingSearchWriteRef.current.timerId);
+				pendingSearchWriteRef.current = null;
+			}
 			const next =
 				readHistoryUrlState(event.state) ??
 				readHistoryUrlState(window.history.state) ??
@@ -753,16 +776,59 @@ export function useUrlState(
 			// Mark the restored view as current so normalising its URL never pushes
 			// an entry and discards the forward history.
 			navigationRef.current = navigationKey(next);
+			lastWrittenStateRef.current = null;
 			setState(next);
 			onRestoreRef.current?.(next);
 		}
 		window.addEventListener("popstate", restore);
-		return () => window.removeEventListener("popstate", restore);
+		return () => {
+			window.removeEventListener("popstate", restore);
+			if (pendingSearchWriteRef.current !== null) {
+				clearTimeout(pendingSearchWriteRef.current.timerId);
+				pendingSearchWriteRef.current = null;
+			}
+		};
 	}, []);
 
 	useEffect(() => {
 		const navigation = navigationKey(state);
-		writeUrlState(state, { push: navigation !== navigationRef.current });
+		const isNavigation = navigation !== navigationRef.current;
+		if (isNavigation) {
+			if (pendingSearchWriteRef.current !== null) {
+				clearTimeout(pendingSearchWriteRef.current.timerId);
+				// Persist any pending search query onto the departing history entry
+				// before pushing the new view.
+				writeUrlState(pendingSearchWriteRef.current.state, { push: false });
+				pendingSearchWriteRef.current = null;
+			}
+			writeUrlState(state, { push: true });
+			lastWrittenStateRef.current = state;
+			navigationRef.current = navigation;
+			return;
+		}
+
+		if (
+			lastWrittenStateRef.current !== null &&
+			onlyPlayerSearchChanged(lastWrittenStateRef.current, state)
+		) {
+			if (pendingSearchWriteRef.current !== null) {
+				clearTimeout(pendingSearchWriteRef.current.timerId);
+			}
+			const timerId = setTimeout(() => {
+				pendingSearchWriteRef.current = null;
+				writeUrlState(state, { push: false });
+				lastWrittenStateRef.current = state;
+			}, SEARCH_URL_DEBOUNCE_MS);
+			pendingSearchWriteRef.current = { state, timerId };
+			return;
+		}
+
+		if (pendingSearchWriteRef.current !== null) {
+			clearTimeout(pendingSearchWriteRef.current.timerId);
+			pendingSearchWriteRef.current = null;
+		}
+		writeUrlState(state, { push: false });
+		lastWrittenStateRef.current = state;
 		navigationRef.current = navigation;
 	}, [state]);
 

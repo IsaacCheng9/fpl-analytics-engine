@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
 	CurrentPlayerContext,
 	DefconProbabilityPlayer,
@@ -328,41 +328,76 @@ export function SquadInspection({
 		importedBank !== null &&
 		bankOverride !== importedBank;
 
-	const formByElement = indexByElement(formPlayers);
-	const currentByElement = indexByElement(currentPlayers);
-	const defconByElement = indexByElement(defconPlayers);
-	const planningGw = resolvePlanningGw(nextGw, currentPlayers);
+	const formByElement = useMemo(
+		() => indexByElement(formPlayers),
+		[formPlayers],
+	);
+	const currentByElement = useMemo(
+		() => indexByElement(currentPlayers),
+		[currentPlayers],
+	);
+	const defconByElement = useMemo(
+		() => indexByElement(defconPlayers),
+		[defconPlayers],
+	);
+	const planningGw = useMemo(
+		() => resolvePlanningGw(nextGw, currentPlayers),
+		[nextGw, currentPlayers],
+	);
 	// Without metadata, let each strip and FDR start from the player's own next
 	// fixture rather than the inferred gameweek.
 	const anchorGw = nextGw === undefined ? null : planningGw;
 	const stripStartGw = anchorGw ?? undefined;
-	const stripEndGw = currentWindowEndGw(currentPlayers, anchorGw);
-	const allRows: SquadOverviewRow[] = picks.map((pick) => {
-		const baseRow = {
-			pick,
-			form: formByElement.get(pick.element),
-			current: currentByElement.get(pick.element),
-			defcon: defconByElement.get(pick.element),
-		};
-		return {
-			...baseRow,
-			flags: squadFlags(baseRow, planningGw),
-		};
-	});
-	const startingRows = allRows
-		.filter((row) => row.pick.is_starting)
-		.sort(compareSquadRows);
-	const benchRows = allRows
-		.filter((row) => !row.pick.is_starting)
-		.sort(compareBenchRows);
-	const summary = summarizeSquad(startingRows, benchRows, anchorGw, planningGw);
-	const captainMetric = squadMetric(startingRows, planningGw);
-	const captainCandidates = rankCaptainCandidates(startingRows, 3, {
-		nextGw: planningGw,
-	});
-	const startSitCues = findStartSitCues(startingRows, benchRows, {
-		nextGw: planningGw,
-	});
+	const stripEndGw = useMemo(
+		() => currentWindowEndGw(currentPlayers, anchorGw),
+		[currentPlayers, anchorGw],
+	);
+	const allRows: SquadOverviewRow[] = useMemo(
+		() =>
+			picks.map((pick) => {
+				const baseRow = {
+					pick,
+					form: formByElement.get(pick.element),
+					current: currentByElement.get(pick.element),
+					defcon: defconByElement.get(pick.element),
+				};
+				return {
+					...baseRow,
+					flags: squadFlags(baseRow, planningGw),
+				};
+			}),
+		[picks, formByElement, currentByElement, defconByElement, planningGw],
+	);
+	const startingRows = useMemo(
+		() => allRows.filter((row) => row.pick.is_starting).sort(compareSquadRows),
+		[allRows],
+	);
+	const benchRows = useMemo(
+		() => allRows.filter((row) => !row.pick.is_starting).sort(compareBenchRows),
+		[allRows],
+	);
+	const summary = useMemo(
+		() => summarizeSquad(startingRows, benchRows, anchorGw, planningGw),
+		[startingRows, benchRows, anchorGw, planningGw],
+	);
+	const captainMetric = useMemo(
+		() => squadMetric(startingRows, planningGw),
+		[startingRows, planningGw],
+	);
+	const captainCandidates = useMemo(
+		() =>
+			rankCaptainCandidates(startingRows, 3, {
+				nextGw: planningGw,
+			}),
+		[startingRows, planningGw],
+	);
+	const startSitCues = useMemo(
+		() =>
+			findStartSitCues(startingRows, benchRows, {
+				nextGw: planningGw,
+			}),
+		[startingRows, benchRows, planningGw],
+	);
 	const seasonOver = isSeasonOver(planningGw);
 	const plannerVisible =
 		!loading && !error && allRows.length > 0 && !seasonOver;
