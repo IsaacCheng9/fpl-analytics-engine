@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import polars as pl
 import pytest
@@ -713,8 +714,8 @@ history = data.load_enriched(Path("data/2026-27")).filter(pl.col("round") <= 12)
 blend = form.compute_playing_time_blend(history, as_of_gw=12).sort("element")
 print(json.dumps(blend.to_dicts(), sort_keys=True))
 """
-    outputs: dict[str, list[dict[str, object]]] = {}
-    for threads in ("1", "4", "8"):
+
+    def run_probe(threads: str) -> list[dict[str, object]]:
         env = {**os.environ, "POLARS_MAX_THREADS": threads}
         completed = subprocess.run(
             [sys.executable, "-c", probe],
@@ -723,7 +724,12 @@ print(json.dumps(blend.to_dicts(), sort_keys=True))
             text=True,
             env=env,
         )
-        outputs[threads] = json.loads(completed.stdout)
+        return json.loads(completed.stdout)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        outputs = dict(
+            zip(("1", "4", "8"), pool.map(run_probe, ("1", "4", "8")), strict=True)
+        )
     assert outputs["1"] == outputs["4"]
     assert outputs["1"] == outputs["8"]
 
@@ -1347,3 +1353,194 @@ def test_validation_scales_later_minutes_with_the_horizon() -> None:
     assert four_gw["swing_persistence"] is None
     assert one_gw["swing_persistence"] is not None
     assert one_gw["signals"] == four_gw["signals"]
+
+
+def test_backtest_form_signals_parity_with_dgw_blanks_and_partial_2022_23() -> None:
+    """Verify vectorised scan matches per-GW compute_form_table on edge cases."""
+    second_leg = {"kickoff_time": "2025-08-18T20:00:00Z", "fixture": 999}
+    rows: list[dict] = []
+    # Mix pre-coverage 2022-23 rounds (GW11-15) with covered rounds (GW16-22),
+    # double gameweeks (GW18), club blanks (club A blanks GW19-20), dropped
+    # player (P3 stops after GW18 while club B plays), and a GK excluded.
+    for rnd in range(11, 23):
+        if rnd not in (19, 20):
+            rows.append(
+                {
+                    **_game(
+                        1, rnd, xgi=0.15 * (rnd % 4 + 1), points=rnd % 7, minutes=90
+                    ),
+                    "team_name": "ClubA",
+                    "fixture": rnd * 10 + 1,
+                }
+            )
+        rows.append(
+            {
+                **_game(2, rnd, xgi=0.25 * (rnd % 3 + 1), points=rnd % 5, minutes=80),
+                "team_name": "ClubB",
+                "fixture": rnd * 10 + 2,
+            }
+        )
+        if rnd <= 18:
+            rows.append(
+                {
+                    **_game(3, rnd, xgi=0.4, points=4, minutes=90),
+                    "team_name": "ClubB",
+                    "fixture": rnd * 10 + 2,
+                }
+            )
+        rows.append(
+            {
+                **_game(4, rnd, position="GK", points=3, minutes=90),
+                "team_name": "ClubB",
+                "fixture": rnd * 10 + 2,
+            }
+        )
+    # Add a GW18 double gameweek for P1 (played) and P2 (unused sub).
+    rows.append(
+        {
+            **_game(1, 18, xgi=0.6, points=7, minutes=90),
+            "team_name": "ClubA",
+            **second_leg,
+        }
+    )
+    rows.append(
+        {
+            **_game(2, 18, xgi=0.0, points=0, minutes=0),
+            "team_name": "ClubB",
+            **second_leg,
+        }
+    )
+    history = _frame(rows).with_columns(pl.lit("2022-23").alias("season"))
+    prior = pl.DataFrame(
+        {
+            "code": [100, 200],
+            "prior_xg90": [0.2, 0.3],
+            "prior_xa90": [0.1, 0.2],
+            "prior_xgi90": [0.3, 0.5],
+            "prior_xg_minutes": [1200, 500],
+            "prior_xa_minutes": [1200, 500],
+            "prior_xgi_minutes": [1200, 500],
+        }
+    )
+
+    window, horizon = 3, 2
+    actual = form.backtest_form_signals(
+        history, prior=prior, window=window, horizon=horizon
+    ).sort("as_of_gw", "element")
+
+    # Pre-coverage GW15 has null season_xgi90 and must be excluded; GW16-20 stay.
+    assert actual["as_of_gw"].unique().sort().to_list() == [16, 17, 18, 19, 20]
+
+    # Build per-GW reference directly from compute_form_table + later slice.
+    covered = (
+        form._covered(history) & pl.col("expected_goal_involvements").is_not_null()
+    )
+    ref_frames = []
+    for as_of_gw in range(window + 1, 22 - horizon + 1):
+        later = history.filter(
+            pl.col("round").is_between(as_of_gw + 1, as_of_gw + horizon)
+        )
+        future = later.group_by("element").agg(
+            pl.col("expected_goal_involvements")
+            .filter(covered)
+            .sum()
+            .alias("future_xgi"),
+            pl.col("minutes").filter(covered).sum().alias("future_xgi_minutes"),
+            pl.col("minutes").mean().alias("future_mpg"),
+            pl.col("total_points").sum().alias("future_points"),
+        )
+        club_played = pl.col("team_name").is_in(later["team_name"].unique().implode())
+        table = form.compute_form_table(history, as_of_gw, window, prior).filter(
+            pl.col("position") != "GK",
+            pl.col("season_minutes") >= form.VALIDATION_MIN_SEASON_MINUTES,
+            pl.col("season_xgi90").is_not_null(),
+        )
+        ref_frames.append(
+            table.join(future, on="element", how="left")
+            .with_columns(
+                pl.col("future_xgi", "future_xgi_minutes")
+                .fill_null(0)
+                .cast(pl.Float64),
+                pl.when(pl.col("future_mpg").is_null() & club_played)
+                .then(0.0)
+                .otherwise(pl.col("future_mpg"))
+                .alias("future_mpg"),
+                pl.col("future_points").fill_null(0),
+                (pl.col("est_xgi90") * pl.col("season_mpg") / 90).alias(
+                    "projected_xgi_season_minutes"
+                ),
+            )
+            .select(
+                "as_of_gw",
+                "element",
+                *form.VALIDATION_SIGNALS,
+                "window_minutes",
+                "projected_minutes",
+                "window_mpg",
+                "season_mpg",
+                "future_xgi",
+                "future_xgi_minutes",
+                "future_mpg",
+                "future_points",
+            )
+        )
+    expected = pl.concat(ref_frames, how="vertical").sort("as_of_gw", "element")
+    assert_frame_equal(actual, expected, rel_tol=1e-12, abs_tol=1e-12)
+
+    # Confirm ClubA blanking GW19-20 gives P1 future_mpg=None at as_of_gw=18,
+    # whereas dropped P3 (ClubB played) gets future_mpg=0.0.
+    at_18 = {
+        row["element"]: row
+        for row in actual.filter(pl.col("as_of_gw") == 18).to_dicts()
+    }
+    assert at_18[1]["future_mpg"] is None
+    assert at_18[3]["future_mpg"] == 0.0
+
+
+def test_backtest_form_signals_is_bit_deterministic_across_polars_threads() -> None:
+    probe = """
+import json
+from pathlib import Path
+from fpl_analytics_engine import data, form
+
+h24 = data.load_enriched(Path("data/2024-25"))
+h25 = data.load_enriched(Path("data/2025-26"))
+prior = form.prior_season_rates(h24)
+scored = form.backtest_form_signals(h25, prior=prior, window=5, horizon=4)
+summary = form.summarise_form_validation(scored, block_size=4, horizon=4)
+payload = {"scored": scored.to_dicts(), "summary": summary}
+print(json.dumps(payload, sort_keys=True))
+"""
+
+    def run_probe(threads: str) -> str:
+        completed = subprocess.run(
+            [sys.executable, "-c", probe],
+            check=True,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "POLARS_MAX_THREADS": threads},
+        )
+        return completed.stdout
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        outputs = dict(
+            zip(("1", "4", "8"), pool.map(run_probe, ("1", "4", "8")), strict=True)
+        )
+    # Compare lengths and hashes before equality so a failure never triggers a
+    # multi-megabyte difflib hang in pytest.
+    for threads in ("4", "8"):
+        if outputs["1"] != outputs[threads]:
+            left = json.loads(outputs["1"])
+            right = json.loads(outputs[threads])
+            assert left["summary"] == right["summary"]
+            first_diff = next(
+                (
+                    (idx, a, b)
+                    for idx, (a, b) in enumerate(
+                        zip(left["scored"], right["scored"], strict=True)
+                    )
+                    if a != b
+                ),
+                None,
+            )
+            pytest.fail(f"POLARS_MAX_THREADS={threads} diverged from 1 at {first_diff}")

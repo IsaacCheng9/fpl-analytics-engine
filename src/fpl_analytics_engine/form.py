@@ -8,7 +8,9 @@ information.
 """
 
 import math
+import operator
 import random
+from functools import reduce
 from typing import cast
 
 import polars as pl
@@ -876,64 +878,349 @@ def backtest_form_signals(
     """
     if history.is_empty():
         return pl.DataFrame()
-    max_round = cast(int, history["round"].max())
-    covered = _covered(history) & pl.col("expected_goal_involvements").is_not_null()
-    frames = []
-    for as_of_gw in range(window + 1, max_round - horizon + 1):
-        later = history.filter(
-            pl.col("round").is_between(as_of_gw + 1, as_of_gw + horizon)
+    max_round = cast(int | None, history["round"].max())
+    if max_round is None:
+        return pl.DataFrame()
+    as_of_gws = list(range(window + 1, max_round - horizon + 1))
+    if not as_of_gws:
+        return pl.DataFrame()
+
+    sort_cols = [
+        col
+        for col in ("element", "round", "kickoff_time", "fixture")
+        if col in history.columns
+    ]
+    ordered = history.with_columns(
+        pl.col("element").cast(pl.Int64),
+        pl.col("round").cast(pl.Int64),
+    ).sort(sort_cols)
+
+    xgi_avail = _covered(ordered) & pl.col("expected_goal_involvements").is_not_null()
+    has_code = "code" in ordered.columns
+    mins_f = pl.col("minutes").cast(pl.Float64)
+    mins_nn = mins_f.is_not_null().cast(pl.Int64).cum_sum().over("element")
+    cum_mins_mean = (
+        pl.when(mins_nn > 0)
+        .then(mins_f.fill_null(0.0).cum_sum().over("element") / mins_nn)
+        .otherwise(None)
+    )
+    proj_mins = (
+        PROJECTED_MINUTES_LAST_WEIGHT * mins_f
+        + PROJECTED_MINUTES_EWMA_WEIGHT
+        * mins_f.ewm_mean(
+            alpha=PROJECTED_MINUTES_EWMA_ALPHA,
+            adjust=False,
+        ).over("element")
+        + PROJECTED_MINUTES_SEASON_WEIGHT * cum_mins_mean
+    )
+
+    per_round = (
+        ordered.with_columns(
+            pl.col("minutes")
+            .cast(pl.Int64)
+            .fill_null(0)
+            .cum_sum()
+            .over("element")
+            .alias("_cum_minutes"),
+            pl.int_range(1, pl.len() + 1)
+            .cast(pl.Int64)
+            .over("element")
+            .alias("_cum_games"),
+            mins_nn.alias("_cum_mins_nn"),
+            pl.when(xgi_avail)
+            .then(pl.col("expected_goal_involvements").cast(pl.Float64))
+            .otherwise(0.0)
+            .alias("_row_xgi"),
+            pl.when(xgi_avail)
+            .then(pl.col("minutes").cast(pl.Int64).fill_null(0))
+            .otherwise(0)
+            .cum_sum()
+            .over("element")
+            .alias("_cum_xgi_minutes"),
+            pl.col("total_points")
+            .cast(pl.Int64)
+            .fill_null(0)
+            .cum_sum()
+            .over("element")
+            .alias("_cum_points"),
+            proj_mins.alias("projected_minutes"),
         )
-        future = later.group_by("element").agg(
-            pl.col("expected_goal_involvements")
-            .filter(covered)
-            .sum()
-            .alias("future_xgi"),
-            pl.col("minutes").filter(covered).sum().alias("future_xgi_minutes"),
-            # Average over rows, one per club match including unused
-            # appearances, to match the per-match forecasts.
-            pl.col("minutes").mean().alias("future_mpg"),
-            pl.col("total_points").sum().alias("future_points"),
+        .with_columns(
+            pl.col("_row_xgi").cum_sum().over("element").alias("_cum_xgi"),
         )
-        # A player without rows dropped out if their club played, but has no
-        # outcome to score if it blanked.
-        club_played = pl.col("team_name").is_in(later["team_name"].unique().implode())
-        table = compute_form_table(history, as_of_gw, window, prior).filter(
+        .group_by("element", "round", maintain_order=True)
+        .agg(
+            pl.col("position").cast(pl.String).last(),
+            pl.col("team_name").last(),
+            (
+                pl.col("code").cast(pl.Int64).last()
+                if has_code
+                else pl.lit(None, dtype=pl.Int64)
+            ).alias("code"),
+            pl.col("_cum_minutes").last(),
+            pl.col("_cum_games").last(),
+            pl.col("_cum_mins_nn").last(),
+            pl.col("_row_xgi").sum().alias("_round_xgi"),
+            pl.col("_cum_xgi").last(),
+            pl.col("_cum_xgi_minutes").last(),
+            pl.col("_cum_points").last(),
+            pl.col("projected_minutes").last(),
+        )
+        .sort("round", "element")
+    )
+
+    elements = per_round.select("element").unique().sort("element")
+    grid = (
+        pl.DataFrame({"as_of_gw": as_of_gws}, schema={"as_of_gw": pl.Int64})
+        .join(elements, how="cross")
+        .sort("as_of_gw", "element")
+    )
+
+    # Point-in-time state at as_of_gw (reads strictly round <= as_of_gw).
+    panel = (
+        grid.join_asof(
+            per_round,
+            left_on="as_of_gw",
+            right_on="round",
+            by="element",
+            strategy="backward",
+            check_sortedness=False,
+        )
+        .filter(
+            pl.col("round").is_not_null(),
             pl.col("position") != "GK",
-            pl.col("season_minutes") >= VALIDATION_MIN_SEASON_MINUTES,
-            pl.col("season_xgi90").is_not_null(),
+            pl.col("_cum_minutes") >= VALIDATION_MIN_SEASON_MINUTES,
+            pl.col("_cum_xgi_minutes") > 0,
         )
-        frames.append(
-            table.join(future, on="element", how="left")
-            .with_columns(
-                pl.col("future_xgi", "future_xgi_minutes")
-                .fill_null(0)
-                .cast(pl.Float64),
-                pl.when(pl.col("future_mpg").is_null() & club_played)
-                .then(0.0)
-                .otherwise(pl.col("future_mpg"))
-                .alias("future_mpg"),
-                pl.col("future_points").fill_null(0),
-                # The projection without recent minutes, so the backtest shows
-                # what the recency minutes blend adds.
-                (pl.col("est_xgi90") * pl.col("season_mpg") / 90).alias(
-                    "projected_xgi_season_minutes"
-                ),
-            )
-            .select(
-                "as_of_gw",
+        .drop("round", "_round_xgi")
+    )
+    if panel.is_empty():
+        return pl.DataFrame()
+
+    # Exact integer cumulative lookup for trailing window and forward horizon.
+    cum_lookup = per_round.select(
+        "element",
+        "round",
+        "_cum_minutes",
+        "_cum_games",
+        "_cum_mins_nn",
+        "_cum_xgi_minutes",
+        "_cum_points",
+    )
+
+    # Sum per-round float xGI over the exact trailing window and forward
+    # horizon without prefix-sum subtraction so floating-point cancellation
+    # never splits tied Spearman ranks.
+    qual_elements = panel.select("element").unique().sort("element")
+    min_round = cast(int, ordered["round"].min())
+    dense_rounds = pl.DataFrame(
+        {"round": list(range(min_round, max_round + 1))},
+        schema={"round": pl.Int64},
+    )
+    n_rounds = max_round - min_round + 1
+    win_span = min(window, n_rounds)
+    fut_span = min(horizon, n_rounds)
+    xgi_dense = (
+        qual_elements.join(dense_rounds, how="cross")
+        .join(
+            per_round.select("element", "round", "_round_xgi"),
+            on=["element", "round"],
+            how="left",
+        )
+        .with_columns(pl.col("_round_xgi").fill_null(0.0))
+        .sort("element", "round")
+    )
+    # Chain binary additions left-to-right rather than pl.sum_horizontal,
+    # whose parallel tree reduction varies by 1 ULP across Polars thread counts.
+    win_xgi_expr = (
+        reduce(
+            operator.add,
+            (
+                pl.col("_round_xgi").shift(lag).fill_null(0.0).over("element")
+                for lag in range(win_span - 1, -1, -1)
+            ),
+        )
+        if win_span > 0
+        else pl.lit(0.0)
+    )
+    fut_xgi_expr = (
+        reduce(
+            operator.add,
+            (
+                pl.col("_round_xgi").shift(-lead).fill_null(0.0).over("element")
+                for lead in range(1, fut_span + 1)
+            ),
+        )
+        if fut_span > 0
+        else pl.lit(0.0)
+    )
+    xgi_windows = xgi_dense.select(
+        "element",
+        pl.col("round").alias("as_of_gw"),
+        win_xgi_expr.alias("_window_xgi"),
+        fut_xgi_expr.alias("future_xgi"),
+    )
+
+    panel = (
+        panel.with_columns(
+            (pl.col("as_of_gw") - window).alias("_win_start"),
+            (pl.col("as_of_gw") + horizon).alias("_fut_end"),
+        )
+        .sort("_win_start", "element")
+        .join_asof(
+            cum_lookup.select(
                 "element",
-                *VALIDATION_SIGNALS,
-                "window_minutes",
-                "projected_minutes",
-                "window_mpg",
-                "season_mpg",
-                "future_xgi",
-                "future_xgi_minutes",
-                "future_mpg",
-                "future_points",
-            )
+                "round",
+                pl.col("_cum_minutes").alias("_win_prev_minutes"),
+                pl.col("_cum_games").alias("_win_prev_games"),
+                pl.col("_cum_xgi_minutes").alias("_win_prev_xgi_minutes"),
+            ),
+            left_on="_win_start",
+            right_on="round",
+            by="element",
+            strategy="backward",
+            check_sortedness=False,
         )
-    return pl.concat(frames, how="vertical") if frames else pl.DataFrame()
+        .drop("round")
+        .sort("_fut_end", "element")
+        .join_asof(
+            cum_lookup.select(
+                "element",
+                "round",
+                pl.col("_cum_minutes").alias("_fut_end_minutes"),
+                pl.col("_cum_mins_nn").alias("_fut_end_mins_nn"),
+                pl.col("_cum_xgi_minutes").alias("_fut_end_xgi_minutes"),
+                pl.col("_cum_points").alias("_fut_end_points"),
+            ),
+            left_on="_fut_end",
+            right_on="round",
+            by="element",
+            strategy="backward",
+            check_sortedness=False,
+        )
+        .drop("round")
+        .join(xgi_windows, on=["element", "as_of_gw"], how="left")
+    )
+
+    # Identify which clubs played at least once in (as_of_gw, as_of_gw + horizon]
+    # so missing player rows distinguish dropped players (0.0) from blanks (null).
+    club_rounds: dict[str, set[int]] = {}
+    for team_name, rnd in ordered.select("team_name", "round").unique().iter_rows():
+        if team_name is not None and rnd is not None:
+            club_rounds.setdefault(str(team_name), set()).add(int(rnd))
+    played_gw: list[int] = []
+    played_team: list[str] = []
+    for gw in as_of_gws:
+        horizon_range = range(gw + 1, gw + horizon + 1)
+        for team_name, rounds in club_rounds.items():
+            if any(r in rounds for r in horizon_range):
+                played_gw.append(gw)
+                played_team.append(team_name)
+    club_played_frame = pl.DataFrame(
+        {
+            "as_of_gw": played_gw,
+            "team_name": played_team,
+            "_club_played": [True] * len(played_gw),
+        },
+        schema={
+            "as_of_gw": pl.Int64,
+            "team_name": pl.String,
+            "_club_played": pl.Boolean,
+        },
+    )
+
+    prior_schema = {
+        "code": pl.Int64,
+        "prior_xgi90": pl.Float64,
+        "prior_xgi_minutes": pl.Int64,
+    }
+    if prior is None or not has_code or "prior_xgi90" not in prior.columns:
+        prior_frame = pl.DataFrame(schema=prior_schema)
+    else:
+        prior_frame = prior.select(
+            pl.col("code").cast(pl.Int64),
+            pl.col("prior_xgi90").cast(pl.Float64),
+            pl.col("prior_xgi_minutes").cast(pl.Int64),
+        )
+
+    panel = (
+        panel.join(club_played_frame, on=["as_of_gw", "team_name"], how="left")
+        .join(prior_frame, on="code", how="left")
+        .with_columns(
+            (pl.col("_cum_minutes") - pl.col("_win_prev_minutes").fill_null(0)).alias(
+                "window_minutes"
+            ),
+            (pl.col("_cum_games") - pl.col("_win_prev_games").fill_null(0)).alias(
+                "_window_games"
+            ),
+            pl.col("_window_xgi").fill_null(0.0),
+            (
+                pl.col("_cum_xgi_minutes")
+                - pl.col("_win_prev_xgi_minutes").fill_null(0)
+            ).alias("_window_xgi_minutes"),
+            (pl.col("_cum_xgi") / pl.col("_cum_xgi_minutes") * 90).alias(
+                "season_xgi90"
+            ),
+            (pl.col("_cum_minutes") / pl.col("_cum_games")).alias("season_mpg"),
+            pl.col("future_xgi").fill_null(0.0).cast(pl.Float64),
+            (pl.col("_fut_end_xgi_minutes") - pl.col("_cum_xgi_minutes"))
+            .cast(pl.Float64)
+            .alias("future_xgi_minutes"),
+            (pl.col("_fut_end_minutes") - pl.col("_cum_minutes")).alias(
+                "_future_minutes"
+            ),
+            (pl.col("_fut_end_mins_nn") - pl.col("_cum_mins_nn")).alias(
+                "_future_mins_nn"
+            ),
+            (pl.col("_fut_end_points") - pl.col("_cum_points")).alias("future_points"),
+            pl.col("_club_played").fill_null(False),
+        )
+        .with_columns(
+            _per_90("_window_xgi", "_window_xgi_minutes").alias("window_xgi90"),
+            pl.when(pl.col("prior_xgi_minutes") >= PRIOR_MIN_MINUTES)
+            .then(
+                (pl.col("_cum_xgi") + pl.col("prior_xgi90") * PRIOR_WEIGHT_MINUTES / 90)
+                / (pl.col("_cum_xgi_minutes") + PRIOR_WEIGHT_MINUTES)
+                * 90
+            )
+            .otherwise(pl.col("season_xgi90"))
+            .alias("est_xgi90"),
+            pl.when(pl.col("_window_games") > 0)
+            .then(pl.col("window_minutes") / pl.col("_window_games"))
+            .otherwise(pl.col("season_mpg"))
+            .alias("window_mpg"),
+            pl.when(pl.col("_future_mins_nn") > 0)
+            .then(pl.col("_future_minutes") / pl.col("_future_mins_nn"))
+            .when(pl.col("_club_played"))
+            .then(0.0)
+            .otherwise(None)
+            .alias("future_mpg"),
+        )
+        .with_columns(
+            (pl.col("window_xgi90") - pl.col("season_xgi90")).alias("delta_xgi90"),
+            (pl.col("est_xgi90") * pl.col("projected_minutes") / 90).alias(
+                "projected_xgi"
+            ),
+            (pl.col("est_xgi90") * pl.col("season_mpg") / 90).alias(
+                "projected_xgi_season_minutes"
+            ),
+        )
+        .select(
+            pl.col("as_of_gw").cast(pl.Int32),
+            "element",
+            *VALIDATION_SIGNALS,
+            "window_minutes",
+            "projected_minutes",
+            "window_mpg",
+            "season_mpg",
+            "future_xgi",
+            "future_xgi_minutes",
+            "future_mpg",
+            "future_points",
+        )
+        .sort("as_of_gw", "element")
+    )
+    return panel
 
 
 def _slate_slope(
@@ -971,13 +1258,14 @@ def _slate_slope(
     """
     if block_size < 1:
         raise ValueError("block_size must be at least 1")
+    sort_cols = ["as_of_gw", "element"] if "element" in scored.columns else ["as_of_gw"]
     sums = (
-        scored.group_by("as_of_gw")
+        scored.sort(sort_cols)
+        .group_by("as_of_gw", maintain_order=True)
         .agg(
             (weight * swing * change).sum().alias("num"),
             (weight * swing**2).sum().alias("den"),
         )
-        .sort("as_of_gw")
     )
     # A slate without any swing carries no information about persistence, and
     # counting it would let a single real slate pass for a bootstrap interval.
@@ -1093,10 +1381,15 @@ def summarise_form_validation(
         block_size=block_size,
     )
 
+    scored_ordered = (
+        scored.sort("as_of_gw", "element")
+        if {"as_of_gw", "element"}.issubset(scored.columns)
+        else scored
+    )
     minutes_forecast = [
         {
             "forecast": forecast,
-            "mean_absolute_error": scored.select(
+            "mean_absolute_error": scored_ordered.select(
                 (pl.col(forecast) - pl.col("future_mpg")).abs().mean()
             ).item(),
         }
@@ -1105,17 +1398,17 @@ def summarise_form_validation(
 
     # Window and delta are null without window minutes; dropping those players
     # from every signal keeps the comparison on one population.
-    ranked = scored.drop_nulls(list(VALIDATION_SIGNALS))
+    ranked = scored_ordered.drop_nulls(list(VALIDATION_SIGNALS))
     signals = []
     for signal in VALIDATION_SIGNALS:
         correlations = (
-            ranked.group_by("as_of_gw")
+            ranked.group_by("as_of_gw", maintain_order=True)
             .agg(pl.corr(signal, "future_xgi", method="spearman").alias("rho"))
             .filter(pl.col("rho").is_not_nan())
         )
         # Break ties on element so the picks do not depend on row order.
         top = (
-            ranked.sort(signal, "element", descending=[True, False])
+            ranked.sort("as_of_gw", signal, "element", descending=[False, True, False])
             .group_by("as_of_gw", maintain_order=True)
             .head(top_k)
         )
