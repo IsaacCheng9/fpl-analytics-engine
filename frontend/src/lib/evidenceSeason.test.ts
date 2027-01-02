@@ -2,7 +2,9 @@
 import { expect, test } from "vitest";
 import {
 	defaultEvidenceSeason,
+	EXPECTED_POINTS_HORIZONS,
 	evidenceSeasons,
+	FORM_HORIZONS,
 	seasonHasDefcon,
 	seasonHasMatchContext,
 } from "./evidenceSeason";
@@ -40,4 +42,9 @@ test("defaults to the last complete season until the live season reaches GW19", 
 
 test("keeps the live season when no earlier season has DefCon data", () => {
 	expect(defaultEvidenceSeason("2025-26", 4)).toBe("2025-26");
+});
+
+test("orders form and expected-points horizons ascending", () => {
+	expect(FORM_HORIZONS).toEqual([1, 4]);
+	expect(EXPECTED_POINTS_HORIZONS).toEqual([1, 3, 5]);
 });

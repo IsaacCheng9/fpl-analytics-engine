@@ -71,6 +71,31 @@ function targetLabel(target: string): string {
 	return target;
 }
 
+// Identify the winning metric across at least two finite rows so a lone row is
+// not labelled Best without a comparison.
+function bestMetricValue(
+	values: Array<number | null | undefined>,
+	direction: "highest" | "lowest",
+): number | null {
+	const finite = values.filter(
+		(value): value is number => value != null && Number.isFinite(value),
+	);
+	if (finite.length < 2) {
+		return null;
+	}
+	return direction === "highest" ? Math.max(...finite) : Math.min(...finite);
+}
+
+const BEST_ROW_CLASS = "bg-emerald-50/70 dark:bg-emerald-950/30";
+
+function BestPill() {
+	return (
+		<span className="inline-flex shrink-0 items-center rounded-full bg-emerald-100 px-2 py-0.5 font-semibold text-[11px] text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-300">
+			Best
+		</span>
+	);
+}
+
 const FORM_SIGNAL_LABELS: Record<string, string> = {
 	projected_xgi: "Projected xGI (Default Sort)",
 	projected_xgi_season_minutes: "Projected xGI (Ignoring Recent Minutes)",
@@ -196,6 +221,14 @@ function FormSignalSection({
 	const topK = validation?.top_k ?? 20;
 	const signals = validation?.signals ?? [];
 	const forecasts = validation?.minutes_forecast ?? [];
+	const bestSignalCorrelation = bestMetricValue(
+		signals.map((row) => row.mean_rank_correlation),
+		"highest",
+	);
+	const bestForecastMae = bestMetricValue(
+		forecasts.map((row) => row.mean_absolute_error),
+		"lowest",
+	);
 	// The first as-of gameweek scored is the one after the window first fits,
 	// and it needs the following horizon of results.
 	const firstCompleteGw = formWindow + 1 + horizon;
@@ -303,28 +336,38 @@ function FormSignalSection({
 								message={`No gameweeks can be scored yet. Each needs the ${followingGameweeks} of results, so results start once GW${firstCompleteGw} is complete.`}
 							/>
 						) : null}
-						{signals.map((row) => (
-							<tr
-								key={row.signal}
-								className="border-zinc-100 border-t dark:border-zinc-800"
-							>
-								<th className="px-3 py-2 text-left font-medium text-zinc-700 dark:text-zinc-200">
-									<span className="flex items-center gap-1">
-										{FORM_SIGNAL_LABELS[row.signal] ?? row.signal}
-										{FORM_SIGNAL_TOOLTIPS[row.signal] ? (
-											<InfoTooltip text={FORM_SIGNAL_TOOLTIPS[row.signal]} />
-										) : null}
-									</span>
-								</th>
-								<td className="px-3 py-2">
-									{fmtNum(row.mean_rank_correlation, 3)}
-								</td>
-								<td className="px-3 py-2">{fmtNum(row.top_future_xgi, 2)}</td>
-								<td className="px-3 py-2">
-									{fmtNum(row.top_future_points, 1)}
-								</td>
-							</tr>
-						))}
+						{signals.map((row) => {
+							const isBest =
+								bestSignalCorrelation !== null &&
+								row.mean_rank_correlation === bestSignalCorrelation;
+							return (
+								<tr
+									key={row.signal}
+									className={`border-zinc-100 border-t dark:border-zinc-800 ${
+										isBest ? BEST_ROW_CLASS : ""
+									}`}
+								>
+									<th className="px-3 py-2 text-left font-medium text-zinc-700 dark:text-zinc-200">
+										<span className="flex items-center gap-1.5">
+											<span>
+												{FORM_SIGNAL_LABELS[row.signal] ?? row.signal}
+											</span>
+											{FORM_SIGNAL_TOOLTIPS[row.signal] ? (
+												<InfoTooltip text={FORM_SIGNAL_TOOLTIPS[row.signal]} />
+											) : null}
+											{isBest ? <BestPill /> : null}
+										</span>
+									</th>
+									<td className="px-3 py-2">
+										{fmtNum(row.mean_rank_correlation, 3)}
+									</td>
+									<td className="px-3 py-2">{fmtNum(row.top_future_xgi, 2)}</td>
+									<td className="px-3 py-2">
+										{fmtNum(row.top_future_points, 1)}
+									</td>
+								</tr>
+							);
+						})}
 					</tbody>
 				</table>
 			</div>
@@ -350,19 +393,31 @@ function FormSignalSection({
 								message="No gameweeks can be scored yet."
 							/>
 						) : null}
-						{forecasts.map((row) => (
-							<tr
-								key={row.forecast}
-								className="border-zinc-100 border-t dark:border-zinc-800"
-							>
-								<th className="px-3 py-2 text-left font-medium text-zinc-700 dark:text-zinc-200">
-									{MINUTES_FORECAST_LABELS[row.forecast] ?? row.forecast}
-								</th>
-								<td className="px-3 py-2">
-									{fmtNum(row.mean_absolute_error, 1)}
-								</td>
-							</tr>
-						))}
+						{forecasts.map((row) => {
+							const isBest =
+								bestForecastMae !== null &&
+								row.mean_absolute_error === bestForecastMae;
+							return (
+								<tr
+									key={row.forecast}
+									className={`border-zinc-100 border-t dark:border-zinc-800 ${
+										isBest ? BEST_ROW_CLASS : ""
+									}`}
+								>
+									<th className="px-3 py-2 text-left font-medium text-zinc-700 dark:text-zinc-200">
+										<span className="flex items-center gap-1.5">
+											<span>
+												{MINUTES_FORECAST_LABELS[row.forecast] ?? row.forecast}
+											</span>
+											{isBest ? <BestPill /> : null}
+										</span>
+									</th>
+									<td className="px-3 py-2">
+										{fmtNum(row.mean_absolute_error, 1)}
+									</td>
+								</tr>
+							);
+						})}
 					</tbody>
 				</table>
 			</div>
@@ -383,6 +438,10 @@ function ExpectedPointsSignalTable({
 	nextGameweeks: string;
 	emptyMessage: string;
 }) {
+	const bestRankCorrelation = bestMetricValue(
+		rows.map((row) => row.rank_correlation),
+		"highest",
+	);
 	return (
 		<div className="overflow-x-auto rounded-md border border-zinc-200 dark:border-zinc-800">
 			<table className="w-full min-w-[42rem] border-collapse text-sm">
@@ -419,19 +478,31 @@ function ExpectedPointsSignalTable({
 					{rows.length === 0 ? (
 						<EmptyTableRow columns={4} message={emptyMessage} />
 					) : null}
-					{rows.map((row) => (
-						<tr
-							key={row.signal}
-							className="border-zinc-100 border-t dark:border-zinc-800"
-						>
-							<th className="px-3 py-2 text-left font-medium text-zinc-700 dark:text-zinc-200">
-								{EXPECTED_POINTS_SIGNAL_LABELS[row.signal] ?? row.signal}
-							</th>
-							<td className="px-3 py-2">{fmtNum(row.rank_correlation, 3)}</td>
-							<td className="px-3 py-2">{fmtNum(row.top_points, 1)}</td>
-							<td className="px-3 py-2">{fmtRate(row.pair_accuracy)}</td>
-						</tr>
-					))}
+					{rows.map((row) => {
+						const isBest =
+							bestRankCorrelation !== null &&
+							row.rank_correlation === bestRankCorrelation;
+						return (
+							<tr
+								key={row.signal}
+								className={`border-zinc-100 border-t dark:border-zinc-800 ${
+									isBest ? BEST_ROW_CLASS : ""
+								}`}
+							>
+								<th className="px-3 py-2 text-left font-medium text-zinc-700 dark:text-zinc-200">
+									<span className="flex items-center gap-1.5">
+										<span>
+											{EXPECTED_POINTS_SIGNAL_LABELS[row.signal] ?? row.signal}
+										</span>
+										{isBest ? <BestPill /> : null}
+									</span>
+								</th>
+								<td className="px-3 py-2">{fmtNum(row.rank_correlation, 3)}</td>
+								<td className="px-3 py-2">{fmtNum(row.top_points, 1)}</td>
+								<td className="px-3 py-2">{fmtRate(row.pair_accuracy)}</td>
+							</tr>
+						);
+					})}
 				</tbody>
 			</table>
 		</div>

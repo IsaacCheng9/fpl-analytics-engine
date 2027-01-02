@@ -257,6 +257,9 @@ test("switches the form horizon and describes a single gameweek", () => {
 	const horizons = within(
 		screen.getByRole("group", { name: "Form Backtest Horizon" }),
 	);
+	expect(
+		horizons.getAllByRole("button").map((button) => button.textContent),
+	).toEqual(["1 GW", "4 GW"]);
 	expect(horizons.getByRole("button", { name: "1 GW" })).toHaveAttribute(
 		"aria-pressed",
 		"true",
@@ -398,4 +401,96 @@ test("uses horizon-aware labels and hides ep_next table when empty", () => {
 	expect(
 		within(section).queryByText("Vs FPL ep_next (Snapshot-Matched Subset)"),
 	).not.toBeInTheDocument();
+});
+
+test("highlights the best-performing rows across expected points, form, and minutes tables", () => {
+	renderEvidence(
+		validation,
+		{
+			window: 5,
+			horizon: 4,
+			top_k: 20,
+			n_predictions: 7498,
+			n_gameweeks: 29,
+			swing_persistence: 0.028,
+			swing_persistence_low: -0.051,
+			swing_persistence_high: 0.095,
+			minutes_persistence: 0.42,
+			minutes_forecast: [
+				{ forecast: "season_mpg", mean_absolute_error: 22.5 },
+				{ forecast: "projected_minutes", mean_absolute_error: 19.8 },
+				{ forecast: "window_mpg", mean_absolute_error: 21.9 },
+			],
+			signals: [
+				{
+					signal: "projected_xgi",
+					mean_rank_correlation: 0.592,
+					top_future_xgi: 1.61,
+					top_future_points: 15.45,
+				},
+				{
+					signal: "season_xgi90",
+					mean_rank_correlation: 0.489,
+					top_future_xgi: 1.36,
+					top_future_points: 13.03,
+				},
+			],
+		},
+		{
+			expectedPointsValidation: expectedPoints1Gw,
+		},
+	);
+
+	// Expected Points main table highlights Expected Points (xPts).
+	const xptsSection = screen
+		.getByText("Expected Points (xPts) Model")
+		.closest("section") as HTMLElement;
+	const [mainTable, epNextTable] = within(xptsSection).getAllByRole("table");
+	const bestMainRow = within(mainTable)
+		.getByText("Expected Points (xPts)")
+		.closest("tr") as HTMLElement;
+	const otherMainRow = within(mainTable)
+		.getByText("Projected xGI")
+		.closest("tr") as HTMLElement;
+	expect(bestMainRow).toHaveClass("bg-emerald-50/70");
+	expect(within(bestMainRow).getByText("Best")).toBeInTheDocument();
+	expect(otherMainRow).not.toHaveClass("bg-emerald-50/70");
+	expect(within(otherMainRow).queryByText("Best")).not.toBeInTheDocument();
+
+	// Snapshot-matched ep_next table highlights Expected Points (With Availability).
+	const bestEpRow = within(epNextTable)
+		.getByText("Expected Points (With Availability)")
+		.closest("tr") as HTMLElement;
+	const epNextRow = within(epNextTable)
+		.getByText("FPL ep_next")
+		.closest("tr") as HTMLElement;
+	expect(bestEpRow).toHaveClass("bg-emerald-50/70");
+	expect(within(bestEpRow).getByText("Best")).toBeInTheDocument();
+	expect(epNextRow).not.toHaveClass("bg-emerald-50/70");
+
+	// Player Form Signals highlights Projected xGI (Default Sort) and Minutes
+	// Forecast highlights the lowest MAE row (Recency Blend).
+	const formSection = screen
+		.getByText("Player Form Signals")
+		.closest("section") as HTMLElement;
+	const bestFormRow = within(formSection)
+		.getByText("Projected xGI (Default Sort)")
+		.closest("tr") as HTMLElement;
+	const otherFormRow = within(formSection)
+		.getByText("Season xGI Per 90")
+		.closest("tr") as HTMLElement;
+	expect(bestFormRow).toHaveClass("bg-emerald-50/70");
+	expect(within(bestFormRow).getByText("Best")).toBeInTheDocument();
+	expect(otherFormRow).not.toHaveClass("bg-emerald-50/70");
+
+	const bestMinutesRow = within(formSection)
+		.getByText("Recency Blend (Projected Mins)")
+		.closest("tr") as HTMLElement;
+	const worseMinutesRow = within(formSection)
+		.getByText("Season Average Only")
+		.closest("tr") as HTMLElement;
+	expect(bestMinutesRow).toHaveClass("bg-emerald-50/70");
+	expect(within(bestMinutesRow).getByText("Best")).toBeInTheDocument();
+	expect(worseMinutesRow).not.toHaveClass("bg-emerald-50/70");
+	expect(within(worseMinutesRow).queryByText("Best")).not.toBeInTheDocument();
 });
