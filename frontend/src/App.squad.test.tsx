@@ -1434,3 +1434,50 @@ test("promotes My Squad to top nav, prompts import when empty, and opens squad w
 		"true",
 	);
 });
+
+test("keeps the My Squad import prompt and form visible while typing until import completes", async () => {
+	render(withProviders(<App />));
+	await screen.findByText("Haaland");
+
+	fireEvent.click(screen.getByRole("tab", { name: "My Squad" }));
+	const teamInput = screen.getByLabelText("FPL Team ID");
+	const teamForm = teamInput.closest("form") as HTMLFormElement;
+	expect(teamForm).toHaveClass("flex");
+	expect(teamForm).not.toHaveClass("hidden");
+	expect(screen.getByRole("status")).toHaveTextContent(
+		"Enter your FPL Team ID and click Import to open My Squad.",
+	);
+
+	// Typing digits must not dismiss the prompt or hide the mobile form mid-entry.
+	fireEvent.change(teamInput, { target: { value: "1" } });
+	fireEvent.change(teamInput, { target: { value: "123" } });
+	expect(teamForm).toHaveClass("flex");
+	expect(teamForm).not.toHaveClass("hidden");
+	expect(screen.getByRole("status")).toHaveTextContent(
+		"Enter your FPL Team ID and click Import to open My Squad.",
+	);
+
+	fireEvent.click(screen.getByRole("button", { name: "Import" }));
+	await screen.findByRole("tab", { name: "My Squad (2)" });
+	await waitFor(() => {
+		expect(screen.queryByRole("status")).not.toBeInTheDocument();
+	});
+});
+
+test("hides Attacking Form presets while My Squad view is active", async () => {
+	window.history.replaceState(null, "", "/?fpl_team=123&squad_view=1");
+	render(withProviders(<App />));
+	await screen.findByText("Next-GW Squad Inspection");
+
+	expect(screen.queryByText("Presets")).not.toBeInTheDocument();
+	expect(
+		screen.queryByRole("button", { name: "Value Attack" }),
+	).not.toBeInTheDocument();
+
+	fireEvent.click(screen.getByRole("tab", { name: "Attacking Form" }));
+	await screen.findByText("Haaland");
+	expect(screen.getByText("Presets")).toBeInTheDocument();
+	expect(
+		screen.getByRole("button", { name: "Value Attack" }),
+	).toBeInTheDocument();
+});

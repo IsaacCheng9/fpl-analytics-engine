@@ -24,6 +24,7 @@ export function PlayerToolbar({
 	attackingMetrics,
 	enabledAttackingMetricCount,
 	actualComparisons,
+	enabledActualComparisonCount,
 	isScatterOpen,
 	fplTeamId,
 	teamImportPending,
@@ -54,6 +55,7 @@ export function PlayerToolbar({
 	attackingMetrics: AttackingMetricVisibility;
 	enabledAttackingMetricCount: number;
 	actualComparisons: ActualComparisonVisibility;
+	enabledActualComparisonCount: number;
 	isScatterOpen: boolean;
 	fplTeamId: number | null;
 	teamImportPending: boolean;
@@ -156,6 +158,10 @@ export function PlayerToolbar({
 												type="checkbox"
 												className="accent-blue-600 dark:accent-blue-400"
 												checked={actualComparisons[comparison]}
+												disabled={
+													actualComparisons[comparison] &&
+													enabledActualComparisonCount === 1
+												}
 												onChange={() => onToggleActualComparison(comparison)}
 											/>
 											{ACTUAL_COMPARISON_LABELS[comparison]}

@@ -1209,10 +1209,16 @@ describe("actual comparison columns", () => {
 		).not.toContain("window_goals90");
 
 		const goalsOnly = ids(
-			buildFormColumns(ranges, DEFAULT_ATTACKING_METRICS, undefined, {
-				goals: true,
-				assists: false,
-			}),
+			buildFormColumns(
+				ranges,
+				DEFAULT_ATTACKING_METRICS,
+				undefined,
+				{
+					goals: true,
+					assists: false,
+				},
+				"actuals",
+			),
 		);
 		expect(goalsOnly).toContain("window_goals");
 		expect(goalsOnly).toContain("window_goals90");
@@ -1222,10 +1228,16 @@ describe("actual comparison columns", () => {
 		expect(goalsOnly).not.toContain("window_assists90");
 
 		const both = ids(
-			buildFormColumns(ranges, DEFAULT_ATTACKING_METRICS, undefined, {
-				goals: true,
-				assists: true,
-			}),
+			buildFormColumns(
+				ranges,
+				DEFAULT_ATTACKING_METRICS,
+				undefined,
+				{
+					goals: true,
+					assists: true,
+				},
+				"actuals",
+			),
 		);
 		for (const id of [
 			"window_goals",
@@ -1247,6 +1259,19 @@ describe("actual comparison columns", () => {
 		]) {
 			expect(both).toContain(id);
 		}
+
+		// Deep Rates keeps actual comparison columns out even if enabled.
+		const ratesWithActuals = ids(
+			buildFormColumns(
+				ranges,
+				DEFAULT_ATTACKING_METRICS,
+				undefined,
+				{ goals: true, assists: true },
+				"rates",
+			),
+		);
+		expect(ratesWithActuals).not.toContain("window_goals");
+		expect(ratesWithActuals).not.toContain("window_assists");
 	});
 
 	test("render shaded counts and per-90 rates with unshaded signed deltas", () => {
@@ -1297,6 +1322,7 @@ describe("actual comparison columns", () => {
 			DEFAULT_ATTACKING_METRICS,
 			undefined,
 			{ goals: true, assists: true },
+			"actuals",
 		);
 		render(<DataTable data={players} columns={columns} />);
 		expect(

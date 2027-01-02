@@ -393,6 +393,7 @@ export default function App() {
 
 	function applyFilterPreset(preset: FilterPreset) {
 		setTab("form");
+		setShowSquadView(false);
 		setAttackingMetrics({ ...DEFAULT_ATTACKING_METRICS });
 		setActualComparisons({ ...DEFAULT_ACTUAL_COMPARISONS });
 		if (formLens === "actuals") {
@@ -482,7 +483,7 @@ export default function App() {
 					? current
 					: { goals: true, assists: true },
 			);
-		} else if (nextLens === "overview") {
+		} else {
 			setActualComparisons({ ...DEFAULT_ACTUAL_COMPARISONS });
 		}
 	}
@@ -498,10 +499,13 @@ export default function App() {
 	}
 
 	function toggleActualComparison(comparison: ActualComparison) {
-		setActualComparisons((current) => ({
-			...current,
-			[comparison]: !current[comparison],
-		}));
+		setActualComparisons((current) => {
+			const enabledCount = Object.values(current).filter(Boolean).length;
+			if (current[comparison] && enabledCount === 1) {
+				return current;
+			}
+			return { ...current, [comparison]: !current[comparison] };
+		});
 	}
 
 	function toggleClubColumnGroup(metric: ClubColumnGroup) {
@@ -533,6 +537,8 @@ export default function App() {
 
 	const enabledAttackingMetricCount =
 		Object.values(attackingMetrics).filter(Boolean).length;
+	const enabledActualComparisonCount =
+		Object.values(actualComparisons).filter(Boolean).length;
 	const showTransferFilters = isPlayerTab(tab);
 	const isShortlistViewActive =
 		isPlayerTab(tab) &&
@@ -763,6 +769,7 @@ export default function App() {
 
 				<DashboardFilterBar
 					tab={tab}
+					isSquadViewActive={isSquadViewActive}
 					playerSearch={playerSearch}
 					position={position}
 					teamFilter={teamFilter}
@@ -780,7 +787,6 @@ export default function App() {
 					fplTeamResetKey={fplTeamResetKey}
 					fplTeamInputRef={fplTeamInputRef}
 					promptTeamImport={promptTeamImport}
-					onDismissTeamImportPrompt={() => setPromptTeamImport(false)}
 					showMoreFilters={showMoreFilters}
 					hasMoreFilters={hasMoreFilters}
 					moreFilterCount={moreFilterCount}
@@ -841,6 +847,7 @@ export default function App() {
 						attackingMetrics={attackingMetrics}
 						enabledAttackingMetricCount={enabledAttackingMetricCount}
 						actualComparisons={actualComparisons}
+						enabledActualComparisonCount={enabledActualComparisonCount}
 						isScatterOpen={isScatterOpen}
 						fplTeamId={fplTeamId}
 						teamImportPending={fplTeamQuery.isPending}

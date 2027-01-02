@@ -446,9 +446,6 @@ export function buildFormColumns(
 		...ATTACKING_METRIC_COLUMN_ORDER.filter(
 			(metric) => visibleMetrics[metric],
 		).flatMap((metric) => buildFormMetricColumns(ranges, metric)),
-		...ACTUAL_COMPARISONS.filter(
-			(comparison) => visibleActuals[comparison],
-		).flatMap((comparison) => buildActualComparisonColumns(ranges, comparison)),
 		...buildPlayerTrailingColumns<FormPlayer>(ranges),
 	];
 }

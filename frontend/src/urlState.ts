@@ -464,7 +464,7 @@ export function readUrlState(): UrlState {
 			: rawMetrics !== null
 				? "rates"
 				: DEFAULT_FORM_TABLE_LENS);
-	if (formLens === "actuals" && rawActuals === null) {
+	if (formLens === "actuals" && !hasEnabledActuals) {
 		actualComparisons = { goals: true, assists: true };
 	}
 	return {
@@ -622,7 +622,12 @@ export function writeUrlState(
 	if (state.tab !== "evidence" && state.asOfGw !== DEFAULT_AS_OF_GW) {
 		params.set("as_of_gw", String(state.asOfGw));
 	}
-	if (state.tab === "form" && state.formLens !== DEFAULT_FORM_TABLE_LENS) {
+	if (
+		state.tab === "form" &&
+		(state.formLens !== DEFAULT_FORM_TABLE_LENS ||
+			!metricsMatchDefault(state.attackingMetrics) ||
+			!actualComparisonsMatchDefault(state.actualComparisons))
+	) {
 		params.set("lens", state.formLens);
 	}
 	if (!metricsMatchDefault(state.attackingMetrics)) {

@@ -25,6 +25,7 @@ import { WindowSizeControl } from "./WindowSizeControl";
 
 export function DashboardFilterBar({
 	tab,
+	isSquadViewActive = false,
 	playerSearch,
 	position,
 	teamFilter,
@@ -42,7 +43,6 @@ export function DashboardFilterBar({
 	fplTeamResetKey = 0,
 	fplTeamInputRef,
 	promptTeamImport = false,
-	onDismissTeamImportPrompt,
 	showMoreFilters,
 	hasMoreFilters,
 	moreFilterCount,
@@ -71,6 +71,7 @@ export function DashboardFilterBar({
 	onResetTransferFilters,
 }: {
 	tab: Tab;
+	isSquadViewActive?: boolean;
 	playerSearch: string;
 	position: Position | "";
 	teamFilter: string;
@@ -88,7 +89,6 @@ export function DashboardFilterBar({
 	fplTeamResetKey?: number;
 	fplTeamInputRef?: RefObject<HTMLInputElement | null>;
 	promptTeamImport?: boolean;
-	onDismissTeamImportPrompt?: () => void;
 	showMoreFilters: boolean;
 	hasMoreFilters: boolean;
 	moreFilterCount: number;
@@ -300,9 +300,6 @@ export function DashboardFilterBar({
 								value={fplTeamInput}
 								onChange={(event) => {
 									setFplTeamInput(event.target.value);
-									if (promptTeamImport) {
-										onDismissTeamImportPrompt?.();
-									}
 								}}
 							/>
 						</label>
@@ -352,7 +349,7 @@ export function DashboardFilterBar({
 					</button>
 				) : null}
 			</div>
-			{tab === "form" ? (
+			{tab === "form" && !isSquadViewActive ? (
 				<div className="mt-1.5 flex flex-wrap items-center gap-1.5 border-zinc-100 border-t pt-1.5 dark:border-zinc-800">
 					<span className="mr-1 font-medium text-xs text-zinc-500 dark:text-zinc-400">
 						Presets

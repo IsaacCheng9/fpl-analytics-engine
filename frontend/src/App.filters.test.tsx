@@ -703,3 +703,49 @@ test("resets actual comparison toggles on Clear Active Filters, chip clear, and 
 		new URLSearchParams(window.location.search).get("form_actuals"),
 	).toBeNull();
 });
+
+test("resets actual comparisons when switching from Goals vs xG to Deep Rates", async () => {
+	render(withProviders(<App />));
+	await screen.findByText("Haaland");
+
+	fireEvent.click(screen.getByRole("button", { name: "Goals vs xG" }));
+	expect(screen.getByText("Window Goals")).toBeInTheDocument();
+	expect(
+		screen.getByRole("button", { name: /Goals vs xG, Assists vs xA/ }),
+	).toBeInTheDocument();
+
+	fireEvent.click(screen.getByRole("button", { name: "Deep Rates" }));
+	expect(screen.getByRole("button", { name: "Deep Rates" })).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	expect(screen.getByText("Window xGI Per 90")).toBeInTheDocument();
+	expect(screen.queryByText("Window Goals")).not.toBeInTheDocument();
+	expect(screen.queryByText("Window Assists")).not.toBeInTheDocument();
+	expect(
+		screen.queryByRole("button", { name: /Goals vs xG, Assists vs xA/ }),
+	).not.toBeInTheDocument();
+	expect(
+		new URLSearchParams(window.location.search).get("form_actuals"),
+	).toBeNull();
+});
+
+test("prevents unchecking the last remaining actual comparison in Goals vs xG", async () => {
+	render(withProviders(<App />));
+	await screen.findByText("Haaland");
+
+	fireEvent.click(screen.getByRole("button", { name: "Goals vs xG" }));
+	const goalsCheckbox = screen.getByLabelText("Goals vs xG");
+	const assistsCheckbox = screen.getByLabelText("Assists vs xA");
+	expect(goalsCheckbox).toBeEnabled();
+	expect(assistsCheckbox).toBeEnabled();
+
+	fireEvent.click(assistsCheckbox);
+	expect(assistsCheckbox).not.toBeChecked();
+	expect(goalsCheckbox).toBeChecked();
+	expect(goalsCheckbox).toBeDisabled();
+
+	fireEvent.click(goalsCheckbox);
+	expect(goalsCheckbox).toBeChecked();
+	expect(screen.getByText("Window Goals")).toBeInTheDocument();
+});

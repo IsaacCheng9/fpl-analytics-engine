@@ -303,11 +303,36 @@ describe("actual comparison visibility", () => {
 			assists: true,
 		});
 
+		window.history.replaceState(null, "", "/?lens=actuals&form_actuals=bogus");
+		expect(readUrlState().formLens).toBe("actuals");
+		expect(readUrlState().actualComparisons).toEqual({
+			goals: true,
+			assists: true,
+		});
+
 		writeUrlState({ ...DEFAULT_URL_STATE, formLens: "rates" });
 		expect(new URLSearchParams(window.location.search).get("lens")).toBe(
 			"rates",
 		);
 		expect(readUrlState().formLens).toBe("rates");
+	});
+
+	test("preserves Overview lens round-trip when custom metrics are set while keeping default URLs clean", () => {
+		writeUrlState(DEFAULT_URL_STATE);
+		expect(window.location.search).toBe("");
+
+		writeUrlState({
+			...DEFAULT_URL_STATE,
+			formLens: "overview",
+			attackingMetrics: { xgi: true, xg: true, xa: true },
+		});
+		const params = new URLSearchParams(window.location.search);
+		expect(params.get("lens")).toBe("overview");
+		expect(params.get("metrics")).toBe("xgi,xg,xa");
+		expect(readUrlState()).toMatchObject({
+			formLens: "overview",
+			attackingMetrics: { xgi: true, xg: true, xa: true },
+		});
 	});
 });
 
