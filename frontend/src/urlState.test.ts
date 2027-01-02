@@ -211,6 +211,17 @@ describe("urlState integer parsing and evidence season sync", () => {
 		}
 	});
 
+	test("accepts both squad_view=1 and view=squad for squad view URL compatibility", () => {
+		window.history.replaceState(null, "", "/?fpl_team=123&view=squad");
+		expect(readUrlState().showSquadView).toBe(true);
+
+		window.history.replaceState(null, "", "/?fpl_team=123&squad_view=1");
+		expect(readUrlState().showSquadView).toBe(true);
+
+		window.history.replaceState(null, "", "/?view=squad");
+		expect(readUrlState().showSquadView).toBe(false);
+	});
+
 	test("stores a validated UrlState snapshot in history.state and rejects malformed snapshots", () => {
 		const stateWithOffTabFilter = {
 			...DEFAULT_URL_STATE,

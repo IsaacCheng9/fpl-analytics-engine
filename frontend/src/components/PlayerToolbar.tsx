@@ -75,27 +75,16 @@ export function PlayerToolbar({
 					Click a player row to open the detailed stats view.
 				</p>
 				<div className="flex flex-wrap items-center gap-2">
-					{fplTeamId !== null ? (
+					{fplTeamId !== null &&
+					!teamImportError &&
+					!teamImportPending &&
+					hasImportedTeam ? (
 						<span
-							title={
-								teamImportError || teamImportPending
-									? undefined
-									: picksBadgeTitle
-							}
-							className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 font-medium text-xs ${
-								teamImportError
-									? "border-red-200 bg-red-50 text-red-700 dark:border-red-800/70 dark:bg-red-950/60 dark:text-red-300"
-									: "border-sky-200 bg-sky-50 text-sky-800 dark:border-sky-800/70 dark:bg-sky-950/60 dark:text-sky-200"
-							}`}
+							title={picksBadgeTitle}
+							className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2.5 py-1.5 font-medium text-sky-800 text-xs dark:border-sky-800/70 dark:bg-sky-950/60 dark:text-sky-200"
 						>
-							{teamImportError
-								? "Team Import Failed"
-								: teamImportPending
-									? "Loading Team..."
-									: picksBadgeLabel}
-							{!teamImportError && !teamImportPending ? (
-								<InfoTooltip text={picksBadgeTitle} />
-							) : null}
+							{picksBadgeLabel}
+							<InfoTooltip text={picksBadgeTitle} />
 						</span>
 					) : null}
 					{fplTeamId !== null &&

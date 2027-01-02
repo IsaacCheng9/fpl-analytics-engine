@@ -418,7 +418,9 @@ export function readUrlState(): UrlState {
 			: DEFAULT_SQUAD_BANK;
 	const tab = parseTab(params.get("tab"));
 	const showSquadView =
-		fplTeamId !== null && isPlayerTab(tab) && params.get("squad_view") === "1";
+		fplTeamId !== null &&
+		isPlayerTab(tab) &&
+		(params.get("squad_view") === "1" || params.get("view") === "squad");
 	// Replacement mode searches the player tables for an imported squad's pick.
 	const replaceElement =
 		fplTeamId !== null && isPlayerTab(tab) && !showSquadView

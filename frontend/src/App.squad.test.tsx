@@ -1392,3 +1392,47 @@ test("hides replacement-mode Plan button for candidates missing from current-con
 		screen.queryByRole("button", { name: "Plan transfer: Saka to GhostMid" }),
 	).not.toBeInTheDocument();
 });
+
+test("promotes My Squad to top nav, prompts import when empty, and opens squad when imported", async () => {
+	render(withProviders(<App />));
+	await screen.findByText("Haaland");
+
+	const mySquadTab = screen.getByRole("tab", { name: "My Squad" });
+	expect(mySquadTab).toHaveAttribute("aria-selected", "false");
+
+	fireEvent.click(mySquadTab);
+	expect(screen.getByLabelText("FPL Team ID")).toHaveFocus();
+	expect(screen.getByRole("status")).toHaveTextContent(
+		"Enter your FPL Team ID and click Import to open My Squad.",
+	);
+
+	fireEvent.change(screen.getByLabelText("FPL Team ID"), {
+		target: { value: "123" },
+	});
+	fireEvent.click(screen.getByRole("button", { name: "Import" }));
+
+	const importedTab = await screen.findByRole("tab", { name: "My Squad (2)" });
+	expect(screen.getByRole("button", { name: /ID 123/ })).toBeInTheDocument();
+
+	fireEvent.click(importedTab);
+	expect(
+		await screen.findByText("Next-GW Squad Inspection"),
+	).toBeInTheDocument();
+	expect(importedTab).toHaveAttribute("aria-selected", "true");
+	expect(screen.getByRole("tab", { name: "Attacking Form" })).toHaveAttribute(
+		"aria-selected",
+		"false",
+	);
+
+	fireEvent.click(screen.getByRole("tab", { name: "Attacking Form" }));
+	await waitFor(() => {
+		expect(
+			screen.queryByText("Next-GW Squad Inspection"),
+		).not.toBeInTheDocument();
+	});
+	expect(importedTab).toHaveAttribute("aria-selected", "false");
+	expect(screen.getByRole("tab", { name: "Attacking Form" })).toHaveAttribute(
+		"aria-selected",
+		"true",
+	);
+});

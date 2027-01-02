@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { type RefObject, useState } from "react";
 import type { Position } from "../api";
 import {
 	ACTUAL_COMPARISON_LABELS,
@@ -47,6 +47,9 @@ export function DashboardFilterBar({
 	latestGw,
 	fplTeamId,
 	fplTeamResetKey = 0,
+	fplTeamInputRef,
+	promptTeamImport = false,
+	onDismissTeamImportPrompt,
 	showMoreFilters,
 	hasMoreFilters,
 	moreFilterCount,
@@ -94,6 +97,9 @@ export function DashboardFilterBar({
 	latestGw: number;
 	fplTeamId: number | null;
 	fplTeamResetKey?: number;
+	fplTeamInputRef?: RefObject<HTMLInputElement | null>;
+	promptTeamImport?: boolean;
+	onDismissTeamImportPrompt?: () => void;
 	showMoreFilters: boolean;
 	hasMoreFilters: boolean;
 	moreFilterCount: number;
@@ -323,7 +329,7 @@ export function DashboardFilterBar({
 				{isPlayerTab(tab) ? (
 					<form
 						// Phones keep team import with the folded filters to save vertical space.
-						className={`items-end gap-2 sm:flex ${showMoreFilters ? "flex" : "hidden"}`}
+						className={`items-end gap-2 sm:flex ${showMoreFilters || promptTeamImport ? "flex" : "hidden"}`}
 						onSubmit={(event) => {
 							event.preventDefault();
 							if (canImportFplTeam) {
@@ -334,13 +340,23 @@ export function DashboardFilterBar({
 						<label className={labelClass}>
 							FPL Team ID
 							<input
+								ref={fplTeamInputRef}
 								type="number"
 								min={1}
 								inputMode="numeric"
 								placeholder="e.g. 12345"
-								className={`${inputClass} w-32`}
+								className={`${inputClass} w-32 ${
+									promptTeamImport
+										? "ring-2 ring-sky-500 dark:ring-sky-400"
+										: ""
+								}`}
 								value={fplTeamInput}
-								onChange={(event) => setFplTeamInput(event.target.value)}
+								onChange={(event) => {
+									setFplTeamInput(event.target.value);
+									if (promptTeamImport) {
+										onDismissTeamImportPrompt?.();
+									}
+								}}
 							/>
 						</label>
 						<button
@@ -378,6 +394,14 @@ export function DashboardFilterBar({
 					</button>
 				) : null}
 			</div>
+			{promptTeamImport && fplTeamId === null ? (
+				<p
+					role="status"
+					className="mt-2 text-sky-700 text-xs dark:text-sky-300"
+				>
+					Enter your FPL Team ID and click Import to open My Squad.
+				</p>
+			) : null}
 			{hasMoreFilters && showMoreFilters ? (
 				<div id="more-filters">
 					{tab === "form" ? (

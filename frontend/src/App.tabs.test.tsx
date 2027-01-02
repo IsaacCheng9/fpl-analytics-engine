@@ -407,9 +407,12 @@ test("hides point-in-time table filters on the research tab", async () => {
 	await waitFor(() => {
 		expect(screen.getByText("Backtested Evidence")).toBeInTheDocument();
 	});
-	expect(
-		screen.getByText(/replaying historic as-of gameweeks/),
-	).toBeInTheDocument();
+	fireEvent.click(
+		screen.getByRole("button", { name: "Methodology and point-in-time notes" }),
+	);
+	expect(screen.getByRole("tooltip")).toHaveTextContent(
+		/replaying historic as-of gameweeks/,
+	);
 	expect(
 		screen.queryByText(/Figures are point-in-time as of GW 20/),
 	).not.toBeInTheDocument();
@@ -779,7 +782,8 @@ test("exposes the dashboard views as a tab list", async () => {
 	const tabs = within(
 		await screen.findByRole("tablist", { name: "Dashboard Views" }),
 	).getAllByRole("tab");
-	expect(tabs).toHaveLength(5);
+	expect(tabs).toHaveLength(6);
+	expect(tabs[0]).toHaveTextContent("My Squad");
 	const selected = () =>
 		screen
 			.getAllByRole("tab", { selected: true })

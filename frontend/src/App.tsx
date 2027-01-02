@@ -96,7 +96,9 @@ export default function App() {
 	const { theme, setTheme } = useTheme();
 	const [tablePageSize, setTablePageSize] = useState(25);
 	const [showMoreFilters, setShowMoreFilters] = useState(false);
+	const [promptTeamImport, setPromptTeamImport] = useState(false);
 	const [fplTeamResetKey, setFplTeamResetKey] = useState(0);
+	const fplTeamInputRef = useRef<HTMLInputElement>(null);
 	const resetReplacementRef = useRef<() => void>(() => {});
 	const [urlState, setUrlState] = useUrlState(() => {
 		setFplTeamResetKey((current) => current + 1);
@@ -212,6 +214,18 @@ export default function App() {
 			setShowShortlistedOnly(false);
 		}
 	}, [shortlist.length, showShortlistedOnly, setShowShortlistedOnly]);
+
+	useEffect(() => {
+		if (fplTeamId !== null && promptTeamImport) {
+			setPromptTeamImport(false);
+		}
+	}, [fplTeamId, promptTeamImport]);
+
+	useEffect(() => {
+		if (promptTeamImport && isPlayerTab(tab)) {
+			fplTeamInputRef.current?.focus();
+		}
+	}, [promptTeamImport, tab]);
 
 	useEffect(() => {
 		if (fplTeamId === null && ownershipFilter !== "all") {
@@ -398,6 +412,10 @@ export default function App() {
 	}
 
 	function handleSelectTab(value: Tab) {
+		setPromptTeamImport(false);
+		if (showSquadView) {
+			setShowSquadView(false);
+		}
 		// Each tab has different columns, so a sort does not carry over.
 		if (value !== tab) {
 			setTab(value);
@@ -406,6 +424,23 @@ export default function App() {
 				clearReplacingPlayer();
 			}
 		}
+	}
+
+	function handleSelectMySquad() {
+		if (fplTeamId !== null) {
+			setPromptTeamImport(false);
+			if (!isPlayerTab(tab)) {
+				setTab("form");
+				setSort(null);
+			}
+			replacement.returnToSquadView();
+			return;
+		}
+		if (!isPlayerTab(tab)) {
+			setTab("form");
+			setSort(null);
+		}
+		setPromptTeamImport(true);
 	}
 
 	const toggleShortlist = useCallback(
@@ -670,15 +705,29 @@ export default function App() {
 		);
 	}
 
+	const teamImportError =
+		(fplTeamQuery.isError && fplTeamQuery.data === undefined) ||
+		teamImportIdentityError;
+
 	return (
 		<div className="min-h-screen bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
-			<div className="app-shell mx-auto px-6 py-8">
+			<div className="app-shell mx-auto px-4 py-3 sm:px-6">
 				<DashboardHeader
 					tab={tab}
+					isSquadViewActive={isSquadViewActive}
 					asOfGw={asOfGw}
 					latestGw={latestGw}
+					fplTeamId={fplTeamId}
+					teamImportPending={fplTeamQuery.isPending}
+					teamImportError={teamImportError}
+					hasImportedTeam={hasImportedTeam}
+					ownedCount={ownedCount}
+					freeTransfers={importedTeam?.free_transfers ?? null}
+					effectiveBank={squadBank ?? importedTeamBank ?? null}
 					themeToggle={themeToggle}
 					onSelectTab={handleSelectTab}
+					onSelectMySquad={handleSelectMySquad}
+					onClearFplTeam={clearFplTeam}
 				/>
 
 				<DashboardFilterBar
@@ -700,6 +749,9 @@ export default function App() {
 					latestGw={latestGw}
 					fplTeamId={fplTeamId}
 					fplTeamResetKey={fplTeamResetKey}
+					fplTeamInputRef={fplTeamInputRef}
+					promptTeamImport={promptTeamImport}
+					onDismissTeamImportPrompt={() => setPromptTeamImport(false)}
 					showMoreFilters={showMoreFilters}
 					hasMoreFilters={hasMoreFilters}
 					moreFilterCount={moreFilterCount}
