@@ -1,14 +1,11 @@
-import { ChevronDown, ChevronUp } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type {
 	CurrentPlayerContext,
 	FormPlayer,
 	FplChipAvailability,
 } from "../api";
-import { fmtDelta, fmtNum, fmtPrice } from "../lib/format";
-import { formatChipLabel, normaliseActiveChip } from "../lib/fplChip";
+import { normaliseActiveChip } from "../lib/fplChip";
 import {
-	type ProjectionRow,
 	playerName,
 	playerPosition,
 	playerTeam,
@@ -18,38 +15,30 @@ import {
 	clearTransferPlan,
 	compareTransferScenarios,
 	DEFAULT_PLANNER_HORIZON,
-	getBaselineMinutesInfo,
 	horizonProjection,
 	isDefaultTransferPlan,
 	loadTransferPlan,
-	MAX_MINUTES_OVERRIDES,
-	MINUTES_OVERRIDE_MAX,
-	MINUTES_OVERRIDE_MIN,
 	maxTransfersForChip,
-	normaliseMinutesOverride,
 	normaliseSellingPriceOverride,
 	PLANNER_HORIZONS,
 	type PlannerChip,
 	type PlannerHorizon,
 	resolveTransfers,
 	saveTransferPlan,
-	sellingPrice,
 	setTransferSellingPriceOverride,
 	type TransferDraft,
-	type TransferScenario,
 } from "../lib/transferPlanner";
 import type { TransferSuggestion } from "../lib/transferSuggestions";
-import { SELLING_PRICE_MAX, SELLING_PRICE_MIN } from "../state";
 import { MAX_GAMEWEEK } from "./FixtureStrip";
-import { PlayerCombobox, type PlayerOption } from "./PlayerCombobox";
+import type { PlayerOption } from "./PlayerCombobox";
+import { TransferComparisonTable } from "./TransferComparisonTable";
+import {
+	type KeyedDraft,
+	PLANNER_BUTTON_CLASS,
+	TransferDraftRow,
+} from "./TransferDraftRow";
+import { TransferMinutesOverridesPanel } from "./TransferMinutesOverridesPanel";
 import { TransferSuggestions } from "./TransferSuggestions";
-
-// Give each draft a stable key, so removing one keeps the others' inputs.
-// Keep raw sell-price text while typing so intermediate values do not jump.
-type KeyedDraft = TransferDraft & {
-	id: number;
-	sellPriceInput: string | null;
-};
 
 export type PendingTransferRequest = {
 	outElement: number;
@@ -66,34 +55,8 @@ const CHIP_OPTIONS: readonly { code: PlannerChip; label: string }[] = [
 	{ code: "3xc", label: "Triple Captain" },
 ];
 
-const MINUTES_PRESETS = [0, 60, 90] as const;
-
-const buttonClass =
-	"cursor-pointer rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 font-medium text-xs text-zinc-700 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800";
-
-const smallButtonClass =
-	"cursor-pointer rounded-md border border-zinc-300 bg-white px-2 py-1 font-medium text-[11px] text-zinc-700 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-sky-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800";
-
-const toggleButtonClass =
-	"inline-flex cursor-pointer items-center gap-1 rounded-md border border-zinc-300 bg-white px-2.5 py-1 font-medium text-xs text-zinc-700 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800";
-
-function formatBaselineMinutes(
-	row: ProjectionRow | undefined,
-	isLiveAvailabilityDiscounted = true,
-): string {
-	if (row === undefined) {
-		return "-";
-	}
-	const info = getBaselineMinutesInfo(row, isLiveAvailabilityDiscounted);
-	if (info.effectiveMinutes === null) {
-		return "-";
-	}
-	const rounded = Math.round(info.effectiveMinutes);
-	return info.isDoubtfulAdjusted ? `${rounded}m eff.` : `${rounded}m`;
-}
-
 function emptyDraft(id: number): KeyedDraft {
-	return { id, outElement: null, inElement: null, sellPriceInput: null };
+	return { id, outElement: null, inElement: null, sellPriceResetNonce: 0 };
 }
 
 function nextDraftId(drafts: readonly KeyedDraft[]): number {
@@ -109,7 +72,7 @@ function toKeyedDrafts(drafts: readonly TransferDraft[]): KeyedDraft[] {
 			id: index,
 			outElement: draft.outElement,
 			inElement: draft.inElement,
-			sellPriceInput: null,
+			sellPriceResetNonce: 0,
 		};
 		return setTransferSellingPriceOverride(base, draft.sellingPriceOverride);
 	});
@@ -144,50 +107,6 @@ function loadInitialPlan(storageKey: string | null | undefined): {
 		horizon: loaded.horizon,
 		minutesOverrides: loaded.minutesOverrides ?? {},
 	};
-}
-
-function scenarioLabel({
-	transferCount,
-	hitCost,
-	chip,
-}: TransferScenario): string {
-	if (chip === "none") {
-		return hitCost > 0
-			? `${transferCount} Transfers (-${hitCost})`
-			: `${transferCount} FT`;
-	}
-	const chipName = formatChipLabel(chip) ?? chip;
-	if (transferCount === 0) {
-		return chipName;
-	}
-	if (chip === "wildcard" || chip === "freehit") {
-		return `${chipName} (${transferCount})`;
-	}
-	return hitCost > 0
-		? `${chipName} (${transferCount}, -${hitCost})`
-		: `${chipName} (${transferCount} FT)`;
-}
-
-function formatCaptainCell(
-	scenario: TransferScenario,
-	digits: number,
-	effectiveHorizon: PlannerHorizon,
-): string {
-	if (scenario.remainingCaptain != null) {
-		const gw1Part =
-			scenario.captain === null
-				? "-"
-				: `${scenario.captain.webName} (${fmtNum(scenario.captain.projection, digits)}${scenario.chip === "3xc" ? " x3" : ""})`;
-		const remPart = `${scenario.remainingCaptain.webName} (${fmtNum(scenario.remainingCaptain.projection, digits)})`;
-		return `${gw1Part} / ${remPart}`;
-	}
-	if (scenario.captain === null) {
-		return "-";
-	}
-	const projection = fmtNum(scenario.captain.projection, digits);
-	const multiplierSuffix =
-		scenario.chip === "3xc" && effectiveHorizon === 1 ? " x3" : "";
-	return `${scenario.captain.webName} (${projection}${multiplierSuffix})`;
 }
 
 type ChipButtonState = {
@@ -268,8 +187,6 @@ export function TransferPlanner({
 	onPendingTransferHandled?: () => void;
 }) {
 	const headingId = useId();
-	const inputId = useId();
-	const overridesPanelId = useId();
 	const [initialPlan] = useState(() => loadInitialPlan(storageKey));
 	const [drafts, setDrafts] = useState<KeyedDraft[]>(initialPlan.drafts);
 	const [chip, setChip] = useState<PlannerChip>(initialPlan.chip);
@@ -277,14 +194,7 @@ export function TransferPlanner({
 	const [minutesOverridesRecord, setMinutesOverridesRecord] = useState<
 		Record<string, number>
 	>(initialPlan.minutesOverrides);
-	const [isOverridesOpen, setIsOverridesOpen] = useState(false);
-	const [overrideDraftElement, setOverrideDraftElement] = useState<
-		number | null
-	>(null);
-	const [overrideDraftInput, setOverrideDraftInput] = useState("90");
-	const [overrideRowInputs, setOverrideRowInputs] = useState<
-		Record<string, string>
-	>({});
+	const [planResetToken, setPlanResetToken] = useState(0);
 	const [prevStorageKey, setPrevStorageKey] = useState(storageKey);
 
 	// Reload persisted drafts when switching storageKey (e.g. changing team ID)
@@ -296,9 +206,7 @@ export function TransferPlanner({
 		setChip(reloaded.chip);
 		setHorizon(reloaded.horizon);
 		setMinutesOverridesRecord(reloaded.minutesOverrides);
-		setOverrideDraftElement(null);
-		setOverrideDraftInput("90");
-		setOverrideRowInputs({});
+		setPlanResetToken((token) => token + 1);
 	}
 
 	const hasMountedRef = useRef(false);
@@ -361,7 +269,7 @@ export function TransferPlanner({
 								base,
 								pendingTransfer.sellingPriceOverride,
 							),
-							sellPriceInput: null,
+							sellPriceResetNonce: draft.sellPriceResetNonce + 1,
 						};
 					}
 					return base;
@@ -383,7 +291,7 @@ export function TransferPlanner({
 									},
 									pendingTransfer.sellingPriceOverride,
 								),
-								sellPriceInput: null,
+								sellPriceResetNonce: draft.sellPriceResetNonce + 1,
 							}
 						: clearDuplicateIncoming(draft),
 				);
@@ -394,7 +302,7 @@ export function TransferPlanner({
 					id: nextDraftId(current),
 					outElement: pendingTransfer.outElement,
 					inElement: incoming,
-					sellPriceInput: null,
+					sellPriceResetNonce: 0,
 				};
 				return [
 					...current.map(clearDuplicateIncoming),
@@ -417,7 +325,7 @@ export function TransferPlanner({
 								},
 								pendingTransfer.sellingPriceOverride,
 							),
-							sellPriceInput: null,
+							sellPriceResetNonce: draft.sellPriceResetNonce + 1,
 						}
 					: clearDuplicateIncoming(draft),
 			);
@@ -514,51 +422,15 @@ export function TransferPlanner({
 		nextGw,
 	]);
 
-	const digits = metric === "points" ? 1 : 2;
-	const unit = metric === "points" ? "xPts" : "xGI";
 	const remainingGws =
 		nextGw !== null ? Math.max(1, MAX_GAMEWEEK - nextGw + 1) : effectiveHorizon;
 	const coveredGws = Math.min(effectiveHorizon, remainingGws);
-	const horizonSuffix = coveredGws > 1 ? ` (${coveredGws} GW)` : "";
-	const totalRowLabel =
-		chip === "bboost"
-			? `Projected ${unit}${horizonSuffix}`
-			: `Best XI ${unit}${horizonSuffix}`;
-	const comparison: Array<[string, (scenario: TransferScenario) => string]> = [
-		[totalRowLabel, (scenario) => fmtNum(scenario.projectedTotal, digits)],
-		[
-			"Optimal Captain",
-			(scenario) => formatCaptainCell(scenario, digits, effectiveHorizon),
-		],
-		[
-			`Gross ${unit} Change`,
-			(scenario) => fmtDelta(scenario.grossDelta, digits),
-		],
-		[
-			"Hit Cost",
-			(scenario) => (scenario.hitCost > 0 ? `-${scenario.hitCost} pts` : "0"),
-		],
-		[`Net ${unit} Change`, (scenario) => fmtDelta(scenario.netDelta, digits)],
-		[
-			"Bank",
-			(scenario) =>
-				scenario.bank === null
-					? "-"
-					: `${fmtPrice(scenario.bank)}${scenario.estimatedBudget ? " (est.)" : ""}`,
-		],
-		[
-			"Free Transfers Next GW",
-			(scenario) => scenario.nextFreeTransfers?.toString() ?? "-",
-		],
-	];
-
 	const hasActivePlan = !isDefaultTransferPlan(
 		drafts,
 		chip,
 		horizon,
 		minutesOverridesRecord,
 	);
-	const displayedNotes = planned === null ? roll.notes : planned.notes;
 	const activeOverridesByElement = new Map<number, number>();
 	for (const draft of drafts) {
 		const override = normaliseSellingPriceOverride(draft.sellingPriceOverride);
@@ -604,7 +476,7 @@ export function TransferPlanner({
 					id: startId + index,
 					outElement: draft.outElement,
 					inElement: draft.inElement,
-					sellPriceInput: null,
+					sellPriceResetNonce: 0,
 				};
 				return setTransferSellingPriceOverride(base, override);
 			});
@@ -638,65 +510,18 @@ export function TransferPlanner({
 							...setTransferSellingPriceOverride(item, null),
 							outElement,
 							inElement: keepsIncoming ? item.inElement : null,
-							sellPriceInput: null,
+							sellPriceResetNonce: item.sellPriceResetNonce + 1,
 						}
 					: item,
 			),
 		);
 	}
 
-	function handleSellPriceChange(id: number, rawValue: string) {
-		const trimmed = rawValue.trim();
-		setDrafts((current) =>
-			current.map((draft) => {
-				if (draft.id !== id) {
-					return draft;
-				}
-				if (trimmed === "") {
-					return { ...draft, sellPriceInput: rawValue };
-				}
-				return {
-					...setTransferSellingPriceOverride(draft, Number(trimmed)),
-					sellPriceInput: rawValue,
-				};
-			}),
-		);
-	}
-
-	function normaliseSellPriceInput(id: number) {
-		setDrafts((current) =>
-			current.map((draft) => {
-				if (draft.id !== id) {
-					return draft;
-				}
-				if (
-					draft.sellPriceInput !== null &&
-					draft.sellPriceInput.trim() === ""
-				) {
-					return {
-						...setTransferSellingPriceOverride(draft, null),
-						sellPriceInput: null,
-					};
-				}
-				return {
-					...draft,
-					sellPriceInput:
-						draft.sellingPriceOverride != null
-							? draft.sellingPriceOverride.toFixed(1)
-							: null,
-				};
-			}),
-		);
-	}
-
-	function resetSellPrice(id: number) {
+	function updateDraftSellPriceOverride(id: number, override: number | null) {
 		setDrafts((current) =>
 			current.map((draft) =>
 				draft.id === id
-					? {
-							...setTransferSellingPriceOverride(draft, null),
-							sellPriceInput: null,
-						}
+					? setTransferSellingPriceOverride(draft, override)
 					: draft,
 			),
 		);
@@ -714,214 +539,8 @@ export function TransferPlanner({
 		setChip("none");
 		setHorizon(DEFAULT_PLANNER_HORIZON);
 		setMinutesOverridesRecord({});
-		setOverrideDraftElement(null);
-		setOverrideDraftInput("90");
-		setOverrideRowInputs({});
+		setPlanResetToken((token) => token + 1);
 	}
-
-	const draftIncomingRows: {
-		element: number;
-		name: string;
-		position: string | null;
-		projectionRow: ProjectionRow;
-	}[] = [];
-	const seenDraftIncoming = new Set<number>();
-	for (const draft of drafts) {
-		if (
-			draft.inElement === null ||
-			squadByElement.has(draft.inElement) ||
-			seenDraftIncoming.has(draft.inElement)
-		) {
-			continue;
-		}
-		const current = currentByElement.get(draft.inElement);
-		if (current === undefined) {
-			continue;
-		}
-		seenDraftIncoming.add(draft.inElement);
-		draftIncomingRows.push({
-			element: current.element,
-			name: current.web_name ?? `#${current.element}`,
-			position: current.position,
-			projectionRow: { current, form: formByElement.get(current.element) },
-		});
-	}
-
-	function lookupProjectionRow(element: number): ProjectionRow | undefined {
-		const squadRow = squadByElement.get(element);
-		if (squadRow !== undefined) {
-			return squadRow;
-		}
-		const current = currentByElement.get(element);
-		const form = formByElement.get(element);
-		if (current !== undefined || form !== undefined) {
-			return { current, form };
-		}
-		return undefined;
-	}
-
-	function lookupPlayerMeta(element: number): {
-		name: string;
-		position: string | null;
-	} {
-		const squadRow = squadByElement.get(element);
-		if (squadRow !== undefined) {
-			return {
-				name: playerName(squadRow),
-				position: playerPosition(squadRow),
-			};
-		}
-		const current = currentByElement.get(element);
-		if (current !== undefined) {
-			return {
-				name: current.web_name ?? `#${element}`,
-				position: current.position,
-			};
-		}
-		const form = formByElement.get(element);
-		if (form !== undefined) {
-			return {
-				name: form.web_name,
-				position: form.position,
-			};
-		}
-		return { name: `#${element}`, position: null };
-	}
-
-	function setPlayerMinutesOverride(element: number, minutes: number) {
-		const normalised = normaliseMinutesOverride(minutes);
-		if (normalised === null) {
-			return;
-		}
-		const key = String(element);
-		setMinutesOverridesRecord((current) => {
-			if (
-				!(key in current) &&
-				Object.keys(current).length >= MAX_MINUTES_OVERRIDES
-			) {
-				return current;
-			}
-			return { ...current, [key]: normalised };
-		});
-		setOverrideRowInputs((current) => {
-			if (!(key in current)) {
-				return current;
-			}
-			const { [key]: _, ...rest } = current;
-			return rest;
-		});
-	}
-
-	function removePlayerMinutesOverride(element: number) {
-		const key = String(element);
-		setMinutesOverridesRecord((current) => {
-			if (!(key in current)) {
-				return current;
-			}
-			const { [key]: _, ...rest } = current;
-			return rest;
-		});
-		setOverrideRowInputs((current) => {
-			if (!(key in current)) {
-				return current;
-			}
-			const { [key]: _, ...rest } = current;
-			return rest;
-		});
-	}
-
-	const selectedOverrideElement =
-		overrideDraftElement !== null &&
-		(squadByElement.has(overrideDraftElement) ||
-			seenDraftIncoming.has(overrideDraftElement))
-			? overrideDraftElement
-			: null;
-
-	function handleOverridePlayerSelect(rawValue: string) {
-		if (rawValue === "") {
-			setOverrideDraftElement(null);
-			return;
-		}
-		const element = Number(rawValue);
-		if (!Number.isInteger(element) || element <= 0) {
-			return;
-		}
-		setOverrideDraftElement(element);
-		const existing = minutesOverridesRecord[String(element)];
-		if (existing !== undefined) {
-			setOverrideDraftInput(String(existing));
-			return;
-		}
-		const row = lookupProjectionRow(element);
-		const baseline = row
-			? getBaselineMinutesInfo(row, isLiveAvailabilityDiscounted)
-			: null;
-		setOverrideDraftInput(
-			baseline?.effectiveMinutes !== null &&
-				baseline?.effectiveMinutes !== undefined
-				? String(Math.round(baseline.effectiveMinutes))
-				: "90",
-		);
-	}
-
-	function applyDraftOverride() {
-		if (selectedOverrideElement === null) {
-			return;
-		}
-		const trimmed = overrideDraftInput.trim();
-		if (trimmed === "") {
-			return;
-		}
-		const parsed = normaliseMinutesOverride(Number(trimmed));
-		if (parsed === null) {
-			return;
-		}
-		setPlayerMinutesOverride(selectedOverrideElement, parsed);
-		setOverrideDraftInput(String(parsed));
-	}
-
-	function handlePresetClick(preset: number) {
-		setOverrideDraftInput(String(preset));
-		if (selectedOverrideElement !== null) {
-			setPlayerMinutesOverride(selectedOverrideElement, preset);
-		}
-	}
-
-	function handleRowOverrideChange(element: number, rawValue: string) {
-		const key = String(element);
-		setOverrideRowInputs((current) => ({ ...current, [key]: rawValue }));
-		const trimmed = rawValue.trim();
-		if (trimmed === "") {
-			return;
-		}
-		const normalised = normaliseMinutesOverride(Number(trimmed));
-		if (normalised !== null) {
-			setMinutesOverridesRecord((current) => ({
-				...current,
-				[key]: normalised,
-			}));
-		}
-	}
-
-	function normaliseRowOverrideInput(element: number) {
-		const key = String(element);
-		setOverrideRowInputs((current) => {
-			const { [key]: _, ...rest } = current;
-			return rest;
-		});
-	}
-
-	const activeOverrideEntries = Array.from(minutesOverrides.entries());
-	const overrideCount = activeOverrideEntries.length;
-	const isOverrideCapReached =
-		overrideCount >= MAX_MINUTES_OVERRIDES &&
-		(selectedOverrideElement === null ||
-			!minutesOverrides.has(selectedOverrideElement));
-	const canApplyDraftOverride =
-		selectedOverrideElement !== null &&
-		!isOverrideCapReached &&
-		overrideDraftInput.trim() !== "" &&
-		normaliseMinutesOverride(Number(overrideDraftInput.trim())) !== null;
 
 	const headerSubtitle =
 		coveredGws > 1
@@ -1003,152 +622,32 @@ export function TransferPlanner({
 
 			<div className="mt-2.5 grid gap-4 lg:grid-cols-2">
 				<div className="space-y-3">
-					{drafts.map((draft, index) => {
-						const others = drafts.filter((other) => other.id !== draft.id);
-						const outgoing =
-							draft.outElement === null
-								? undefined
-								: squadByElement.get(draft.outElement);
-						const position =
-							outgoing === undefined ? null : playerPosition(outgoing);
-						const eligibleIncomingOptions =
-							outgoing === undefined
-								? []
-								: incomingOptions.filter(
-										(option) =>
-											option.position === position &&
-											!squadByElement.has(option.element) &&
-											!others.some(
-												(other) => other.inElement === option.element,
-											),
-									);
-						const incoming =
-							draft.inElement !== null &&
-							eligibleIncomingOptions.some(
-								(option) => option.element === draft.inElement,
-							)
-								? currentByElement.get(draft.inElement)
-								: undefined;
-						const defaultSell =
-							outgoing === undefined ? null : sellingPrice(outgoing);
-						const activeOverride = normaliseSellingPriceOverride(
-							draft.sellingPriceOverride,
-						);
-						const hasOverride = activeOverride !== null;
-						const sell =
-							outgoing === undefined
-								? null
-								: sellingPrice(outgoing, activeOverride);
-						const isEstimatedSell =
-							outgoing !== undefined &&
-							!hasOverride &&
-							sell !== null &&
-							outgoing.pick.selling_price == null;
-						const sellInputId = `${inputId}-sell-${draft.id}`;
-						return (
-							<fieldset key={draft.id} className="min-w-0">
-								<legend className="sr-only">Transfer {index + 1}</legend>
-								<div className="flex flex-wrap items-end gap-2">
-									<PlayerCombobox
-										id={`${inputId}-out-${draft.id}`}
-										label={`Out ${index + 1}`}
-										options={squadOptions.filter(
-											(option) =>
-												!others.some(
-													(other) => other.outElement === option.element,
-												),
-										)}
-										value={draft.outElement}
-										onChange={(element) => changeOutgoing(draft, element)}
-									/>
-									{outgoing !== undefined ? (
-										<PlayerCombobox
-											id={`${inputId}-in-${draft.id}`}
-											label={`In ${index + 1}`}
-											options={eligibleIncomingOptions}
-											value={draft.inElement}
-											onChange={(element) =>
-												updateDraft(draft.id, { inElement: element })
-											}
-										/>
-									) : null}
-									{drafts.length > 1 || draft.outElement !== null ? (
-										<button
-											type="button"
-											aria-label={`Remove transfer ${index + 1}`}
-											className={buttonClass}
-											onClick={() => removeDraft(draft.id)}
-										>
-											Remove
-										</button>
-									) : null}
-								</div>
-								{outgoing !== undefined ? (
-									<div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-										<p className="text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
-											Sell {fmtPrice(sell)}
-											{isEstimatedSell ? " (est.)" : ""}
-											{incoming !== undefined
-												? ` \u00b7 Buy ${fmtPrice(incoming.price)}`
-												: ""}
-										</p>
-										<div className="flex items-center gap-1.5">
-											<label
-												htmlFor={sellInputId}
-												className="font-medium text-[11px] text-zinc-600 dark:text-zinc-300"
-											>
-												Sell {"\u00a3"}
-												<span className="sr-only">
-													{" "}
-													price for transfer {index + 1} ({"\u00a3"}m)
-												</span>
-											</label>
-											<input
-												id={sellInputId}
-												type="number"
-												inputMode="decimal"
-												step="0.1"
-												min={SELLING_PRICE_MIN}
-												max={SELLING_PRICE_MAX}
-												placeholder={defaultSell?.toFixed(1) ?? "-"}
-												className="w-16 rounded-md border border-zinc-300 bg-white px-1.5 py-0.5 text-xs text-zinc-900 tabular-nums placeholder:text-zinc-400 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500"
-												value={
-													draft.sellPriceInput ??
-													(activeOverride !== null
-														? activeOverride.toFixed(1)
-														: (defaultSell?.toFixed(1) ?? ""))
-												}
-												onChange={(event) =>
-													handleSellPriceChange(draft.id, event.target.value)
-												}
-												onBlur={() => normaliseSellPriceInput(draft.id)}
-											/>
-											{hasOverride ? (
-												<button
-													type="button"
-													aria-label={`Reset sell price for transfer ${index + 1}`}
-													title={
-														defaultSell !== null
-															? `Reset sell price to ${fmtPrice(defaultSell)}`
-															: "Clear manual sell price"
-													}
-													className="cursor-pointer rounded-md border border-zinc-300 bg-white px-1.5 py-0.5 font-medium text-[11px] text-zinc-700 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
-													onClick={() => resetSellPrice(draft.id)}
-												>
-													Reset
-												</button>
-											) : null}
-										</div>
-									</div>
-								) : null}
-							</fieldset>
-						);
-					})}
+					{drafts.map((draft, index) => (
+						<TransferDraftRow
+							key={`${planResetToken}-${draft.id}`}
+							draft={draft}
+							otherDrafts={drafts.filter((other) => other.id !== draft.id)}
+							index={index}
+							canRemove={drafts.length > 1 || draft.outElement !== null}
+							squadByElement={squadByElement}
+							currentByElement={currentByElement}
+							squadOptions={squadOptions}
+							incomingOptions={incomingOptions}
+							onChangeOutgoing={(element) => changeOutgoing(draft, element)}
+							onChangeIncoming={(element) =>
+								updateDraft(draft.id, { inElement: element })
+							}
+							onSellPriceOverrideChange={(override) =>
+								updateDraftSellPriceOverride(draft.id, override)
+							}
+							onRemove={() => removeDraft(draft.id)}
+						/>
+					))}
 					<div className="flex flex-wrap items-center gap-2">
 						{drafts.length < activeMaxTransfers ? (
 							<button
 								type="button"
-								className={buttonClass}
+								className={PLANNER_BUTTON_CLASS}
 								onClick={() =>
 									setDrafts((current) => [
 										...current,
@@ -1160,288 +659,39 @@ export function TransferPlanner({
 							</button>
 						) : null}
 						{hasActivePlan ? (
-							<button type="button" className={buttonClass} onClick={clearPlan}>
+							<button
+								type="button"
+								className={PLANNER_BUTTON_CLASS}
+								onClick={clearPlan}
+							>
 								Clear Plan
 							</button>
 						) : null}
 					</div>
 				</div>
 
-				<div>
-					<table
-						aria-label="Transfer Scenario Comparison"
-						className="w-full text-xs tabular-nums"
-					>
-						<thead className="text-zinc-500 dark:text-zinc-400">
-							<tr>
-								<th scope="col" className="py-1 text-left font-medium">
-									Scenario
-								</th>
-								<th scope="col" className="py-1 text-right font-medium">
-									Roll
-								</th>
-								<th scope="col" className="py-1 text-right font-medium">
-									{planned === null ? "Planned" : scenarioLabel(planned)}
-								</th>
-							</tr>
-						</thead>
-						<tbody className="text-zinc-900 dark:text-zinc-100">
-							{comparison.map(([label, format]) => (
-								<tr
-									key={label}
-									className="border-zinc-200 border-t dark:border-zinc-800"
-								>
-									<th
-										scope="row"
-										className="py-1 text-left font-normal text-zinc-600 dark:text-zinc-300"
-									>
-										{label}
-									</th>
-									<td className="py-1 text-right">{format(roll)}</td>
-									<td className="py-1 text-right font-semibold">
-										{planned === null ? "-" : format(planned)}
-									</td>
-								</tr>
-							))}
-						</tbody>
-					</table>
-					{planned === null ? (
-						<p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
-							Pick a player to sell and a replacement, or select a chip, to
-							compare with rolling.
-						</p>
-					) : null}
-					{planned?.warnings.map((warning) => (
-						<p
-							key={warning}
-							className="mt-2 font-medium text-red-700 text-xs dark:text-red-400"
-						>
-							{warning}
-						</p>
-					))}
-					{displayedNotes.map((note) => (
-						<p
-							key={note}
-							className="mt-2 text-xs text-zinc-500 dark:text-zinc-400"
-						>
-							{note}
-						</p>
-					))}
-				</div>
+				<TransferComparisonTable
+					roll={roll}
+					planned={planned}
+					metric={metric}
+					chip={chip}
+					effectiveHorizon={effectiveHorizon}
+					coveredGws={coveredGws}
+				/>
 			</div>
 
-			<div className="mt-3 border-zinc-200 border-t pt-2.5 dark:border-zinc-800">
-				<div className="flex flex-wrap items-center justify-between gap-2">
-					<h4 className="font-semibold text-xs text-zinc-700 uppercase tracking-wide dark:text-zinc-200">
-						xMins Overrides{overrideCount > 0 ? ` (${overrideCount})` : ""}
-					</h4>
-					<button
-						type="button"
-						aria-expanded={isOverridesOpen}
-						aria-controls={overridesPanelId}
-						className={toggleButtonClass}
-						onClick={() => setIsOverridesOpen((open) => !open)}
-					>
-						{isOverridesOpen
-							? "Hide xMins Overrides"
-							: overrideCount > 0
-								? `xMins Overrides (${overrideCount})`
-								: "xMins Overrides"}
-						{isOverridesOpen ? (
-							<ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-						) : (
-							<ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-						)}
-					</button>
-				</div>
-
-				{isOverridesOpen ? (
-					<div id={overridesPanelId} className="mt-2.5 space-y-2.5">
-						<p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-							Overrides scale xPts (and xGI) in Roll, Planned, and Suggested
-							Transfers. Blanking or ruled-out players with 0.0 xPts remain 0.0.
-						</p>
-
-						<div className="flex flex-wrap items-end gap-2">
-							<div className="flex min-w-48 flex-1 flex-col gap-1">
-								<label
-									htmlFor={`${inputId}-xmins-player`}
-									className="font-medium text-[11px] text-zinc-600 dark:text-zinc-300"
-								>
-									Player
-								</label>
-								<select
-									id={`${inputId}-xmins-player`}
-									aria-label="Player for xMins override"
-									className="rounded-md border border-zinc-300 bg-white px-2 py-1 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-									value={
-										selectedOverrideElement !== null
-											? String(selectedOverrideElement)
-											: ""
-									}
-									onChange={(event) =>
-										handleOverridePlayerSelect(event.target.value)
-									}
-								>
-									<option value="">Select squad or draft player...</option>
-									<optgroup label="Current Squad">
-										{squadRows.map((row) => (
-											<option key={row.pick.element} value={row.pick.element}>
-												{playerName(row)} ({playerPosition(row) ?? "-"},{" "}
-												{formatBaselineMinutes(
-													row,
-													isLiveAvailabilityDiscounted,
-												)}
-												)
-											</option>
-										))}
-									</optgroup>
-									{draftIncomingRows.length > 0 ? (
-										<optgroup label="Draft Incoming">
-											{draftIncomingRows.map((item) => (
-												<option key={item.element} value={item.element}>
-													{item.name} ({item.position ?? "-"},{" "}
-													{formatBaselineMinutes(
-														item.projectionRow,
-														isLiveAvailabilityDiscounted,
-													)}
-													)
-												</option>
-											))}
-										</optgroup>
-									) : null}
-								</select>
-							</div>
-
-							<div className="flex flex-col gap-1">
-								<label
-									htmlFor={`${inputId}-xmins-value`}
-									className="font-medium text-[11px] text-zinc-600 dark:text-zinc-300"
-								>
-									xMins
-								</label>
-								<input
-									id={`${inputId}-xmins-value`}
-									type="number"
-									inputMode="numeric"
-									min={MINUTES_OVERRIDE_MIN}
-									max={MINUTES_OVERRIDE_MAX}
-									step={1}
-									className="w-16 rounded-md border border-zinc-300 bg-white px-2 py-1 text-xs text-zinc-900 tabular-nums dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-									value={overrideDraftInput}
-									onChange={(event) =>
-										setOverrideDraftInput(event.target.value)
-									}
-									onKeyDown={(event) => {
-										if (event.key === "Enter" && canApplyDraftOverride) {
-											event.preventDefault();
-											applyDraftOverride();
-										}
-									}}
-								/>
-							</div>
-
-							<div className="flex flex-wrap items-center gap-1">
-								{MINUTES_PRESETS.map((preset) => (
-									<button
-										key={preset}
-										type="button"
-										disabled={
-											selectedOverrideElement === null || isOverrideCapReached
-										}
-										className={smallButtonClass}
-										onClick={() => handlePresetClick(preset)}
-									>
-										{preset}m
-									</button>
-								))}
-								<button
-									type="button"
-									disabled={!canApplyDraftOverride}
-									className="cursor-pointer rounded-md border border-sky-600 bg-sky-600 px-2.5 py-1 font-medium text-white text-xs hover:bg-sky-700 focus-visible:outline-2 focus-visible:outline-sky-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-sky-500 dark:bg-sky-500 dark:text-zinc-950 dark:hover:bg-sky-400"
-									onClick={applyDraftOverride}
-								>
-									Apply
-								</button>
-							</div>
-						</div>
-
-						{activeOverrideEntries.length > 0 ? (
-							<div className="space-y-1.5">
-								<ul aria-label="Active xMins overrides" className="space-y-1.5">
-									{activeOverrideEntries.map(([element, minutes]) => {
-										const key = String(element);
-										const meta = lookupPlayerMeta(element);
-										const baselineLabel = formatBaselineMinutes(
-											lookupProjectionRow(element),
-											isLiveAvailabilityDiscounted,
-										);
-										return (
-											<li
-												key={element}
-												className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 text-xs dark:border-zinc-800 dark:bg-zinc-900/70"
-											>
-												<div className="flex flex-wrap items-center gap-1.5">
-													{meta.position ? (
-														<span className="rounded bg-zinc-100 px-1.5 py-0.5 font-medium text-[10px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
-															{meta.position}
-														</span>
-													) : null}
-													<span className="font-medium text-zinc-900 dark:text-zinc-100">
-														{meta.name}
-													</span>
-													<span className="text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
-														{baselineLabel} {"\u2192"} {minutes}m
-													</span>
-												</div>
-												<div className="flex items-center gap-1.5">
-													<input
-														type="number"
-														inputMode="numeric"
-														min={MINUTES_OVERRIDE_MIN}
-														max={MINUTES_OVERRIDE_MAX}
-														step={1}
-														aria-label={`xMins for ${meta.name}`}
-														className="w-16 rounded-md border border-zinc-300 bg-white px-1.5 py-0.5 text-xs text-zinc-900 tabular-nums dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-														value={overrideRowInputs[key] ?? String(minutes)}
-														onChange={(event) =>
-															handleRowOverrideChange(
-																element,
-																event.target.value,
-															)
-														}
-														onBlur={() => normaliseRowOverrideInput(element)}
-													/>
-													<button
-														type="button"
-														aria-label={`Remove xMins override for ${meta.name}`}
-														className={smallButtonClass}
-														onClick={() => removePlayerMinutesOverride(element)}
-													>
-														Remove
-													</button>
-												</div>
-											</li>
-										);
-									})}
-								</ul>
-								<div className="flex justify-end">
-									<button
-										type="button"
-										className={smallButtonClass}
-										onClick={() => {
-											setMinutesOverridesRecord({});
-											setOverrideRowInputs({});
-										}}
-									>
-										Reset Overrides
-									</button>
-								</div>
-							</div>
-						) : null}
-					</div>
-				) : null}
-			</div>
+			<TransferMinutesOverridesPanel
+				squadRows={squadRows}
+				drafts={drafts}
+				squadByElement={squadByElement}
+				currentByElement={currentByElement}
+				formByElement={formByElement}
+				minutesOverridesRecord={minutesOverridesRecord}
+				minutesOverrides={minutesOverrides}
+				isLiveAvailabilityDiscounted={isLiveAvailabilityDiscounted}
+				resetToken={planResetToken}
+				onMinutesOverridesChange={setMinutesOverridesRecord}
+			/>
 
 			<TransferSuggestions
 				squadRows={squadRows}
