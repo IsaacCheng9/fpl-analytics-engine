@@ -264,7 +264,7 @@ test("skips chart computation until the chart is expanded", async () => {
 	await screen.findByText("Projected xGI");
 });
 
-test("contains a chart failure and recovers when the mode changes", async () => {
+test("contains a chart failure and recovers on retry", async () => {
 	window.localStorage.setItem("fpl-form-scatter-collapsed", "false");
 	const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
 	scatterPlotState.failureEnabled = true;
@@ -276,13 +276,52 @@ test("contains a chart failure and recovers when the mode changes", async () => 
 		);
 
 		scatterPlotState.failureEnabled = false;
-		fireEvent.click(
-			screen.getByRole("button", { name: "Est. xGI/90 vs Projected Minutes" }),
-		);
-		expect(await screen.findByText("Projected Minutes")).toBeInTheDocument();
+		fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+		expect(await screen.findByText("Projected xGI")).toBeInTheDocument();
 		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 	} finally {
 		scatterPlotState.failureEnabled = false;
+		consoleError.mockRestore();
+	}
+});
+
+test("contains a rejected lazy FormScatterPlot chunk import", async () => {
+	window.localStorage.setItem("fpl-form-scatter-collapsed", "false");
+	const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+	vi.resetModules();
+	vi.doMock("./FormScatterPlot", () =>
+		Promise.reject(
+			new TypeError(
+				"Failed to fetch dynamically imported module: https://test/assets/FormScatterPlot-old.js",
+			),
+		),
+	);
+	try {
+		const { FormScatter: FreshFormScatter } = await import("./FormScatter");
+		render(<FreshFormScatter players={samplePlayers} />);
+
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			"Unable to load Attacking Form Chart",
+		);
+		expect(scatterPlotState.lastProps).toBeNull();
+		expect(
+			screen.getByRole("button", { name: "Reload page" }),
+		).toBeInTheDocument();
+	} finally {
+		vi.doMock("./FormScatterPlot", async (importOriginal) => {
+			const actual = await importOriginal<typeof import("./FormScatterPlot")>();
+			return {
+				...actual,
+				FormScatterPlot: (props: FormScatterPlotProps) => {
+					scatterPlotState.lastProps = props;
+					if (scatterPlotState.failureEnabled) {
+						throw new Error("Simulated chart failure");
+					}
+					return <actual.FormScatterPlot {...props} />;
+				},
+			};
+		});
+		vi.resetModules();
 		consoleError.mockRestore();
 	}
 });

@@ -1,5 +1,6 @@
 import { lazy, memo, Suspense, useEffect, useState } from "react";
 import type { FormPlayer } from "../api";
+import { ErrorBoundary } from "./ErrorBoundary";
 import type {
 	FormScatterExpandedProps,
 	ScatterMode,
@@ -179,50 +180,55 @@ export const FormScatter = memo(function FormScatter({
 	}
 
 	return (
-		<Suspense
-			fallback={
-				<section
-					aria-labelledby="form-scatter-title"
-					className="mb-4 rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900"
-				>
-					<div className="flex flex-wrap items-start justify-between gap-3">
-						<h2
-							id="form-scatter-title"
-							className="font-medium text-sm text-zinc-700 dark:text-zinc-200"
-						>
-							{title}
-						</h2>
-						<button
-							type="button"
-							aria-controls={CHART_BODY_ID}
-							aria-expanded={true}
-							className="rounded-md border border-zinc-200 bg-zinc-50 px-2.5 py-1 font-medium text-xs text-zinc-700 hover:border-zinc-300 hover:bg-white dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-200 dark:hover:border-zinc-600 dark:hover:bg-zinc-800"
-							onClick={() => setIsCollapsed(true)}
-						>
-							Hide Chart
-						</button>
-					</div>
-					<section
-						id={CHART_BODY_ID}
-						aria-label="Attacking Form Scatter Chart"
-						className="mt-3 flex h-[340px] items-center justify-center text-sm text-zinc-400 dark:text-zinc-500"
-					>
-						Loading chart...
-					</section>
-				</section>
-			}
+		<ErrorBoundary
+			resetKey={`${mode}-${xptsHorizon}`}
+			title="Unable to load Attacking Form Chart"
 		>
-			<LazyFormScatterContent
-				players={players}
-				mode={mode}
-				onModeChange={setMode}
-				xptsHorizon={xptsHorizon}
-				onXptsHorizonChange={setXptsHorizon}
-				onCollapse={() => setIsCollapsed(true)}
-				onPlayerClick={onPlayerClick}
-				ownedElements={ownedElements}
-				shortlist={shortlist}
-			/>
-		</Suspense>
+			<Suspense
+				fallback={
+					<section
+						aria-labelledby="form-scatter-title"
+						className="mb-4 rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900"
+					>
+						<div className="flex flex-wrap items-start justify-between gap-3">
+							<h2
+								id="form-scatter-title"
+								className="font-medium text-sm text-zinc-700 dark:text-zinc-200"
+							>
+								{title}
+							</h2>
+							<button
+								type="button"
+								aria-controls={CHART_BODY_ID}
+								aria-expanded={true}
+								className="rounded-md border border-zinc-200 bg-zinc-50 px-2.5 py-1 font-medium text-xs text-zinc-700 hover:border-zinc-300 hover:bg-white dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-200 dark:hover:border-zinc-600 dark:hover:bg-zinc-800"
+								onClick={() => setIsCollapsed(true)}
+							>
+								Hide Chart
+							</button>
+						</div>
+						<section
+							id={CHART_BODY_ID}
+							aria-label="Attacking Form Scatter Chart"
+							className="mt-3 flex h-[340px] items-center justify-center text-sm text-zinc-400 dark:text-zinc-500"
+						>
+							Loading chart...
+						</section>
+					</section>
+				}
+			>
+				<LazyFormScatterContent
+					players={players}
+					mode={mode}
+					onModeChange={setMode}
+					xptsHorizon={xptsHorizon}
+					onXptsHorizonChange={setXptsHorizon}
+					onCollapse={() => setIsCollapsed(true)}
+					onPlayerClick={onPlayerClick}
+					ownedElements={ownedElements}
+					shortlist={shortlist}
+				/>
+			</Suspense>
+		</ErrorBoundary>
 	);
 });

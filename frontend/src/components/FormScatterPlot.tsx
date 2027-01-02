@@ -19,7 +19,6 @@ import {
 } from "recharts";
 import type { FormPlayer } from "../api";
 import { fmtNum, fmtPrice } from "../lib/format";
-import { ErrorBoundary } from "./ErrorBoundary";
 
 export type ScatterMode = "xpts" | "value" | "role" | "swing";
 export type ScatterXptsHorizon = 1 | 3 | 5;
@@ -1094,24 +1093,19 @@ export const FormScatterExpanded = memo(function FormScatterExpanded({
 						</fieldset>
 					) : null}
 				</div>
-				<ErrorBoundary
-					resetKey={`${mode}-${xptsHorizon}`}
-					title="Unable to load Attacking Form Chart"
-				>
-					<PlotComponent
-						mode={mode}
-						xptsHorizon={xptsHorizon}
-						series={series}
-						xDomain={geometry.xDomain}
-						yDomain={geometry.yDomain}
-						xTicks={geometry.xTicks}
-						xAxisLabel={modeConfig.xAxisLabel}
-						yAxisLabel={yAxisLabel}
-						referenceLines={geometry.referenceLines}
-						highlightRing={effectiveColourBy === "position" && hasSquadContext}
-						onPlayerClick={onPlayerClick}
-					/>
-				</ErrorBoundary>
+				<PlotComponent
+					mode={mode}
+					xptsHorizon={xptsHorizon}
+					series={series}
+					xDomain={geometry.xDomain}
+					yDomain={geometry.yDomain}
+					xTicks={geometry.xTicks}
+					xAxisLabel={modeConfig.xAxisLabel}
+					yAxisLabel={yAxisLabel}
+					referenceLines={geometry.referenceLines}
+					highlightRing={effectiveColourBy === "position" && hasSquadContext}
+					onPlayerClick={onPlayerClick}
+				/>
 			</section>
 		</section>
 	);
