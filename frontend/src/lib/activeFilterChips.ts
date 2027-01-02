@@ -17,10 +17,12 @@ import {
 	DEFAULT_AS_OF_GW,
 	DEFAULT_ATTACKING_METRICS,
 	DEFAULT_CLUB_COLUMNS,
+	DEFAULT_FORM_TABLE_LENS,
 	DEFAULT_MIN_HIT_RATE,
 	DEFAULT_PLAYER_SEARCH,
 	DEFAULT_POSITION,
 	DEFAULT_TEAM_FILTER,
+	type FormTableLens,
 	isPlayerTab,
 	metricsMatchDefault,
 	type OwnershipFilter,
@@ -67,6 +69,7 @@ export function buildActiveFilterChips({
 	setters,
 	isShortlistViewActive,
 	isSquadViewActive,
+	onSelectFormLens,
 	updateAttackingThreatFilter,
 	updateTransferFilter,
 }: {
@@ -91,6 +94,7 @@ export function buildActiveFilterChips({
 	>;
 	isShortlistViewActive: boolean;
 	isSquadViewActive: boolean;
+	onSelectFormLens: (lens: FormTableLens) => void;
 	updateAttackingThreatFilter: (
 		metric: AttackingMetric,
 		period: AttackingThreatPeriod,
@@ -195,8 +199,13 @@ export function buildActiveFilterChips({
 			)
 				.map((comparison) => ACTUAL_COMPARISON_LABELS[comparison])
 				.join(", "),
-			onClear: () =>
-				setters.actualComparisons({ ...DEFAULT_ACTUAL_COMPARISONS }),
+			onClear: () => {
+				if (state.formLens === "actuals") {
+					onSelectFormLens(DEFAULT_FORM_TABLE_LENS);
+				} else {
+					setters.actualComparisons({ ...DEFAULT_ACTUAL_COMPARISONS });
+				}
+			},
 		});
 	}
 	if (tab === "form") {

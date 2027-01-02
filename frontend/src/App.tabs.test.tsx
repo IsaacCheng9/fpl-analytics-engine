@@ -114,6 +114,7 @@ test("sorts players without window minutes last on a signed column", async () =>
 			.getAllByRole("row")
 			.slice(1)
 			.map((row) => within(row).queryAllByRole("cell")[1]?.textContent);
+	fireEvent.click(screen.getByRole("button", { name: "Deep Rates" }));
 	const deltaHeader = screen.getByText("Delta xGI Per 90");
 	fireEvent.click(deltaHeader);
 	await waitFor(() => {
@@ -130,6 +131,19 @@ test("toggles attacking form metric columns", async () => {
 	await waitFor(() => {
 		expect(screen.getByText("Mbeumo")).toBeInTheDocument();
 	});
+
+	// Default Overview lens surfaces high-signal columns including Next 5 and Start %.
+	expect(screen.getByRole("button", { name: "Overview" })).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	expect(screen.getAllByRole("columnheader")).toHaveLength(12);
+	expect(screen.getByText("Next 5")).toBeInTheDocument();
+	expect(screen.getByText("Start %")).toBeInTheDocument();
+	expect(screen.queryByText("Window xGI Per 90")).not.toBeInTheDocument();
+
+	// Switching to Deep Rates unlocks the full rate columns and metric checkboxes.
+	fireEvent.click(screen.getByRole("button", { name: "Deep Rates" }));
 
 	expect(screen.getByText("Window xG Per 90")).toBeInTheDocument();
 	expect(screen.queryByText("Window xA Per 90")).not.toBeInTheDocument();
@@ -421,20 +435,26 @@ test("hides point-in-time table filters on the research tab", async () => {
 	await waitFor(() => {
 		expect(screen.getByText("Backtested Evidence")).toBeInTheDocument();
 	});
-	expect(
-		screen.getByText(/replaying historic as-of gameweeks/),
-	).toBeInTheDocument();
+	fireEvent.click(
+		screen.getByRole("button", { name: "Methodology and point-in-time notes" }),
+	);
+	expect(screen.getByRole("tooltip")).toHaveTextContent(
+		/replaying historic as-of gameweeks/,
+	);
 	expect(
 		screen.queryByText(/Figures are point-in-time as of GW 20/),
 	).not.toBeInTheDocument();
 	expect(
 		screen.queryByRole("button", { name: /As Of GW 20/ }),
 	).not.toBeInTheDocument();
+	expect(screen.queryByText(/^GW \d+$/)).not.toBeInTheDocument();
 	await waitFor(() => {
 		expect(
 			new URLSearchParams(window.location.search).get("as_of_gw"),
 		).toBeNull();
 	});
+	fireEvent.click(screen.getByRole("tab", { name: "Attacking Form" }));
+	expect(await screen.findByText("GW 20")).toBeInTheDocument();
 });
 
 test("renders the Club Form tab with team-level context", async () => {
@@ -746,6 +766,9 @@ test.each([
 	const table = await screen.findByRole("table");
 	expect(within(table).getByText("Saka")).toBeInTheDocument();
 	expect(within(table).queryByText("Cameo")).not.toBeInTheDocument();
+	if (tab === "form") {
+		fireEvent.click(screen.getByRole("button", { name: "Deep Rates" }));
+	}
 
 	const shadeOfSaka = () => {
 		const currentTable = screen.getByRole("table");
@@ -793,7 +816,8 @@ test("exposes the dashboard views as a tab list", async () => {
 	const tabs = within(
 		await screen.findByRole("tablist", { name: "Dashboard Views" }),
 	).getAllByRole("tab");
-	expect(tabs).toHaveLength(5);
+	expect(tabs).toHaveLength(6);
+	expect(tabs[0]).toHaveTextContent("My Squad");
 	const selected = () =>
 		screen
 			.getAllByRole("tab", { selected: true })
@@ -822,6 +846,7 @@ test("shades FDR on its fixed scale without a league-wide range", async () => {
 	await waitFor(() => {
 		expect(within(table).getByText("Mbeumo")).toBeInTheDocument();
 	});
+	fireEvent.click(screen.getByRole("button", { name: "Deep Rates" }));
 	const headers = within(table).getAllByRole("columnheader");
 	const fdrIndex = headers.findIndex((cell) =>
 		cell.textContent?.includes("FDR (Next 5)"),
@@ -877,4 +902,41 @@ test("keeps the table sort in the URL and clears it when switching tabs", async 
 		);
 	});
 	expect(firstPlayer()).toHaveTextContent("Haaland");
+});
+
+test("clears stale sort when switching Attacking Form lenses drops the sorted column", async () => {
+	render(withProviders(<App />));
+	await screen.findByText("Haaland");
+
+	fireEvent.click(screen.getByRole("button", { name: "Deep Rates" }));
+	fireEvent.click(
+		within(screen.getByRole("table")).getByRole("button", {
+			name: /^Window xGI Per 90/,
+		}),
+	);
+	await waitFor(() => {
+		expect(new URLSearchParams(window.location.search).get("sort")).toBe(
+			"window_xgi90:desc",
+		);
+	});
+
+	fireEvent.click(screen.getByRole("button", { name: "Overview" }));
+	await waitFor(() => {
+		expect(new URLSearchParams(window.location.search).get("sort")).toBeNull();
+	});
+
+	// Sorting by a column present in both lenses is preserved across lens switches.
+	fireEvent.click(screen.getByRole("button", { name: "Deep Rates" }));
+	fireEvent.click(
+		within(screen.getByRole("table")).getByRole("button", { name: /^Price/ }),
+	);
+	await waitFor(() => {
+		expect(new URLSearchParams(window.location.search).get("sort")).toBe(
+			"price:desc",
+		);
+	});
+	fireEvent.click(screen.getByRole("button", { name: "Overview" }));
+	expect(new URLSearchParams(window.location.search).get("sort")).toBe(
+		"price:desc",
+	);
 });

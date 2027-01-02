@@ -1,3 +1,4 @@
+import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
 import { useState } from "react";
 import {
 	fmtNum,
@@ -508,7 +509,7 @@ export function SquadTable({
 									>
 										<button
 											type="button"
-											className={`flex w-full cursor-pointer select-none items-center gap-1 px-3 py-2 font-medium hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-sky-500 focus-visible:-outline-offset-2 dark:hover:text-zinc-100 ${
+											className={`group/sort flex w-full cursor-pointer select-none items-center gap-1 px-3 py-2 font-medium hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-sky-500 focus-visible:-outline-offset-2 dark:hover:text-zinc-100 ${
 												column.align === "right"
 													? "justify-end text-right"
 													: "text-left"
@@ -520,14 +521,28 @@ export function SquadTable({
 											}
 										>
 											<span>{column.label}</span>
-											{activeDirection !== null ? (
-												<span
+											{activeDirection === "asc" ? (
+												<ArrowUp
+													size={14}
+													strokeWidth={1.75}
 													aria-hidden="true"
-													className="text-zinc-400 dark:text-zinc-500"
-												>
-													{activeDirection === "asc" ? "^" : "v"}
-												</span>
-											) : null}
+													className="shrink-0 text-zinc-700 dark:text-zinc-200"
+												/>
+											) : activeDirection === "desc" ? (
+												<ArrowDown
+													size={14}
+													strokeWidth={1.75}
+													aria-hidden="true"
+													className="shrink-0 text-zinc-700 dark:text-zinc-200"
+												/>
+											) : (
+												<ArrowUpDown
+													size={14}
+													strokeWidth={1.75}
+													aria-hidden="true"
+													className="shrink-0 text-zinc-400 opacity-0 transition-opacity group-hover/sort:opacity-70 group-focus-visible/sort:opacity-70 dark:text-zinc-500"
+												/>
+											)}
 										</button>
 									</th>
 								);

@@ -112,7 +112,7 @@ export function WindowSizeControl({
 							onChange(next);
 						}
 					}}
-					className="range-slider w-32"
+					className="range-slider w-24 sm:w-28"
 					style={{
 						background: `linear-gradient(to right, var(--slider-fill) 0%, var(--slider-fill) ${fillPct}%, var(--slider-track) ${fillPct}%, var(--slider-track) 100%)`,
 					}}

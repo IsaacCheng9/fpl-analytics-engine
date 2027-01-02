@@ -77,4 +77,19 @@ describe("InfoTooltip", () => {
 		fireEvent.pointerDown(screen.getByRole("button", { name: "Outside" }));
 		expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
 	});
+
+	test("renders an icon trigger instead of literal (?) text and supports custom labels", () => {
+		render(<InfoTooltip text="Custom note" label="About methodology" />);
+		const trigger = screen.getByRole("button", { name: "About methodology" });
+		expect(trigger.textContent).toBe("");
+		expect(trigger.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+	});
+
+	test("clamps tooltip maxWidth to the viewport minus horizontal margin", () => {
+		render(<InfoTooltip text="Wide note" maxWidthPx={360} />);
+		fireEvent.click(screen.getByRole("button", { name: "Show explanation" }));
+		expect(screen.getByRole("tooltip").style.maxWidth).toBe(
+			"min(360px, calc(100vw - 16px))",
+		);
+	});
 });

@@ -211,6 +211,17 @@ describe("urlState integer parsing and evidence season sync", () => {
 		}
 	});
 
+	test("accepts both squad_view=1 and view=squad for squad view URL compatibility", () => {
+		window.history.replaceState(null, "", "/?fpl_team=123&view=squad");
+		expect(readUrlState().showSquadView).toBe(true);
+
+		window.history.replaceState(null, "", "/?fpl_team=123&squad_view=1");
+		expect(readUrlState().showSquadView).toBe(true);
+
+		window.history.replaceState(null, "", "/?view=squad");
+		expect(readUrlState().showSquadView).toBe(false);
+	});
+
 	test("stores a validated UrlState snapshot in history.state and rejects malformed snapshots", () => {
 		const stateWithOffTabFilter = {
 			...DEFAULT_URL_STATE,
@@ -245,6 +256,7 @@ describe("actual comparison visibility", () => {
 	test("round-trips form_actuals only when it differs from the default", () => {
 		writeUrlState({
 			...DEFAULT_URL_STATE,
+			formLens: "actuals",
 			actualComparisons: { goals: true, assists: false },
 		});
 		expect(
@@ -257,6 +269,7 @@ describe("actual comparison visibility", () => {
 
 		writeUrlState({
 			...DEFAULT_URL_STATE,
+			formLens: "actuals",
 			actualComparisons: { goals: true, assists: true },
 		});
 		expect(
@@ -272,6 +285,85 @@ describe("actual comparison visibility", () => {
 		expect(readUrlState().actualComparisons).toEqual({
 			goals: false,
 			assists: true,
+		});
+		expect(readUrlState().formLens).toBe("actuals");
+
+		window.history.replaceState(null, "", "/?actual=goals");
+		expect(readUrlState().actualComparisons).toEqual({
+			goals: true,
+			assists: false,
+		});
+		expect(readUrlState().formLens).toBe("actuals");
+
+		window.history.replaceState(null, "", "/?metrics=xgi,xg,xa");
+		expect(readUrlState().formLens).toBe("rates");
+
+		window.history.replaceState(null, "", "/?lens=actuals");
+		expect(readUrlState().formLens).toBe("actuals");
+		expect(readUrlState().actualComparisons).toEqual({
+			goals: true,
+			assists: true,
+		});
+
+		window.history.replaceState(null, "", "/?lens=actuals&form_actuals=bogus");
+		expect(readUrlState().formLens).toBe("actuals");
+		expect(readUrlState().actualComparisons).toEqual({
+			goals: true,
+			assists: true,
+		});
+
+		writeUrlState({ ...DEFAULT_URL_STATE, formLens: "rates" });
+		expect(new URLSearchParams(window.location.search).get("lens")).toBe(
+			"rates",
+		);
+		expect(readUrlState().formLens).toBe("rates");
+	});
+
+	test("normalises contradictory non-actuals lens URLs by clearing form_actuals", () => {
+		for (const query of [
+			"lens=rates&form_actuals=goals",
+			"lens=overview&form_actuals=goals,assists",
+		]) {
+			window.history.replaceState(null, "", `/?${query}`);
+			expect(readUrlState().actualComparisons).toEqual({
+				goals: false,
+				assists: false,
+			});
+		}
+	});
+
+	test("preserves Overview lens round-trip when custom metrics are set while keeping default URLs clean", () => {
+		writeUrlState(DEFAULT_URL_STATE);
+		expect(window.location.search).toBe("");
+
+		writeUrlState({
+			...DEFAULT_URL_STATE,
+			formLens: "overview",
+			attackingMetrics: { xgi: true, xg: true, xa: true },
+		});
+		const params = new URLSearchParams(window.location.search);
+		expect(params.get("lens")).toBe("overview");
+		expect(params.get("metrics")).toBe("xgi,xg,xa");
+		expect(readUrlState()).toMatchObject({
+			formLens: "overview",
+			attackingMetrics: { xgi: true, xg: true, xa: true },
+		});
+
+		// Reloading on another tab keeps lens=overview when custom metrics are in the URL.
+		writeUrlState({
+			...DEFAULT_URL_STATE,
+			tab: "defcon",
+			formLens: "overview",
+			attackingMetrics: { xgi: true, xg: true, xa: true },
+		});
+		const offTabParams = new URLSearchParams(window.location.search);
+		expect(offTabParams.get("tab")).toBe("defcon");
+		expect(offTabParams.get("lens")).toBe("overview");
+		expect(offTabParams.get("metrics")).toBe("xgi,xg,xa");
+		expect(readUrlState()).toMatchObject({
+			tab: "defcon",
+			formLens: "overview",
+			attackingMetrics: { xgi: true, xg: true, xa: true },
 		});
 	});
 });

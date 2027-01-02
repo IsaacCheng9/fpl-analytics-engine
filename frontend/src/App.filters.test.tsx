@@ -71,6 +71,7 @@ test("filters attacking form candidates by explicit threat thresholds", async ()
 	});
 	expect(screen.queryByText("Haaland")).not.toBeInTheDocument();
 
+	fireEvent.click(screen.getByRole("button", { name: "Deep Rates" }));
 	fireEvent.click(screen.getByLabelText("xA"));
 	expect(screen.getByLabelText("Min Window xA/90")).toBeInTheDocument();
 	expect(screen.getByLabelText("Min Season xA/90")).toBeInTheDocument();
@@ -142,8 +143,9 @@ test("surfaces active filters with reset controls and presets", async () => {
 		screen.getByRole("columnheader", { name: /Shortlist/ }),
 	).toBeInTheDocument();
 
-	openMoreFilters();
+	// Filter presets are surfaced directly without opening the Filters drawer.
 	fireEvent.click(screen.getByRole("button", { name: "Value Attack" }));
+	openMoreFilters();
 	expect(screen.getByLabelText("Max Price")).toHaveValue(7.5);
 	expect(screen.getByLabelText("Min Window xGI/90")).toHaveValue(0.35);
 	expect(screen.getByLabelText("Min Season xGI/90")).toHaveValue(0.25);
@@ -389,7 +391,7 @@ test("folds advanced filters behind a toggle that counts the ones in use", async
 	render(withProviders(<App />));
 
 	const toggle = await screen.findByRole("button", {
-		name: "More Filters (2)",
+		name: "Filters (2)",
 	});
 	expect(toggle).toHaveAttribute("aria-expanded", "false");
 	expect(screen.queryByLabelText("Max Price")).not.toBeInTheDocument();
@@ -397,9 +399,10 @@ test("folds advanced filters behind a toggle that counts the ones in use", async
 
 	fireEvent.click(toggle);
 
-	expect(
-		screen.getByRole("button", { name: "Fewer Filters (2)" }),
-	).toHaveAttribute("aria-expanded", "true");
+	expect(screen.getByRole("button", { name: "Filters (2)" })).toHaveAttribute(
+		"aria-expanded",
+		"true",
+	);
 	expect(screen.getByLabelText("Max Price")).toHaveValue(7);
 	expect(screen.getByLabelText("Min Window xGI/90")).toHaveValue(0.3);
 });
@@ -469,7 +472,7 @@ test("filters by live availability and primary penalty takers with URL and chip 
 	expect(table.getByText("Mbeumo")).toBeInTheDocument();
 	expect(table.getByText("Haaland")).toBeInTheDocument();
 	expect(
-		screen.getByRole("button", { name: "Fewer Filters (1)" }),
+		screen.getByRole("button", { name: "Filters (1)" }),
 	).toBeInTheDocument();
 	expect(
 		new URLSearchParams(window.location.search).get("exclude_unavailable"),
@@ -481,7 +484,7 @@ test("filters by live availability and primary penalty takers with URL and chip 
 	});
 	expect(table.getByText("Mbeumo")).toBeInTheDocument();
 	expect(
-		screen.getByRole("button", { name: "Fewer Filters (2)" }),
+		screen.getByRole("button", { name: "Filters (2)" }),
 	).toBeInTheDocument();
 	expect(
 		new URLSearchParams(window.location.search).get("penalties_only"),
@@ -639,52 +642,149 @@ test("resets actual comparison toggles on Clear Active Filters, chip clear, and 
 	render(withProviders(<App />));
 	await screen.findByText("Haaland");
 
-	const goalsToggle = screen.getByLabelText("Goals vs xG");
-	const assistsToggle = screen.getByLabelText("Assists vs xA");
-	expect(goalsToggle).not.toBeChecked();
-	expect(assistsToggle).not.toBeChecked();
+	const lensButton = screen.getByRole("button", { name: "Goals vs xG" });
+	expect(lensButton).toHaveAttribute("aria-pressed", "false");
 	expect(
 		screen.queryByRole("button", { name: "Clear Active Filters" }),
 	).not.toBeInTheDocument();
 
-	// Enabling actual comparisons alone activates the filter chip and Clear Active Filters.
-	fireEvent.click(goalsToggle);
-	fireEvent.click(assistsToggle);
+	// Switching to the Goals vs xG lens enables both actual comparison groups.
+	fireEvent.click(lensButton);
+	expect(lensButton).toHaveAttribute("aria-pressed", "true");
+	const goalsToggle = screen.getByLabelText("Goals vs xG");
+	const assistsToggle = screen.getByLabelText("Assists vs xA");
 	expect(goalsToggle).toBeChecked();
 	expect(assistsToggle).toBeChecked();
 	expect(
 		screen.getByRole("button", { name: /Goals vs xG, Assists vs xA/ }),
 	).toBeInTheDocument();
+	expect(new URLSearchParams(window.location.search).get("lens")).toBe(
+		"actuals",
+	);
 	expect(new URLSearchParams(window.location.search).get("form_actuals")).toBe(
 		"goals,assists",
 	);
 
 	fireEvent.click(screen.getByRole("button", { name: "Clear Active Filters" }));
-	expect(goalsToggle).not.toBeChecked();
-	expect(assistsToggle).not.toBeChecked();
+	expect(lensButton).toHaveAttribute("aria-pressed", "false");
+	expect(screen.getByRole("button", { name: "Overview" })).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
 	expect(
 		screen.queryByRole("button", { name: "Clear Active Filters" }),
+	).not.toBeInTheDocument();
+	expect(new URLSearchParams(window.location.search).get("lens")).toBeNull();
+	expect(
+		new URLSearchParams(window.location.search).get("form_actuals"),
+	).toBeNull();
+
+	// Clicking the active filter chip directly also resets actual comparisons and returns to Overview.
+	fireEvent.click(lensButton);
+	fireEvent.click(screen.getByLabelText("Assists vs xA"));
+	expect(screen.getByLabelText("Goals vs xG")).toBeChecked();
+	expect(screen.getByLabelText("Assists vs xA")).not.toBeChecked();
+	fireEvent.click(screen.getByRole("button", { name: /Clear Goals vs xG/ }));
+	expect(screen.getByRole("button", { name: "Overview" })).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+
+	// Applying a filter preset also resets actual comparisons and exits the actuals lens.
+	fireEvent.click(lensButton);
+	expect(screen.getByLabelText("Goals vs xG")).toBeChecked();
+	expect(screen.getByLabelText("Assists vs xA")).toBeChecked();
+	fireEvent.click(screen.getByRole("button", { name: "Value Attack" }));
+	expect(screen.getByRole("button", { name: "Overview" })).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	expect(
+		new URLSearchParams(window.location.search).get("form_actuals"),
+	).toBeNull();
+});
+
+test("resets actual comparisons when switching from Goals vs xG to Deep Rates", async () => {
+	render(withProviders(<App />));
+	await screen.findByText("Haaland");
+
+	fireEvent.click(screen.getByRole("button", { name: "Goals vs xG" }));
+	expect(screen.getByText("Window Goals")).toBeInTheDocument();
+	expect(
+		screen.getByRole("button", { name: /Goals vs xG, Assists vs xA/ }),
+	).toBeInTheDocument();
+
+	fireEvent.click(screen.getByRole("button", { name: "Deep Rates" }));
+	expect(screen.getByRole("button", { name: "Deep Rates" })).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	expect(screen.getByText("Window xGI Per 90")).toBeInTheDocument();
+	expect(screen.queryByText("Window Goals")).not.toBeInTheDocument();
+	expect(screen.queryByText("Window Assists")).not.toBeInTheDocument();
+	expect(
+		screen.queryByRole("button", { name: /Goals vs xG, Assists vs xA/ }),
 	).not.toBeInTheDocument();
 	expect(
 		new URLSearchParams(window.location.search).get("form_actuals"),
 	).toBeNull();
+});
 
-	// Clicking the active filter chip directly also resets actual comparisons.
-	fireEvent.click(goalsToggle);
-	expect(goalsToggle).toBeChecked();
-	fireEvent.click(screen.getByRole("button", { name: /Goals vs xG/ }));
-	expect(goalsToggle).not.toBeChecked();
+test("prevents unchecking the last remaining actual comparison in Goals vs xG", async () => {
+	render(withProviders(<App />));
+	await screen.findByText("Haaland");
 
-	// Applying a filter preset also resets both actual comparison checkboxes.
-	fireEvent.click(goalsToggle);
-	fireEvent.click(assistsToggle);
-	expect(goalsToggle).toBeChecked();
-	expect(assistsToggle).toBeChecked();
-	openMoreFilters();
+	fireEvent.click(screen.getByRole("button", { name: "Goals vs xG" }));
+	const goalsCheckbox = screen.getByLabelText("Goals vs xG");
+	const assistsCheckbox = screen.getByLabelText("Assists vs xA");
+	expect(goalsCheckbox).toBeEnabled();
+	expect(assistsCheckbox).toBeEnabled();
+
+	fireEvent.click(assistsCheckbox);
+	expect(assistsCheckbox).not.toBeChecked();
+	expect(goalsCheckbox).toBeChecked();
+	expect(goalsCheckbox).toBeDisabled();
+
+	fireEvent.click(goalsCheckbox);
+	expect(goalsCheckbox).toBeChecked();
+	expect(screen.getByText("Window Goals")).toBeInTheDocument();
+});
+
+test("clears stale lens sort on chip clear, Clear Active Filters, and filter presets", async () => {
+	render(withProviders(<App />));
+	await screen.findByText("Haaland");
+
+	const sortByWindowGoals = async () => {
+		fireEvent.click(screen.getByRole("button", { name: "Goals vs xG" }));
+		fireEvent.click(
+			within(screen.getByRole("table")).getByRole("button", {
+				name: /^Window Goals$/,
+			}),
+		);
+		await waitFor(() => {
+			expect(new URLSearchParams(window.location.search).get("sort")).toBe(
+				"window_goals:desc",
+			);
+		});
+	};
+
+	await sortByWindowGoals();
+	fireEvent.click(
+		screen.getByRole("button", { name: /Clear Goals vs xG, Assists vs xA/ }),
+	);
+	await waitFor(() => {
+		expect(new URLSearchParams(window.location.search).get("sort")).toBeNull();
+	});
+
+	await sortByWindowGoals();
+	fireEvent.click(screen.getByRole("button", { name: "Clear Active Filters" }));
+	await waitFor(() => {
+		expect(new URLSearchParams(window.location.search).get("sort")).toBeNull();
+	});
+
+	await sortByWindowGoals();
 	fireEvent.click(screen.getByRole("button", { name: "Value Attack" }));
-	expect(goalsToggle).not.toBeChecked();
-	expect(assistsToggle).not.toBeChecked();
-	expect(
-		new URLSearchParams(window.location.search).get("form_actuals"),
-	).toBeNull();
+	await waitFor(() => {
+		expect(new URLSearchParams(window.location.search).get("sort")).toBeNull();
+	});
 });

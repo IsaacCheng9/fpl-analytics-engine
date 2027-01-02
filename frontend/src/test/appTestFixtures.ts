@@ -857,9 +857,9 @@ export function setupAppTestEnvironment() {
 	vi.stubGlobal("fetch", vi.fn(mockApiFetch));
 }
 
-// Presets, threat and transfer filters sit behind the 'More Filters' toggle.
+// Threat and transfer filters sit behind the 'Filters' toggle.
 export function openMoreFilters() {
-	fireEvent.click(screen.getByRole("button", { name: /More Filters/ }));
+	fireEvent.click(screen.getByRole("button", { name: /^Filters/ }));
 }
 
 export function withProviders(children: ReactNode) {

@@ -1,10 +1,19 @@
+import { Info } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
-// A "(?)" help marker that shows its tooltip on hover/focus and toggles it
-// on click. The bubble is portalled to the body and fixed-positioned so a
+// An info icon trigger that shows its tooltip on hover/focus and toggles it on
+// click. The bubble is portalled to the body and fixed-positioned so a
 // parent's overflow (e.g. the scrollable table) never clips it.
-export function InfoTooltip({ text }: { text: string }) {
+export function InfoTooltip({
+	text,
+	label = "Show explanation",
+	maxWidthPx = 256,
+}: {
+	text: string;
+	label?: string;
+	maxWidthPx?: number;
+}) {
 	const [pinned, setPinned] = useState(false);
 	const [hovered, setHovered] = useState(false);
 	const [focused, setFocused] = useState(false);
@@ -24,7 +33,7 @@ export function InfoTooltip({ text }: { text: string }) {
 		const rect = buttonRef.current?.getBoundingClientRect();
 		if (rect) {
 			// Clamp so a wide bubble near the right edge stays on screen.
-			const left = Math.min(rect.left, window.innerWidth - 272);
+			const left = Math.min(rect.left, window.innerWidth - (maxWidthPx + 16));
 			setPos({ top: rect.bottom + 6, left: Math.max(8, left) });
 		}
 	};
@@ -78,10 +87,10 @@ export function InfoTooltip({ text }: { text: string }) {
 			<button
 				ref={buttonRef}
 				type="button"
-				aria-label="Show explanation"
+				aria-label={label}
 				aria-expanded={open}
 				aria-describedby={open ? tooltipId : undefined}
-				className="cursor-help select-none text-xs text-zinc-400 hover:text-zinc-600 focus-visible:rounded focus-visible:outline-2 focus-visible:outline-zinc-400 dark:text-zinc-500 dark:hover:text-zinc-300 dark:focus-visible:outline-zinc-500"
+				className="inline-flex shrink-0 cursor-help select-none items-center justify-center rounded-sm text-zinc-400 hover:text-zinc-600 focus-visible:outline-2 focus-visible:outline-zinc-400 dark:text-zinc-500 dark:hover:text-zinc-300 dark:focus-visible:outline-zinc-500"
 				onClick={(event) => {
 					event.stopPropagation();
 					if (pinned) {
@@ -102,7 +111,7 @@ export function InfoTooltip({ text }: { text: string }) {
 				}}
 				onBlur={() => setFocused(false)}
 			>
-				(?)
+				<Info size={14} strokeWidth={1.75} aria-hidden="true" />
 			</button>
 			{open &&
 				createPortal(
@@ -110,8 +119,12 @@ export function InfoTooltip({ text }: { text: string }) {
 						ref={tooltipRef}
 						id={tooltipId}
 						role="tooltip"
-						className="fixed z-50 max-w-64 rounded-md bg-zinc-900 px-2 py-1 font-normal text-white text-xs shadow-lg dark:bg-zinc-800 dark:text-zinc-100 dark:ring-1 dark:ring-zinc-700"
-						style={{ top: pos.top, left: pos.left }}
+						className="fixed z-50 rounded-md bg-zinc-900 px-2.5 py-1.5 font-normal text-white text-xs leading-relaxed shadow-lg dark:bg-zinc-800 dark:text-zinc-100 dark:ring-1 dark:ring-zinc-700"
+						style={{
+							top: pos.top,
+							left: pos.left,
+							maxWidth: `min(${maxWidthPx}px, calc(100vw - 16px))`,
+						}}
 					>
 						{text}
 					</span>,

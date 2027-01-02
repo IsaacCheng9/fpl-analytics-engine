@@ -9,13 +9,18 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { buildFormColumns, computeRanges, FORM_HEAT_KEYS } from "./columns";
 import { ActiveFilterChips } from "./components/ActiveFilterChips";
 import { DashboardFilterBar } from "./components/DashboardFilterBar";
 import { DashboardHeader } from "./components/DashboardHeader";
 import { DashboardModals } from "./components/DashboardModals";
 import { DataTable } from "./components/DataTable";
 import { ErrorBoundary } from "./components/ErrorBoundary";
-import { FormScatter } from "./components/FormScatter";
+import {
+	FormScatter,
+	readStoredScatterCollapsedPreference,
+	writeStoredScatterCollapsedPreference,
+} from "./components/FormScatter";
 import {
 	PlayerRowActions,
 	playerRowClassName,
@@ -54,6 +59,7 @@ import {
 	DEFAULT_AS_OF_GW,
 	DEFAULT_ATTACKING_METRICS,
 	DEFAULT_CLUB_COLUMNS,
+	DEFAULT_FORM_TABLE_LENS,
 	DEFAULT_FPL_TEAM_ID,
 	DEFAULT_MIN_HIT_RATE,
 	DEFAULT_OWNERSHIP_FILTER,
@@ -68,6 +74,7 @@ import {
 	defaultAttackingThreatFilters,
 	defaultTransferFilters,
 	type FilterPreset,
+	type FormTableLens,
 	isPlayerTab,
 	nailedMinMinutes,
 	type ShortlistablePlayer,
@@ -96,7 +103,13 @@ export default function App() {
 	const { theme, setTheme } = useTheme();
 	const [tablePageSize, setTablePageSize] = useState(25);
 	const [showMoreFilters, setShowMoreFilters] = useState(false);
+	const [isScatterOpen, setIsScatterOpen] = useState(
+		() => !readStoredScatterCollapsedPreference(),
+	);
+	const [promptTeamImport, setPromptTeamImport] = useState(false);
+	const [teamImportFocusNonce, setTeamImportFocusNonce] = useState(0);
 	const [fplTeamResetKey, setFplTeamResetKey] = useState(0);
+	const fplTeamInputRef = useRef<HTMLInputElement>(null);
 	const resetReplacementRef = useRef<() => void>(() => {});
 	const [urlState, setUrlState] = useUrlState(() => {
 		setFplTeamResetKey((current) => current + 1);
@@ -115,6 +128,7 @@ export default function App() {
 		ownershipFilter,
 		showSquadView,
 		replaceElement,
+		formLens,
 		attackingMetrics,
 		actualComparisons,
 		attackingThreatFilters,
@@ -142,6 +156,7 @@ export default function App() {
 		squadBank: setSquadBank,
 		ownershipFilter: setOwnershipFilter,
 		showSquadView: setShowSquadView,
+		formLens: setFormLens,
 		attackingMetrics: setAttackingMetrics,
 		actualComparisons: setActualComparisons,
 		attackingThreatFilters: setAttackingThreatFilters,
@@ -212,6 +227,22 @@ export default function App() {
 			setShowShortlistedOnly(false);
 		}
 	}, [shortlist.length, showShortlistedOnly, setShowShortlistedOnly]);
+
+	useEffect(() => {
+		writeStoredScatterCollapsedPreference(!isScatterOpen);
+	}, [isScatterOpen]);
+
+	useEffect(() => {
+		if (fplTeamId !== null && promptTeamImport) {
+			setPromptTeamImport(false);
+		}
+	}, [fplTeamId, promptTeamImport]);
+
+	useEffect(() => {
+		if (promptTeamImport && teamImportFocusNonce > 0 && isPlayerTab(tab)) {
+			fplTeamInputRef.current?.focus();
+		}
+	}, [promptTeamImport, teamImportFocusNonce, tab]);
 
 	useEffect(() => {
 		if (fplTeamId === null && ownershipFilter !== "all") {
@@ -302,6 +333,49 @@ export default function App() {
 		setAttackingThreatFilters(defaultAttackingThreatFilters());
 	}
 
+	const handleSelectFormLens = useCallback(
+		(nextLens: FormTableLens) => {
+			const nextActuals =
+				nextLens === "actuals"
+					? Object.values(actualComparisons).some(Boolean)
+						? actualComparisons
+						: { goals: true, assists: true }
+					: { ...DEFAULT_ACTUAL_COMPARISONS };
+			setFormLens(nextLens);
+			setActualComparisons(nextActuals);
+			if (tab !== "form") {
+				return;
+			}
+			const activeSortId = sortingFromParam(sort)[0]?.id;
+			if (activeSortId !== undefined) {
+				const nextColumns = buildFormColumns(
+					computeRanges([], FORM_HEAT_KEYS),
+					attackingMetrics,
+					undefined,
+					nextActuals,
+					nextLens,
+				);
+				const hasSortColumn = nextColumns.some(
+					(column) =>
+						column.id === activeSortId ||
+						("accessorKey" in column && column.accessorKey === activeSortId),
+				);
+				if (!hasSortColumn) {
+					setSort(null);
+				}
+			}
+		},
+		[
+			actualComparisons,
+			attackingMetrics,
+			setActualComparisons,
+			setFormLens,
+			setSort,
+			sort,
+			tab,
+		],
+	);
+
 	const clearActiveFilters = useCallback(() => {
 		setPlayerSearch(DEFAULT_PLAYER_SEARCH);
 		setTeamFilter(DEFAULT_TEAM_FILTER);
@@ -311,8 +385,8 @@ export default function App() {
 		setMinHitRate(DEFAULT_MIN_HIT_RATE);
 		setMinGames(null);
 		setAsOfGw(DEFAULT_AS_OF_GW);
+		handleSelectFormLens(DEFAULT_FORM_TABLE_LENS);
 		setAttackingMetrics({ ...DEFAULT_ATTACKING_METRICS });
-		setActualComparisons({ ...DEFAULT_ACTUAL_COMPARISONS });
 		setAttackingThreatFilters(defaultAttackingThreatFilters());
 		setClubColumnGroups({ ...DEFAULT_CLUB_COLUMNS });
 		setTransferFilters(defaultTransferFilters());
@@ -329,8 +403,8 @@ export default function App() {
 		setMinHitRate,
 		setMinGames,
 		setAsOfGw,
+		handleSelectFormLens,
 		setAttackingMetrics,
-		setActualComparisons,
 		setAttackingThreatFilters,
 		setClubColumnGroups,
 		setTransferFilters,
@@ -343,12 +417,19 @@ export default function App() {
 		if (!Number.isInteger(parsed) || parsed <= 0) {
 			return;
 		}
+		const openSquadView = promptTeamImport;
 		if (parsed !== fplTeamId) {
 			setOwnershipFilter(DEFAULT_OWNERSHIP_FILTER);
-			setShowSquadView(DEFAULT_SHOW_SQUAD_VIEW);
+			setShowSquadView(openSquadView);
 			setSquadBank(DEFAULT_SQUAD_BANK);
 			clearReplacingPlayer();
+		} else if (openSquadView) {
+			setShowSquadView(true);
 		}
+		if (openSquadView) {
+			setShowShortlistedOnly(false);
+		}
+		setPromptTeamImport(false);
 		setFplTeamId(parsed);
 	}
 
@@ -362,8 +443,13 @@ export default function App() {
 
 	function applyFilterPreset(preset: FilterPreset) {
 		setTab("form");
+		setShowSquadView(false);
 		setAttackingMetrics({ ...DEFAULT_ATTACKING_METRICS });
-		setActualComparisons({ ...DEFAULT_ACTUAL_COMPARISONS });
+		if (formLens === "actuals") {
+			handleSelectFormLens(DEFAULT_FORM_TABLE_LENS);
+		} else {
+			setActualComparisons({ ...DEFAULT_ACTUAL_COMPARISONS });
+		}
 		// Start each preset from clean filters so presets never stack, but keep an
 		// active replacement search within its budget.
 		const threats = defaultAttackingThreatFilters();
@@ -398,6 +484,10 @@ export default function App() {
 	}
 
 	function handleSelectTab(value: Tab) {
+		setPromptTeamImport(false);
+		if (showSquadView) {
+			setShowSquadView(false);
+		}
 		// Each tab has different columns, so a sort does not carry over.
 		if (value !== tab) {
 			setTab(value);
@@ -406,6 +496,24 @@ export default function App() {
 				clearReplacingPlayer();
 			}
 		}
+	}
+
+	function handleSelectMySquad() {
+		if (fplTeamId !== null) {
+			setPromptTeamImport(false);
+			if (!isPlayerTab(tab)) {
+				setTab("form");
+				setSort(null);
+			}
+			replacement.returnToSquadView();
+			return;
+		}
+		if (!isPlayerTab(tab)) {
+			setTab("form");
+			setSort(null);
+		}
+		setPromptTeamImport(true);
+		setTeamImportFocusNonce((current) => current + 1);
 	}
 
 	const toggleShortlist = useCallback(
@@ -430,10 +538,13 @@ export default function App() {
 	}
 
 	function toggleActualComparison(comparison: ActualComparison) {
-		setActualComparisons((current) => ({
-			...current,
-			[comparison]: !current[comparison],
-		}));
+		setActualComparisons((current) => {
+			const enabledCount = Object.values(current).filter(Boolean).length;
+			if (current[comparison] && enabledCount === 1) {
+				return current;
+			}
+			return { ...current, [comparison]: !current[comparison] };
+		});
 	}
 
 	function toggleClubColumnGroup(metric: ClubColumnGroup) {
@@ -465,14 +576,14 @@ export default function App() {
 
 	const enabledAttackingMetricCount =
 		Object.values(attackingMetrics).filter(Boolean).length;
+	const enabledActualComparisonCount =
+		Object.values(actualComparisons).filter(Boolean).length;
 	const showTransferFilters = isPlayerTab(tab);
 	const isShortlistViewActive =
 		isPlayerTab(tab) &&
 		!isSquadViewActive &&
 		showShortlistedOnly &&
 		shortlist.length > 0;
-	const isAllPlayersViewActive =
-		isPlayerTab(tab) && !isSquadViewActive && !isShortlistViewActive;
 	const hasActiveTransferFilters =
 		isPlayerTab(tab) &&
 		((tab !== "defconProb" && minMinutesChoice !== null) ||
@@ -570,6 +681,7 @@ export default function App() {
 		setters: setUrlState,
 		isShortlistViewActive,
 		isSquadViewActive,
+		onSelectFormLens: handleSelectFormLens,
 		updateAttackingThreatFilter,
 		updateTransferFilter,
 	});
@@ -670,19 +782,34 @@ export default function App() {
 		);
 	}
 
+	const teamImportError =
+		(fplTeamQuery.isError && fplTeamQuery.data === undefined) ||
+		teamImportIdentityError;
+
 	return (
 		<div className="min-h-screen bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
-			<div className="app-shell mx-auto px-6 py-8">
+			<div className="app-shell mx-auto px-4 py-3 sm:px-6">
 				<DashboardHeader
 					tab={tab}
+					isSquadViewActive={isSquadViewActive}
 					asOfGw={asOfGw}
 					latestGw={latestGw}
+					fplTeamId={fplTeamId}
+					teamImportPending={fplTeamQuery.isPending}
+					teamImportError={teamImportError}
+					hasImportedTeam={hasImportedTeam}
+					ownedCount={ownedCount}
+					freeTransfers={importedTeam?.free_transfers ?? null}
+					effectiveBank={squadBank ?? importedTeamBank ?? null}
 					themeToggle={themeToggle}
 					onSelectTab={handleSelectTab}
+					onSelectMySquad={handleSelectMySquad}
+					onClearFplTeam={clearFplTeam}
 				/>
 
 				<DashboardFilterBar
 					tab={tab}
+					isSquadViewActive={isSquadViewActive}
 					playerSearch={playerSearch}
 					position={position}
 					teamFilter={teamFilter}
@@ -690,8 +817,6 @@ export default function App() {
 					clubColumnVisibility={clubColumnVisibility}
 					clubColumnCount={clubColumns.length}
 					attackingMetrics={attackingMetrics}
-					enabledAttackingMetricCount={enabledAttackingMetricCount}
-					actualComparisons={actualComparisons}
 					minHitRate={minHitRate}
 					minGames={minGames}
 					windowSize={windowSize}
@@ -700,6 +825,8 @@ export default function App() {
 					latestGw={latestGw}
 					fplTeamId={fplTeamId}
 					fplTeamResetKey={fplTeamResetKey}
+					fplTeamInputRef={fplTeamInputRef}
+					promptTeamImport={promptTeamImport}
 					showMoreFilters={showMoreFilters}
 					hasMoreFilters={hasMoreFilters}
 					moreFilterCount={moreFilterCount}
@@ -715,8 +842,6 @@ export default function App() {
 					onResetClubColumns={() =>
 						setClubColumnGroups({ ...DEFAULT_CLUB_COLUMNS })
 					}
-					onToggleAttackingMetric={toggleAttackingMetric}
-					onToggleActualComparison={toggleActualComparison}
 					onMinHitRateChange={setMinHitRate}
 					onMinGamesChange={setMinGames}
 					onWindowSizeChange={setWindowSize}
@@ -756,12 +881,17 @@ export default function App() {
 
 				{isPlayerTab(tab) ? (
 					<PlayerToolbar
+						tab={tab}
+						isSquadViewActive={isSquadViewActive}
+						formLens={formLens}
+						attackingMetrics={attackingMetrics}
+						enabledAttackingMetricCount={enabledAttackingMetricCount}
+						actualComparisons={actualComparisons}
+						enabledActualComparisonCount={enabledActualComparisonCount}
+						isScatterOpen={isScatterOpen}
 						fplTeamId={fplTeamId}
 						teamImportPending={fplTeamQuery.isPending}
-						teamImportError={
-							(fplTeamQuery.isError && fplTeamQuery.data === undefined) ||
-							teamImportIdentityError
-						}
+						teamImportError={teamImportError}
 						ownedCount={ownedCount}
 						hasImportedTeam={hasImportedTeam}
 						picksGw={planningSquad.picksGw}
@@ -770,24 +900,21 @@ export default function App() {
 						autosubsReverted={planningSquad.autosubsReverted}
 						ownershipFilter={ownershipFilter}
 						shortlistCount={shortlist.length}
-						isAllPlayersViewActive={isAllPlayersViewActive}
-						isSquadViewActive={isSquadViewActive}
 						isShortlistViewActive={isShortlistViewActive}
 						shortlistSummary={shortlistSummary}
+						onSelectFormLens={handleSelectFormLens}
+						onToggleAttackingMetric={toggleAttackingMetric}
+						onToggleActualComparison={toggleActualComparison}
+						onToggleScatter={() => setIsScatterOpen((current) => !current)}
 						onSelectOwnershipFilter={(value) => {
 							setOwnershipFilter(value);
 							setShowSquadView(false);
 							setShowShortlistedOnly(false);
 						}}
 						onOpenCompare={compare.openComparePanel}
-						onSelectAllPlayers={() => {
+						onToggleShortlistView={() => {
 							setShowSquadView(false);
-							setShowShortlistedOnly(false);
-						}}
-						onSelectSquadView={replacement.returnToSquadView}
-						onSelectShortlistView={() => {
-							setShowSquadView(false);
-							setShowShortlistedOnly(true);
+							setShowShortlistedOnly(!isShortlistViewActive);
 						}}
 						onExitShortlistView={() => setShowShortlistedOnly(false)}
 						onClearShortlist={() => {
@@ -989,6 +1116,10 @@ export default function App() {
 										onPlayerClick={openPlayerDetail}
 										ownedElements={ownedElements}
 										shortlist={shortlist}
+										open={isScatterOpen}
+										onOpenChange={setIsScatterOpen}
+										hideCollapsedCard
+										hideInlineCollapseButton
 									/>
 								</div>
 								{renderPlayerTable(visibleFormRows, formColumns)}

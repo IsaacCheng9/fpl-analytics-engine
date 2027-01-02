@@ -76,6 +76,7 @@ export interface FormScatterExpandedProps {
 	colourBy: ScatterColourBy;
 	onColourByChange: (colourBy: ScatterColourBy) => void;
 	onCollapse: () => void;
+	showCollapseButton?: boolean;
 	onPlayerClick?: (element: number) => void;
 	ownedElements: ReadonlySet<number>;
 	shortlist: readonly number[];
@@ -876,6 +877,7 @@ export const FormScatterExpanded = memo(function FormScatterExpanded({
 	colourBy,
 	onColourByChange,
 	onCollapse,
+	showCollapseButton = true,
 	onPlayerClick,
 	ownedElements,
 	shortlist,
@@ -981,15 +983,17 @@ export const FormScatterExpanded = memo(function FormScatterExpanded({
 						))}
 					</fieldset>
 				) : null}
-				<button
-					type="button"
-					aria-controls={CHART_BODY_ID}
-					aria-expanded={true}
-					className="rounded-md border border-zinc-200 bg-zinc-50 px-2.5 py-1 font-medium text-xs text-zinc-700 hover:border-zinc-300 hover:bg-white dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-200 dark:hover:border-zinc-600 dark:hover:bg-zinc-800"
-					onClick={onCollapse}
-				>
-					Hide Chart
-				</button>
+				{showCollapseButton ? (
+					<button
+						type="button"
+						aria-controls={CHART_BODY_ID}
+						aria-expanded={true}
+						className="rounded-md border border-zinc-200 bg-zinc-50 px-2.5 py-1 font-medium text-xs text-zinc-700 hover:border-zinc-300 hover:bg-white dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-200 dark:hover:border-zinc-600 dark:hover:bg-zinc-800"
+						onClick={onCollapse}
+					>
+						Hide Chart
+					</button>
+				) : null}
 			</div>
 		</div>
 	);

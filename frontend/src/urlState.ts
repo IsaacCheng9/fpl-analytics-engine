@@ -31,6 +31,7 @@ import {
 	DEFAULT_COMPARE_ELEMENT,
 	DEFAULT_COMPARE_OPEN,
 	DEFAULT_COMPARE_WINDOW,
+	DEFAULT_FORM_TABLE_LENS,
 	DEFAULT_FPL_TEAM_ID,
 	DEFAULT_MIN_HIT_RATE,
 	DEFAULT_OWNERSHIP_FILTER,
@@ -47,6 +48,7 @@ import {
 	DEFAULT_TAB,
 	DEFAULT_TEAM_FILTER,
 	DEFAULT_TRANSFER_FILTERS,
+	type FormTableLens,
 	isPlayerTab,
 	metricsMatchDefault,
 	type OwnershipFilter,
@@ -105,6 +107,7 @@ export type UrlState = {
 	compareRightElement: number | null;
 	compareWindow: number;
 	compareAsOfGw: number | null;
+	formLens: FormTableLens;
 	attackingMetrics: AttackingMetricVisibility;
 	actualComparisons: ActualComparisonVisibility;
 	attackingThreatFilters: AttackingThreatFilters;
@@ -141,6 +144,7 @@ export const DEFAULT_URL_STATE: UrlState = {
 	compareRightElement: DEFAULT_COMPARE_ELEMENT,
 	compareWindow: DEFAULT_COMPARE_WINDOW,
 	compareAsOfGw: DEFAULT_COMPARE_AS_OF_GW,
+	formLens: DEFAULT_FORM_TABLE_LENS,
 	attackingMetrics: DEFAULT_ATTACKING_METRICS,
 	actualComparisons: DEFAULT_ACTUAL_COMPARISONS,
 	attackingThreatFilters: DEFAULT_ATTACKING_THREAT_FILTERS,
@@ -189,6 +193,7 @@ function isValidHistoryUrlState(value: unknown): value is UrlState {
 	}
 	const {
 		tab,
+		formLens,
 		shortlist,
 		attackingMetrics,
 		actualComparisons,
@@ -199,6 +204,9 @@ function isValidHistoryUrlState(value: unknown): value is UrlState {
 	if (
 		typeof tab !== "string" ||
 		!(tab in TAB_QUERY_VALUES) ||
+		(formLens !== "overview" &&
+			formLens !== "rates" &&
+			formLens !== "actuals") ||
 		!Array.isArray(shortlist) ||
 		!shortlist.every(
 			(element) =>
@@ -323,6 +331,12 @@ function parsePosition(value: string | null): Position | "" {
 	return POSITIONS.includes(value as Position) ? (value as Position) : "";
 }
 
+function parseFormLens(value: string | null): FormTableLens | null {
+	return value === "overview" || value === "rates" || value === "actuals"
+		? value
+		: null;
+}
+
 function parseAttackingMetrics(
 	value: string | null,
 ): AttackingMetricVisibility {
@@ -418,7 +432,9 @@ export function readUrlState(): UrlState {
 			: DEFAULT_SQUAD_BANK;
 	const tab = parseTab(params.get("tab"));
 	const showSquadView =
-		fplTeamId !== null && isPlayerTab(tab) && params.get("squad_view") === "1";
+		fplTeamId !== null &&
+		isPlayerTab(tab) &&
+		(params.get("squad_view") === "1" || params.get("view") === "squad");
 	// Replacement mode searches the player tables for an imported squad's pick.
 	const replaceElement =
 		fplTeamId !== null && isPlayerTab(tab) && !showSquadView
@@ -435,6 +451,24 @@ export function readUrlState(): UrlState {
 		min: 1,
 		integer: true,
 	});
+	const rawMetrics = params.get("metrics");
+	const rawActuals = params.get("form_actuals") ?? params.get("actual");
+	const explicitLens = parseFormLens(params.get("lens"));
+	const attackingMetrics = parseAttackingMetrics(rawMetrics);
+	let actualComparisons = parseActualComparisons(rawActuals);
+	const hasEnabledActuals = Object.values(actualComparisons).some(Boolean);
+	const formLens: FormTableLens =
+		explicitLens ??
+		(hasEnabledActuals
+			? "actuals"
+			: rawMetrics !== null
+				? "rates"
+				: DEFAULT_FORM_TABLE_LENS);
+	if (formLens === "actuals" && !hasEnabledActuals) {
+		actualComparisons = { goals: true, assists: true };
+	} else if (formLens !== "actuals" && hasEnabledActuals) {
+		actualComparisons = { ...DEFAULT_ACTUAL_COMPARISONS };
+	}
 	return {
 		tab,
 		playerSearch: params.get("q") ?? DEFAULT_PLAYER_SEARCH,
@@ -518,8 +552,9 @@ export function readUrlState(): UrlState {
 						min: 1,
 						integer: true,
 					}),
-		attackingMetrics: parseAttackingMetrics(params.get("metrics")),
-		actualComparisons: parseActualComparisons(params.get("form_actuals")),
+		formLens,
+		attackingMetrics,
+		actualComparisons,
 		attackingThreatFilters: parseAttackingThreatFilters(params),
 		clubColumnVisibility: params.has("club_columns")
 			? parseClubColumnGroups(params.get("club_columns"))
@@ -588,6 +623,13 @@ export function writeUrlState(
 	}
 	if (state.tab !== "evidence" && state.asOfGw !== DEFAULT_AS_OF_GW) {
 		params.set("as_of_gw", String(state.asOfGw));
+	}
+	if (
+		(state.tab === "form" && state.formLens !== DEFAULT_FORM_TABLE_LENS) ||
+		!metricsMatchDefault(state.attackingMetrics) ||
+		!actualComparisonsMatchDefault(state.actualComparisons)
+	) {
+		params.set("lens", state.formLens);
 	}
 	if (!metricsMatchDefault(state.attackingMetrics)) {
 		params.set(

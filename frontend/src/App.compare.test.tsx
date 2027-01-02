@@ -582,7 +582,7 @@ test("compares replacement candidates directly against the outgoing squad player
 	);
 
 	// Re-enter replacement flow and verify Back to Squad returns to Squad View cleanly.
-	fireEvent.click(screen.getByRole("button", { name: "Squad View (2)" }));
+	fireEvent.click(screen.getByRole("tab", { name: "My Squad (2)" }));
 	fireEvent.click(
 		await screen.findByRole("button", { name: "Find replacement for Saka" }),
 	);
@@ -606,7 +606,7 @@ test("compares replacement candidates directly against the outgoing squad player
 	expect(screen.queryByRole("status")).not.toBeInTheDocument();
 
 	// Re-enter replacement flow and verify Clear Active Filters clears it.
-	fireEvent.click(screen.getByRole("button", { name: "Squad View (2)" }));
+	fireEvent.click(screen.getByRole("tab", { name: "My Squad (2)" }));
 	fireEvent.click(
 		await screen.findByRole("button", { name: "Find replacement for Saka" }),
 	);

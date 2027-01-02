@@ -136,6 +136,7 @@ test("persists filter changes and player panel state to the URL", async () => {
 	fireEvent.click(
 		screen.getByRole("button", { name: "Add Saka to shortlist" }),
 	);
+	fireEvent.click(screen.getByRole("button", { name: "Deep Rates" }));
 	fireEvent.click(screen.getByLabelText("xA"));
 	fireEvent.click(screen.getByText("DefCon Form"));
 	fireEvent.change(screen.getByLabelText("Min Hit Rate"), {
@@ -224,16 +225,14 @@ test("scales the default min minutes and restores it after explicit overrides", 
 	fireEvent.click(clearChip);
 	expect(screen.getByLabelText("Min Minutes")).toHaveValue(135);
 	expect(minMinutesParam()).toBeNull();
-	expect(
-		screen.getByRole("button", { name: "Fewer Filters" }),
-	).toBeInTheDocument();
+	expect(screen.getByRole("button", { name: "Filters" })).toBeInTheDocument();
 
 	fireEvent.change(screen.getByLabelText("Min Minutes"), {
 		target: { value: "200" },
 	});
 	expect(minMinutesParam()).toBe("200");
 	expect(
-		screen.getByRole("button", { name: "Fewer Filters (1)" }),
+		screen.getByRole("button", { name: "Filters (1)" }),
 	).toBeInTheDocument();
 	fireEvent.click(
 		screen.getByRole("button", { name: "Reset Transfer Filters" }),
