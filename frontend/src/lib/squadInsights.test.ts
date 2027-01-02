@@ -1,5 +1,11 @@
+// @vitest-environment node
 import { describe, expect, test } from "vitest";
-import type { CurrentPlayerContext, FormPlayer, FplTeamPick } from "../api";
+import type { CurrentPlayerContext } from "../api";
+import {
+	makeCurrentPlayerContext,
+	makeFormPlayer as makeForm,
+	makeSquadPick as makePick,
+} from "../test/fixtures";
 import {
 	countNextGwFixtures,
 	effectiveProjectedXgi,
@@ -13,36 +19,10 @@ import {
 	squadMetric,
 } from "./squadInsights";
 
-function makePick(
-	overrides: Partial<FplTeamPick> & { element: number },
-): FplTeamPick {
-	return {
-		web_name: `Player ${overrides.element}`,
-		position: "MID",
-		team_name: "Arsenal",
-		squad_position: overrides.element,
-		multiplier: 1,
-		is_captain: false,
-		is_vice_captain: false,
-		is_starting: true,
-		...overrides,
-	};
-}
-
 function makeCurrent(
 	overrides: Partial<CurrentPlayerContext> & { element: number },
 ): CurrentPlayerContext {
-	return {
-		web_name: `Player ${overrides.element}`,
-		position: "MID",
-		team_name: "Arsenal",
-		price: 7.5,
-		upcoming_fixtures: 5,
-		avg_fdr: 2.8,
-		next_fixture_gw: 11,
-		next_opponent_name: "Everton",
-		next_was_home: true,
-		next_fdr: 2,
+	return makeCurrentPlayerContext({
 		next_fixtures: [
 			{
 				gw: 11,
@@ -52,82 +32,8 @@ function makeCurrent(
 				fdr: 2,
 			},
 		],
-		current_ownership: 15,
-		status: "a",
-		chance_of_playing_next_round: null,
-		news: null,
-		yellow_cards: 0,
-		penalties_order: null,
-		corners_order: null,
-		direct_freekicks_order: null,
 		...overrides,
-	};
-}
-
-function makeForm(
-	overrides: Partial<FormPlayer> & { element: number },
-): FormPlayer {
-	return {
-		web_name: `Player ${overrides.element}`,
-		position: "MID",
-		team_name: "Arsenal",
-		price: 7.5,
-		window_games: 5,
-		window_minutes: 450,
-		window_xg90: 0.3,
-		window_xa90: 0.2,
-		window_xgi90: 0.5,
-		season_xg90: 0.3,
-		season_xa90: 0.2,
-		season_xgi90: 0.5,
-		delta_xg90: 0,
-		delta_xa90: 0,
-		delta_xgi90: 0,
-		window_goals: 1,
-		window_assists: 0,
-		season_goals: 5,
-		season_assists: 2,
-		window_goals90: 0.2,
-		window_assists90: 0,
-		season_goals90: 0.5,
-		season_assists90: 0.2,
-		window_goals_minus_xg: 0.4,
-		season_goals_minus_xg: 1.2,
-		window_assists_minus_xa: -0.3,
-		season_assists_minus_xa: 0.6,
-		window_goals_minus_xg90: 0.08,
-		season_goals_minus_xg90: 0.12,
-		window_assists_minus_xa90: -0.06,
-		season_assists_minus_xa90: 0.06,
-		est_xg90: 0.3,
-		est_xa90: 0.2,
-		est_xgi90: 0.5,
-		projected_minutes: 85,
-		projected_xgi: 0.45,
-		window_xg90_per_million: 0.04,
-		window_xa90_per_million: 0.03,
-		window_xgi90_per_million: 0.07,
-		season_points_per_million: 4,
-		window_start_rate: 1.0,
-		window_mins_per_appearance: 85,
-		upcoming_fixtures: 5,
-		avg_fdr: 2.8,
-		next_fixture_gw: 11,
-		next_opponent_name: "Everton",
-		next_was_home: true,
-		next_fdr: 2,
-		next_fixtures: [],
-		current_ownership: 15,
-		status: "a",
-		chance_of_playing_next_round: null,
-		news: null,
-		yellow_cards: 0,
-		penalties_order: null,
-		corners_order: null,
-		direct_freekicks_order: null,
-		as_of_gw: 10,
-		...overrides,
-	};
+	});
 }
 
 function makeRow({

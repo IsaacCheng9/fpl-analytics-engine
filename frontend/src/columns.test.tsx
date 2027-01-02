@@ -1,11 +1,6 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
-import type {
-	ClubForm,
-	DefconPlayer,
-	DefconProbabilityPlayer,
-	FormPlayer,
-} from "./api";
+import type { ClubForm, DefconProbabilityPlayer, FormPlayer } from "./api";
 import {
 	buildClubColumns,
 	buildDefconColumns,
@@ -21,70 +16,32 @@ import {
 } from "./columns";
 import { DataTable } from "./components/DataTable";
 import { DEFAULT_ATTACKING_METRICS, DEFAULT_CLUB_COLUMNS } from "./state";
+import {
+	makeDefconProbabilityPlayer as makeBaseDefconProbPlayer,
+	makeFormPlayer as makeBaseFormPlayer,
+	makeDefconPlayer,
+} from "./test/fixtures";
 
 function makeFormPlayer(
 	overrides: Partial<FormPlayer> & { element: number; web_name: string },
 ): FormPlayer {
-	return {
-		position: "MID",
-		team_name: "Arsenal",
-		price: 7.5,
-		window_games: 5,
-		window_minutes: 450,
+	return makeBaseFormPlayer({
 		window_xg90: 0.4,
-		window_xa90: 0.2,
 		window_xgi90: 0.6,
 		season_xg90: 0.4,
-		season_xa90: 0.2,
 		season_xgi90: 0.6,
-		delta_xg90: 0,
-		delta_xa90: 0,
-		delta_xgi90: 0,
-		window_goals: 1,
-		window_assists: 0,
-		season_goals: 5,
-		season_assists: 2,
-		window_goals90: 0.2,
-		window_assists90: 0,
-		season_goals90: 0.5,
-		season_assists90: 0.2,
-		window_goals_minus_xg: 0.4,
-		season_goals_minus_xg: 1.2,
-		window_assists_minus_xa: -0.3,
-		season_assists_minus_xa: 0.6,
-		window_goals_minus_xg90: 0.08,
-		season_goals_minus_xg90: 0.12,
-		window_assists_minus_xa90: -0.06,
-		season_assists_minus_xa90: 0.06,
 		est_xg90: 0.4,
-		est_xa90: 0.2,
 		est_xgi90: 0.6,
-		projected_minutes: 85,
 		projected_xgi: 0.5,
 		window_xg90_per_million: 0.05,
-		window_xa90_per_million: 0.03,
 		window_xgi90_per_million: 0.08,
 		season_points_per_million: 12,
-		window_start_rate: 1,
 		window_mins_per_appearance: 90,
-		upcoming_fixtures: 5,
 		avg_fdr: 3.0,
-		next_fixture_gw: 11,
 		next_opponent_name: "Chelsea",
-		next_was_home: true,
 		next_fdr: 3,
-		next_fixtures: [],
-		current_ownership: 15,
-		status: "a",
-		chance_of_playing_next_round: null,
-		news: null,
-		yellow_cards: 0,
-		penalties_order: null,
-		corners_order: null,
-		direct_freekicks_order: null,
-		as_of_gw: 10,
 		...overrides,
-	};
+	});
 }
 
 function makeClubForm(
@@ -448,81 +405,27 @@ describe("nullable numeric column sorting", () => {
 	});
 });
 
-function makeDefconPlayer(
-	overrides: Partial<DefconPlayer> & { element: number; web_name: string },
-): DefconPlayer {
-	return {
-		position: "DEF",
-		team_name: "Arsenal",
-		price: 5.5,
-		window_games: 5,
-		window_minutes: 450,
-		window_defcon_hits: 3,
-		window_defcon_games: 5,
-		window_defcon_hit_rate: 0.6,
-		window_defcon: 10.5,
-		window_xgi90_per_million: 0.03,
-		season_points_per_million: 12,
-		window_start_rate: 1,
-		window_mins_per_appearance: 90,
-		upcoming_fixtures: 5,
-		avg_fdr: 3.0,
-		next_fixture_gw: 11,
-		next_opponent_name: "Chelsea",
-		next_was_home: true,
-		next_fdr: 3,
-		next_fixtures: [],
-		current_ownership: 15,
-		status: "a",
-		chance_of_playing_next_round: null,
-		news: null,
-		yellow_cards: 0,
-		penalties_order: null,
-		corners_order: null,
-		direct_freekicks_order: null,
-		as_of_gw: 10,
-		...overrides,
-	};
-}
-
 function makeDefconProbPlayer(
 	overrides: Partial<DefconProbabilityPlayer> & {
 		element: number;
 		web_name: string;
 	},
 ): DefconProbabilityPlayer {
-	return {
-		position: "DEF",
-		team_name: "Arsenal",
+	return makeBaseDefconProbPlayer({
 		price: 5.0,
 		window_minutes: 360,
 		window_defcon: 10,
 		games: 4,
 		hits: 2,
-		raw_rate: 0.5,
 		prob: 0.55,
-		upcoming_fixtures: 5,
 		avg_fdr: 3.0,
-		next_fixture_gw: 11,
 		next_opponent_name: "Chelsea",
-		next_was_home: true,
 		next_fdr: 3,
-		next_fixtures: [],
 		current_ownership: 10,
-		status: "a",
-		chance_of_playing_next_round: null,
-		news: null,
-		yellow_cards: 0,
-		penalties_order: null,
-		corners_order: null,
-		direct_freekicks_order: null,
 		window_xgi90_per_million: 0.02,
 		season_points_per_million: 10,
-		window_start_rate: 1,
-		window_mins_per_appearance: 90,
-		as_of_gw: 10,
 		...overrides,
-	};
+	});
 }
 
 describe("DefCon form games column", () => {

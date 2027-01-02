@@ -1,5 +1,12 @@
+// @vitest-environment node
 import { describe, expect, test } from "vitest";
 import type { DefconPlayer, FormPlayer, PlayerDetail } from "../api";
+import {
+	makeDefconPlayer,
+	makeFormPlayer,
+	makePlayerDetail,
+	makePlayerGameweek,
+} from "../test/fixtures";
 import {
 	buildCompareRows,
 	type CompareRow,
@@ -8,73 +15,42 @@ import {
 } from "./compareRows";
 
 function makeSide(overrides: Partial<CompareSide> = {}): CompareSide {
-	const detail: PlayerDetail = {
+	const detail = makePlayerDetail({
 		element: 1,
-		code: 100,
-		as_of_gw: 10,
 		web_name: "Saka",
-		position: "MID",
-		team_name: "Arsenal",
-		rolling_window: 5,
-		selected_season: "2026-27",
-		available_seasons: ["2026-27"],
-		next_fixtures: [],
 		gameweeks: [
-			{
+			makePlayerGameweek({
 				round: 8,
-				kickoff_time: null,
-				opponent_name: null,
-				opponent_short_name: null,
-				was_home: null,
 				minutes: 0,
 				total_points: 0,
-				goals_scored: null,
-				assists: null,
-				bonus: null,
 				price: 10.0,
 				expected_goals: 0,
 				expected_assists: 0,
 				expected_goal_involvements: 0,
 				defensive_contribution: 0,
-				defcon_hit: false,
 				rolling_xg90: null,
 				rolling_xa90: null,
 				rolling_xgi90: null,
 				rolling_defcon: null,
-			},
-			{
+			}),
+			makePlayerGameweek({
 				round: 9,
-				kickoff_time: null,
-				opponent_name: null,
-				opponent_short_name: null,
-				was_home: null,
 				minutes: 90,
 				total_points: 8,
-				goals_scored: null,
-				assists: null,
-				bonus: null,
 				price: 10.0,
 				expected_goals: 0.4,
 				expected_assists: 0.2,
 				expected_goal_involvements: 0.6,
 				defensive_contribution: 10,
-				defcon_hit: false,
 				rolling_xg90: 0.4,
 				rolling_xa90: 0.2,
 				rolling_xgi90: 0.6,
 				rolling_defcon: 10,
-			},
-			{
+			}),
+			makePlayerGameweek({
 				round: 10,
-				kickoff_time: null,
-				opponent_name: null,
-				opponent_short_name: null,
-				was_home: null,
 				minutes: 90,
 				total_points: 10,
-				goals_scored: null,
-				assists: null,
-				bonus: null,
 				price: 10.0,
 				expected_goals: 0.5,
 				expected_assists: 0.3,
@@ -85,7 +61,7 @@ function makeSide(overrides: Partial<CompareSide> = {}): CompareSide {
 				rolling_xa90: 0.25,
 				rolling_xgi90: 0.7,
 				rolling_defcon: 11,
-			},
+			}),
 		],
 		seasons: [
 			{
@@ -101,14 +77,7 @@ function makeSide(overrides: Partial<CompareSide> = {}): CompareSide {
 				defcon_hit_rate: 0.5,
 			},
 		],
-		status: "a",
-		chance_of_playing_next_round: null,
-		news: null,
-		yellow_cards: 0,
-		penalties_order: null,
-		corners_order: null,
-		direct_freekicks_order: null,
-	};
+	});
 	return {
 		option: {
 			element: 1,
@@ -126,11 +95,9 @@ function makeSide(overrides: Partial<CompareSide> = {}): CompareSide {
 }
 
 function makeForm(overrides: Partial<FormPlayer> = {}): FormPlayer {
-	return {
+	return makeFormPlayer({
 		element: 1,
 		web_name: "Saka",
-		position: "MID",
-		team_name: "Arsenal",
 		price: 10.0,
 		window_games: 3,
 		window_minutes: 180,
@@ -143,59 +110,27 @@ function makeForm(overrides: Partial<FormPlayer> = {}): FormPlayer {
 		delta_xg90: 0.03,
 		delta_xa90: -0.05,
 		delta_xgi90: -0.02,
-		window_goals: 1,
-		window_assists: 0,
-		season_goals: 5,
-		season_assists: 2,
-		window_goals90: 0.2,
-		window_assists90: 0,
-		season_goals90: 0.5,
-		season_assists90: 0.2,
-		window_goals_minus_xg: 0.4,
-		season_goals_minus_xg: 1.2,
-		window_assists_minus_xa: -0.3,
-		season_assists_minus_xa: 0.6,
-		window_goals_minus_xg90: 0.08,
-		season_goals_minus_xg90: 0.12,
-		window_assists_minus_xa90: -0.06,
-		season_assists_minus_xa90: 0.06,
 		est_xg90: 0.49,
 		est_xa90: 0.35,
 		est_xgi90: 0.84,
-		projected_minutes: 85,
 		projected_xgi: 0.79,
 		window_xg90_per_million: 0.051,
 		window_xa90_per_million: 0.031,
 		window_xgi90_per_million: 0.082,
 		season_points_per_million: 6.5,
-		window_start_rate: 1.0,
 		window_mins_per_appearance: 90,
-		upcoming_fixtures: 5,
-		avg_fdr: 2.8,
-		next_fixture_gw: 11,
 		next_opponent_name: "Chelsea",
-		next_was_home: true,
 		next_fdr: 3,
-		next_fixtures: [],
 		current_ownership: 35,
-		status: "a",
-		chance_of_playing_next_round: null,
-		news: null,
-		yellow_cards: 0,
-		penalties_order: null,
-		corners_order: null,
-		direct_freekicks_order: null,
-		as_of_gw: 10,
 		...overrides,
-	};
+	});
 }
 
 function makeDefcon(overrides: Partial<DefconPlayer> = {}): DefconPlayer {
-	return {
+	return makeDefconPlayer({
 		element: 1,
 		web_name: "Saka",
 		position: "MID",
-		team_name: "Arsenal",
 		price: 10.0,
 		window_games: 3,
 		window_minutes: 180,
@@ -203,28 +138,12 @@ function makeDefcon(overrides: Partial<DefconPlayer> = {}): DefconPlayer {
 		window_defcon_games: 2,
 		window_defcon_hit_rate: 0.5,
 		window_defcon: 11.0,
-		upcoming_fixtures: 5,
 		avg_fdr: 2.8,
-		next_fixture_gw: 11,
-		next_opponent_name: "Chelsea",
-		next_was_home: true,
-		next_fdr: 3,
-		next_fixtures: [],
 		current_ownership: 35,
-		status: "a",
-		chance_of_playing_next_round: null,
-		news: null,
-		yellow_cards: 0,
-		penalties_order: null,
-		corners_order: null,
-		direct_freekicks_order: null,
 		window_xgi90_per_million: 0.082,
 		season_points_per_million: 6.5,
-		window_start_rate: 1.0,
-		window_mins_per_appearance: 90,
-		as_of_gw: 10,
 		...overrides,
-	};
+	});
 }
 
 describe("buildCompareRows", () => {

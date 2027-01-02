@@ -17,6 +17,11 @@ import type {
 	UpcomingFixture,
 } from "../api";
 import { createQueryClient } from "../queryClient";
+import {
+	makeFormPlayer as makeBaseFormPlayer,
+	makePlayerDetail,
+	makePlayerGameweek,
+} from "../test/fixtures";
 import type { PlayerOption } from "./PlayerCombobox";
 import { PlayerComparePanel } from "./PlayerComparePanel";
 import { PlayerPanel } from "./PlayerPanel";
@@ -76,29 +81,7 @@ function makeGameweek(
 	round: number,
 	overrides: Partial<PlayerGameweek> = {},
 ): PlayerGameweek {
-	return {
-		round,
-		kickoff_time: null,
-		opponent_name: null,
-		opponent_short_name: null,
-		was_home: null,
-		minutes: 90,
-		total_points: 6,
-		goals_scored: null,
-		assists: null,
-		bonus: null,
-		price: 8.5,
-		expected_goals: 0.3,
-		expected_assists: 0.2,
-		expected_goal_involvements: 0.5,
-		defensive_contribution: 8,
-		defcon_hit: false,
-		rolling_xg90: 0.3,
-		rolling_xa90: 0.2,
-		rolling_xgi90: 0.5,
-		rolling_defcon: 8,
-		...overrides,
-	};
+	return makePlayerGameweek({ round, ...overrides });
 }
 
 function makeDetail(
@@ -111,27 +94,14 @@ function makeDetail(
 		nextFixtures = [],
 	}: { asOfGw?: number; nextFixtures?: UpcomingFixture[] } = {},
 ): PlayerDetail {
-	return {
+	return makePlayerDetail({
 		element,
-		code: element * 100,
 		as_of_gw: asOfGw,
 		web_name: webName,
-		position: "MID",
 		team_name: teamName,
-		rolling_window: 5,
-		selected_season: "2026-27",
-		available_seasons: ["2026-27"],
 		next_fixtures: nextFixtures,
-		status: "a",
-		chance_of_playing_next_round: null,
-		news: null,
-		yellow_cards: 0,
-		penalties_order: null,
-		corners_order: null,
-		direct_freekicks_order: null,
 		gameweeks,
-		seasons: [],
-	};
+	});
 }
 
 function makeFormPlayer(
@@ -141,14 +111,11 @@ function makeFormPlayer(
 	nextFixtures: UpcomingFixture[],
 	avgFdr: number,
 ): FormPlayer {
-	return {
+	return makeBaseFormPlayer({
 		element,
 		web_name: webName,
-		position: "MID",
 		team_name: teamName,
 		price: 9.0,
-		window_games: 5,
-		window_minutes: 450,
 		window_xg90: 0.5,
 		window_xa90: 0.3,
 		window_xgi90: 0.8,
@@ -158,50 +125,23 @@ function makeFormPlayer(
 		delta_xg90: 0.05,
 		delta_xa90: 0.05,
 		delta_xgi90: 0.1,
-		window_goals: 1,
-		window_assists: 0,
-		season_goals: 5,
-		season_assists: 2,
-		window_goals90: 0.2,
-		window_assists90: 0,
-		season_goals90: 0.5,
-		season_assists90: 0.2,
-		window_goals_minus_xg: 0.4,
-		season_goals_minus_xg: 1.2,
-		window_assists_minus_xa: -0.3,
-		season_assists_minus_xa: 0.6,
-		window_goals_minus_xg90: 0.08,
-		season_goals_minus_xg90: 0.12,
-		window_assists_minus_xa90: -0.06,
-		season_assists_minus_xa90: 0.06,
 		est_xg90: 0.48,
 		est_xa90: 0.28,
 		est_xgi90: 0.76,
-		projected_minutes: 85,
 		projected_xgi: 0.72,
 		window_xg90_per_million: 0.055,
 		window_xa90_per_million: 0.033,
 		window_xgi90_per_million: 0.089,
 		season_points_per_million: 7.5,
-		window_start_rate: 1.0,
 		window_mins_per_appearance: 90,
 		upcoming_fixtures: nextFixtures.length,
 		avg_fdr: avgFdr,
-		next_fixture_gw: 11,
 		next_opponent_name: nextFixtures[0]?.opponent_name ?? null,
 		next_was_home: nextFixtures[0]?.was_home ?? null,
 		next_fdr: nextFixtures[0]?.fdr ?? null,
 		next_fixtures: nextFixtures,
 		current_ownership: 25,
-		status: "a",
-		chance_of_playing_next_round: null,
-		news: null,
-		yellow_cards: 0,
-		penalties_order: null,
-		corners_order: null,
-		direct_freekicks_order: null,
-		as_of_gw: 10,
-	};
+	});
 }
 
 function renderCompare({

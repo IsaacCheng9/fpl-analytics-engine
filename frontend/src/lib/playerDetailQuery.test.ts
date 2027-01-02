@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, test, vi } from "vitest";
 import { SNAPSHOT_QUERY_OPTIONS } from "../queryClient";
 import { playerDetailQuery } from "./playerDetailQuery";

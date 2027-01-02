@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, test } from "vitest";
 import type { CurrentPlayerContext, FplTeamPick } from "../api";
 import { defaultSellingPrice, resolveReplacement } from "./replacement";

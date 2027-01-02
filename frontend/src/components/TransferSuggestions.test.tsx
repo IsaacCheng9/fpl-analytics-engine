@@ -1,84 +1,20 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import type { CurrentPlayerContext, FormPlayer, FplTeamPick } from "../api";
 import type { SquadInsightRow } from "../lib/squadInsights";
 import * as transferSuggestionsModule from "../lib/transferSuggestions";
+import {
+	makePlannerRow,
+	type PlannerRowOptions,
+	SQUAD_POSITIONS as POSITIONS,
+} from "../test/fixtures";
 import { TransferSuggestions } from "./TransferSuggestions";
 
 const NEXT_GW = 18;
 
-const POSITIONS = [
-	...Array(2).fill("GK"),
-	...Array(5).fill("DEF"),
-	...Array(5).fill("MID"),
-	...Array(3).fill("FWD"),
-] as const;
-
-type PlayerSpec = {
-	element: number;
-	webName?: string;
-	position?: string;
-	team?: string;
-	price?: number | null;
-	sell?: number | null;
-	points?: number | null;
-	points3gw?: number | null;
-	points5gw?: number | null;
-	xgi?: number | null;
-	projectedMinutes?: number;
-};
+type PlayerSpec = PlannerRowOptions;
 
 function makeRow(spec: PlayerSpec): SquadInsightRow {
-	const {
-		element,
-		webName = `Player ${element}`,
-		position = "MID",
-		team = `Club ${element}`,
-		price = 7.5,
-		sell = 7.5,
-		points = 3.0,
-		points3gw,
-		points5gw,
-		xgi = 0.3,
-		projectedMinutes,
-	} = spec;
-	const identity = {
-		element,
-		web_name: webName,
-		position,
-		team_name: team,
-	};
-	return {
-		pick: {
-			...identity,
-			squad_position: element,
-			multiplier: 1,
-			is_captain: false,
-			is_vice_captain: false,
-			is_starting: element <= 11,
-			selling_price: sell,
-		} as FplTeamPick,
-		current: {
-			...identity,
-			price,
-			status: "a",
-			next_fixture_gw: NEXT_GW,
-			scheduled_fixture_gws: [NEXT_GW],
-		} as CurrentPlayerContext,
-		form: {
-			...identity,
-			price: price ?? 0,
-			status: "a",
-			...(projectedMinutes !== undefined
-				? { projected_minutes: projectedMinutes }
-				: {}),
-			expected_points: points,
-			expected_points_gw: points === null ? null : NEXT_GW,
-			...(points3gw !== undefined ? { expected_points_3gw: points3gw } : {}),
-			...(points5gw !== undefined ? { expected_points_5gw: points5gw } : {}),
-			projected_xgi: xgi,
-		} as FormPlayer,
-	};
+	return makePlannerRow({ sell: 7.5, nextGw: NEXT_GW, ...spec });
 }
 
 function buildFixtures(

@@ -1,26 +1,11 @@
+// @vitest-environment node
 import { describe, expect, test } from "vitest";
-import type { ExpectedPointsBreakdown } from "../api";
+import { makeExpectedPointsBreakdown as makeBreakdown } from "../test/fixtures";
 import {
 	formatExpectedPointsBreakdown,
 	NEGLIGIBLE_EXPECTED_POINTS_BREAKDOWN,
 	NO_PROJECTED_RETURNS_BREAKDOWN,
 } from "./xptsBreakdown";
-
-function makeBreakdown(
-	overrides: Partial<ExpectedPointsBreakdown> = {},
-): ExpectedPointsBreakdown {
-	return {
-		appearance: 0,
-		goals: 0,
-		assists: 0,
-		clean_sheet: 0,
-		conceded: 0,
-		defcon: 0,
-		bonus: 0,
-		saves: 0,
-		...overrides,
-	};
-}
 
 describe("formatExpectedPointsBreakdown", () => {
 	test("returns null when breakdown is null or undefined", () => {

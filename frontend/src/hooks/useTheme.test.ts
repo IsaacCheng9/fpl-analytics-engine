@@ -1,30 +1,9 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { mockLocalStorage } from "../test/fixtures";
 import { THEME_STORAGE_KEY, useTheme } from "./useTheme";
 
 type MediaChangeListener = (event: MediaQueryListEvent) => void;
-
-function mockLocalStorage() {
-	const storage = new Map<string, string>();
-	const localStorageMock: Storage = {
-		get length() {
-			return storage.size;
-		},
-		clear: () => storage.clear(),
-		getItem: (key) => storage.get(key) ?? null,
-		key: (index) => Array.from(storage.keys())[index] ?? null,
-		removeItem: (key) => {
-			storage.delete(key);
-		},
-		setItem: (key, value) => {
-			storage.set(key, value);
-		},
-	};
-	Object.defineProperty(window, "localStorage", {
-		configurable: true,
-		value: localStorageMock,
-	});
-}
 
 function mockMatchMedia(initialMatches: boolean) {
 	let matches = initialMatches;
