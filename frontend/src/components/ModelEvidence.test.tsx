@@ -81,6 +81,8 @@ test("greys out calibration buckets with too few predictions", () => {
 test("plots a reliability diagram beside the calibration table", () => {
 	renderEvidence();
 
+	// CalibrationChart mounts once the DefCon Calibration tab is selected.
+	fireEvent.click(screen.getByRole("tab", { name: "DefCon Calibration" }));
 	const chart = screen.getByRole("region", {
 		name: "DefCon Reliability Diagram",
 	});
@@ -93,6 +95,7 @@ test("plots a reliability diagram beside the calibration table", () => {
 test("omits the diagram and small-sample note when nothing is scored", () => {
 	renderEvidence({ ...validation, n_predictions: 0, calibration: [] });
 
+	fireEvent.click(screen.getByRole("tab", { name: "DefCon Calibration" }));
 	expect(
 		screen.queryByRole("region", { name: "DefCon Reliability Diagram" }),
 	).not.toBeInTheDocument();
@@ -493,4 +496,164 @@ test("highlights the best-performing rows across expected points, form, and minu
 	expect(within(bestMinutesRow).getByText("Best")).toBeInTheDocument();
 	expect(worseMinutesRow).not.toHaveClass("bg-emerald-50/70");
 	expect(within(worseMinutesRow).queryByText("Best")).not.toBeInTheDocument();
+});
+
+test("renders dynamic verdict strip headlines and payload metrics", () => {
+	renderEvidence(
+		validation,
+		{
+			window: 5,
+			horizon: 4,
+			top_k: 20,
+			n_predictions: 7498,
+			n_gameweeks: 29,
+			swing_persistence: 0.028,
+			swing_persistence_low: -0.051,
+			swing_persistence_high: 0.095,
+			minutes_persistence: 0.42,
+			minutes_forecast: [],
+			signals: [],
+		},
+		{
+			expectedPointsValidation: expectedPoints1Gw,
+			clubValidation: [
+				{
+					target: "future_xg_per_match",
+					n_predictions: 460,
+					baseline_mae: 0.263,
+					baseline_plus_form_mae: 0.27,
+					mae_improvement: -0.007,
+					mae_improvement_pct: -0.028,
+					baseline_rmse: 0.327,
+					baseline_plus_form_rmse: 0.345,
+					rmse_improvement: -0.018,
+					rmse_improvement_pct: -0.055,
+				},
+				{
+					target: "future_xgc_per_match",
+					n_predictions: 460,
+					baseline_mae: 0.266,
+					baseline_plus_form_mae: 0.265,
+					mae_improvement: 0.001,
+					mae_improvement_pct: 0.001,
+					baseline_rmse: 0.33,
+					baseline_plus_form_rmse: 0.333,
+					rmse_improvement: -0.003,
+					rmse_improvement_pct: -0.01,
+				},
+			],
+		},
+	);
+
+	const strip = screen.getByRole("region", {
+		name: "What works and what doesn't",
+	});
+
+	const xptsCard = within(strip).getByRole("button", {
+		name: /Expected points beat projected xGI/,
+	});
+	expect(xptsCard).toHaveTextContent("0.269 rank correlation");
+	expect(xptsCard).toHaveTextContent("vs 0.092 for Projected xGI");
+	expect(xptsCard).toHaveTextContent("61.5% DEF-vs-Attacker pair accuracy");
+
+	const formCard = within(strip).getByRole("button", {
+		name: /Minutes persist, xGI swings revert/,
+	});
+	expect(formCard).toHaveTextContent("+42.0% of recent minutes swings");
+	expect(formCard).toHaveTextContent("+2.8% of xGI/90 swings persist");
+
+	const defconCard = within(strip).getByRole("button", {
+		name: /DefCon is well-calibrated/,
+	});
+	expect(defconCard).toHaveTextContent("Calibrated Count Brier 0.138");
+	expect(defconCard).toHaveTextContent("0.008 calibration error (ECE)");
+
+	const clubCard = within(strip).getByRole("button", {
+		name: /Recent club form does not beat the season baseline/,
+	});
+	expect(clubCard).toHaveTextContent("Future Club xG MAE shifts by -2.8%");
+	expect(clubCard).toHaveTextContent("xGC +0.1%");
+	expect(clubCard).toHaveTextContent("context rather than xPts weighting");
+});
+
+test("switches model tabs via the tab bar, keyboard arrows, and verdict cards", () => {
+	renderEvidence(validation, emptyFormValidation, {
+		expectedPointsValidation: expectedPoints1Gw,
+		clubValidation: sampleClubValidation,
+	});
+
+	const tablist = screen.getByRole("tablist", { name: "Research Models" });
+	const tabs = within(tablist).getAllByRole("tab");
+	expect(tabs.map((tab) => tab.textContent)).toEqual([
+		"Expected Points",
+		"Form & Minutes",
+		"DefCon Calibration",
+		"Club Form",
+	]);
+
+	const panelFor = (name: string) =>
+		screen.getByRole("tabpanel", { name }) as HTMLElement;
+
+	// Expected Points starts active; all other panels are hidden.
+	expect(tabs[0]).toHaveAttribute("aria-selected", "true");
+	expect(panelFor("Expected Points")).not.toHaveClass("hidden");
+	expect(panelFor("Form & Minutes")).toHaveClass("hidden");
+	expect(panelFor("DefCon Calibration")).toHaveClass("hidden");
+	expect(panelFor("Club Form")).toHaveClass("hidden");
+
+	// Clicking a tab activates its panel.
+	fireEvent.click(tabs[1]);
+	expect(tabs[1]).toHaveAttribute("aria-selected", "true");
+	expect(panelFor("Expected Points")).toHaveClass("hidden");
+	expect(panelFor("Form & Minutes")).not.toHaveClass("hidden");
+
+	// Keyboard ArrowRight moves to DefCon Calibration, End jumps to Club Form.
+	fireEvent.keyDown(tabs[1], { key: "ArrowRight" });
+	expect(tabs[2]).toHaveAttribute("aria-selected", "true");
+	expect(panelFor("DefCon Calibration")).not.toHaveClass("hidden");
+	fireEvent.keyDown(tabs[2], { key: "End" });
+	expect(tabs[3]).toHaveAttribute("aria-selected", "true");
+	expect(panelFor("Club Form")).not.toHaveClass("hidden");
+	fireEvent.keyDown(tabs[3], { key: "Home" });
+	expect(tabs[0]).toHaveAttribute("aria-selected", "true");
+
+	// Clicking a verdict card jumps to its matching model tab.
+	const strip = screen.getByRole("region", {
+		name: "What works and what doesn't",
+	});
+	fireEvent.click(
+		within(strip).getByRole("button", {
+			name: /Recent club form does not beat the season baseline/,
+		}),
+	);
+	expect(tabs[3]).toHaveAttribute("aria-selected", "true");
+	expect(panelFor("Club Form")).not.toHaveClass("hidden");
+
+	fireEvent.click(
+		within(strip).getByRole("button", {
+			name: /DefCon is well-calibrated/,
+		}),
+	);
+	expect(tabs[2]).toHaveAttribute("aria-selected", "true");
+	expect(panelFor("DefCon Calibration")).not.toHaveClass("hidden");
+});
+
+test("shows a clean pre-2025-26 DefCon verdict fallback", () => {
+	renderEvidence(undefined, emptyFormValidation, {
+		season: "2024-25",
+		seasons: ["2026-27", "2025-26", "2024-25", "2023-24"],
+		expectedPointsValidation: expectedPoints1Gw,
+		clubValidation: sampleClubValidation,
+	});
+
+	const strip = screen.getByRole("region", {
+		name: "What works and what doesn't",
+	});
+	const defconCard = within(strip).getByRole("button", {
+		name: /DefCon is well-calibrated/,
+	});
+	expect(defconCard).toHaveTextContent("Unavailable");
+	expect(defconCard).toHaveTextContent(
+		"N/A for 2024-25; FPL introduced defensive contribution points in 2025-26.",
+	);
 });
