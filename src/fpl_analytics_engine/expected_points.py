@@ -968,11 +968,15 @@ def backtest_expected_points(
         for col in ("element", "round", "kickoff_time", "fixture")
         if col in history.columns
     ]
-    ordered = history.with_columns(
-        pl.col("element").cast(pl.Int64),
-        pl.col("round").cast(pl.Int64),
-        pl.col("team").cast(pl.Int64),
-    ).sort(sort_cols)
+    ordered = (
+        history.filter(pl.col("round").is_not_null())
+        .with_columns(
+            pl.col("element").cast(pl.Int64),
+            pl.col("round").cast(pl.Int64),
+            pl.col("team").cast(pl.Int64),
+        )
+        .sort(sort_cols)
+    )
 
     ordered_pit = ordered.filter(pl.col("round") <= last_as_of_gw)
     covered = form._covered(ordered_pit)
@@ -1528,7 +1532,7 @@ def summarise_backtest(scored: pl.DataFrame, signals: list[str]) -> pl.DataFrame
         rows.append(
             {
                 "signal": signal,
-                "rank_correlation": correlations["rho"].mean(),
+                "rank_correlation": correlations["rho"].rechunk().mean(),
                 "top_points": ranked.sort(
                     "as_of_gw", "signal", "element", descending=[False, True, False]
                 )

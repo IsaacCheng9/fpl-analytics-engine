@@ -891,13 +891,14 @@ print(json.dumps(payload, sort_keys=True))
         )
         return json.loads(completed.stdout)
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    threads_values = ("1", "2", "4", "8")
+    with ThreadPoolExecutor(max_workers=len(threads_values)) as pool:
         results = dict(
-            zip(("1", "4", "8"), pool.map(run_probe, ("1", "4", "8")), strict=True)
+            zip(threads_values, pool.map(run_probe, threads_values), strict=True)
         )
 
-    assert results["1"] == results["4"]
-    assert results["1"] == results["8"]
+    for threads in threads_values[1:]:
+        assert results["1"] == results[threads]
 
 
 def test_filter_injured_absences_rules_and_point_in_time() -> None:
@@ -1241,12 +1242,13 @@ print(json.dumps(payload, sort_keys=True))
         )
         return completed.stdout
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    threads_values = ("1", "2", "4", "8")
+    with ThreadPoolExecutor(max_workers=len(threads_values)) as pool:
         outputs = dict(
-            zip(("1", "4", "8"), pool.map(run_probe, ("1", "4", "8")), strict=True)
+            zip(threads_values, pool.map(run_probe, threads_values), strict=True)
         )
-    assert outputs["1"] == outputs["4"]
-    assert outputs["1"] == outputs["8"]
+    for threads in threads_values[1:]:
+        assert outputs["1"] == outputs[threads]
 
 
 def test_backtest_expected_points_retains_player_with_null_minutes_covered_row() -> (
@@ -1254,7 +1256,7 @@ def test_backtest_expected_points_retains_player_with_null_minutes_covered_row()
 ):
     """Verify null minutes on a covered row does not drop players from backtest."""
     history = _history(rounds=8).with_columns(
-        pl.when((pl.col("element") == 12) & (pl.col("round") == 3))
+        pl.when((pl.col("element") == 12) & (pl.col("round") == 6))
         .then(None)
         .otherwise(pl.col("minutes"))
         .cast(pl.Int64)

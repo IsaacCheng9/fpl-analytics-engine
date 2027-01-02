@@ -727,12 +727,13 @@ print(json.dumps(blend.to_dicts(), sort_keys=True))
         )
         return json.loads(completed.stdout)
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    threads_values = ("1", "2", "4", "8")
+    with ThreadPoolExecutor(max_workers=len(threads_values)) as pool:
         outputs = dict(
-            zip(("1", "4", "8"), pool.map(run_probe, ("1", "4", "8")), strict=True)
+            zip(threads_values, pool.map(run_probe, threads_values), strict=True)
         )
-    assert outputs["1"] == outputs["4"]
-    assert outputs["1"] == outputs["8"]
+    for threads in threads_values[1:]:
+        assert outputs["1"] == outputs[threads]
 
 
 @pytest.mark.parametrize("window", [1, 2])
@@ -1523,13 +1524,14 @@ print(json.dumps(payload, sort_keys=True))
         )
         return completed.stdout
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    threads_values = ("1", "2", "4", "8")
+    with ThreadPoolExecutor(max_workers=len(threads_values)) as pool:
         outputs = dict(
-            zip(("1", "4", "8"), pool.map(run_probe, ("1", "4", "8")), strict=True)
+            zip(threads_values, pool.map(run_probe, threads_values), strict=True)
         )
     # Compare lengths and hashes before equality so a failure never triggers a
     # multi-megabyte difflib hang in pytest.
-    for threads in ("4", "8"):
+    for threads in threads_values[1:]:
         if outputs["1"] != outputs[threads]:
             left = json.loads(outputs["1"])
             right = json.loads(outputs[threads])
@@ -1646,3 +1648,24 @@ def test_backtest_form_signals_returns_typed_empty_schema() -> None:
     assert scored.is_empty()
     assert len(scored.columns) == 16
     assert dict(scored.schema) == form._BACKTEST_FORM_SCHEMA
+
+
+def test_backtest_form_signals_excludes_pre_window_zero_minute_xgi_row() -> None:
+    """Verify pre-window 0-minute covered rows are not included in window xGI."""
+    # GW1 has 0 minutes but positive xGI; at as_of_gw=6 (window=5), GW1 sits
+    # before the window while _win_prev_xgi_minutes is still 0.
+    rows = [_game(1, 1, minutes=0, xgi=0.5, points=1)] + [
+        _game(1, r, minutes=90, xgi=0.2, points=2) for r in range(2, 9)
+    ]
+    history = _frame(rows)
+
+    scored = form.backtest_form_signals(history, window=5, horizon=2)
+    row = scored.filter(pl.col("as_of_gw") == 6).to_dicts()
+    assert len(row) == 1
+
+    ref = form.compute_form_table(history, as_of_gw=6, window=5).to_dicts()[0]
+    assert row[0]["window_xgi90"] == pytest.approx(ref["window_xgi90"], abs=1e-12)
+    assert row[0]["season_xgi90"] == pytest.approx(ref["season_xgi90"], abs=1e-12)
+    assert row[0]["delta_xgi90"] == pytest.approx(ref["delta_xgi90"], abs=1e-12)
+    assert row[0]["window_xgi90"] == pytest.approx(0.2, abs=1e-12)
+    assert row[0]["season_xgi90"] == pytest.approx(0.3, abs=1e-12)

@@ -952,6 +952,7 @@ def backtest_form_signals(
             .cum_sum()
             .over("element")
             .alias("_cum_xgi_minutes"),
+            xgi_avail.cast(pl.Int64).cum_sum().over("element").alias("_cum_xgi_rows"),
             pl.col("total_points")
             .cast(pl.Int64)
             .fill_null(0)
@@ -966,7 +967,7 @@ def backtest_form_signals(
         .group_by("element", "round", maintain_order=True)
         .agg(
             pl.col("position").cast(pl.String).last(),
-            pl.col("team_name").last(),
+            pl.col("team_name").cast(pl.String).last(),
             (
                 pl.col("code").cast(pl.Int64).last()
                 if has_code
@@ -977,6 +978,7 @@ def backtest_form_signals(
             pl.col("_cum_mins_nn").last(),
             pl.col("_cum_xgi").last(),
             pl.col("_cum_xgi_minutes").last(),
+            pl.col("_cum_xgi_rows").last(),
             pl.col("_cum_points").last(),
             pl.col("projected_minutes").last(),
         )
@@ -1019,6 +1021,7 @@ def backtest_form_signals(
         "_cum_games",
         "_cum_mins_nn",
         "_cum_xgi_minutes",
+        "_cum_xgi_rows",
         "_cum_points",
     )
 
@@ -1089,6 +1092,7 @@ def backtest_form_signals(
                 pl.col("_cum_minutes").alias("_win_prev_minutes"),
                 pl.col("_cum_games").alias("_win_prev_games"),
                 pl.col("_cum_xgi_minutes").alias("_win_prev_xgi_minutes"),
+                pl.col("_cum_xgi_rows").alias("_win_prev_xgi_rows"),
             ),
             left_on="_win_start",
             right_on="round",
@@ -1169,7 +1173,7 @@ def backtest_form_signals(
             (pl.col("_cum_games") - pl.col("_win_prev_games").fill_null(0)).alias(
                 "_window_games"
             ),
-            pl.when(pl.col("_win_prev_xgi_minutes").fill_null(0) == 0)
+            pl.when(pl.col("_win_prev_xgi_rows").fill_null(0) == 0)
             .then(pl.col("_cum_xgi"))
             .otherwise(pl.col("_window_xgi").fill_null(0.0))
             .alias("_window_xgi"),
@@ -1434,7 +1438,7 @@ def summarise_form_validation(
         signals.append(
             {
                 "signal": signal,
-                "mean_rank_correlation": correlations["rho"].mean(),
+                "mean_rank_correlation": correlations["rho"].rechunk().mean(),
                 "top_future_xgi": top["future_xgi"].mean(),
                 "top_future_points": top["future_points"].mean(),
             }
