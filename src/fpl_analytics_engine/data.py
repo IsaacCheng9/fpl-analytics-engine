@@ -383,7 +383,7 @@ def _read_enriched_parquet(
     if columns is None:
         return pl.read_parquet(path)
     available = pl.read_parquet_schema(path)
-    projected = [col for col in columns if col in available]
+    projected = [col for col in dict.fromkeys(columns) if col in available]
     if not projected:
         return pl.DataFrame()
     return pl.read_parquet(path, columns=projected)

@@ -3027,6 +3027,7 @@ def test_default_snapshot_caches_defcon_probabilities_without_changing_them(
     )
 
     def record_fit(hist, as_of_gw, *, min_minutes, **kwargs):
+        assert hist is history
         assert kwargs.get("include_binary") is False
         expected_prior = api._prior_defcon(all_seasons, season, min_minutes)
         if expected_prior is None:
@@ -3085,15 +3086,7 @@ def test_default_snapshot_caches_defcon_probabilities_without_changing_them(
     ):
         full = captured[(gw, minutes)]
         assert "binary_prob" not in full.columns
-        # Allow float noise: Polars sums unordered groups in varying order.
-        assert_frame_equal(
-            api._cached_defcon_probabilities(season, gw, minutes),
-            full,
-            check_row_order=False,
-            check_exact=False,
-            rel_tol=1e-12,
-            abs_tol=1e-12,
-        )
+        assert api._cached_defcon_probabilities(season, gw, minutes) is full
         rows = response.json()
         assert {row["element"] for row in rows} == set(full["element"])
         assert len(rows) == full["element"].n_unique()
@@ -7492,6 +7485,190 @@ def test_player_detail_attaches_expected_points_for_live_historical_and_archived
         "expected_points_breakdown",
     ):
         assert no_history[field] is None
+
+
+def test_player_detail_expected_points_parity_blank_and_doubtful_edge_cases(
+    points_client: TestClient,
+) -> None:
+    live_history = _expected_points_history().with_columns(
+        pl.lit("2026-27").alias("season"),
+        pl.when(pl.col("element") == 1).then(101).otherwise(102).alias("code"),
+    )
+    api.app.dependency_overrides[api.get_current_season] = lambda: "2026-27"
+    api.app.dependency_overrides[api.get_history] = lambda: live_history
+    api.app.dependency_overrides[api.get_all_seasons] = lambda: live_history
+
+    def set_snapshot(
+        statuses: tuple[str, str], chances: tuple[int | None, int | None]
+    ) -> None:
+        api.app.dependency_overrides[api.get_players_snapshot] = lambda: pl.DataFrame(
+            {
+                "id": [1, 2],
+                "code": [101, 102],
+                "web_name": ["P1", "P2"],
+                "element_type": [3, 3],
+                "team": [10, 20],
+                "status": list(statuses),
+                "chance_of_playing_next_round": list(chances),
+            },
+            schema={
+                "id": pl.Int64,
+                "code": pl.Int64,
+                "web_name": pl.String,
+                "element_type": pl.Int64,
+                "team": pl.Int64,
+                "status": pl.String,
+                "chance_of_playing_next_round": pl.Int64,
+            },
+        )
+
+    def assert_detail_matches_form() -> dict[int, dict]:
+        form_rows = {
+            row["element"]: row
+            for row in points_client.get("/players/form", params={"window": 2}).json()
+        }
+        details: dict[int, dict] = {}
+        for element in (1, 2):
+            detail = points_client.get(
+                f"/players/{element}", params={"window": 2}
+            ).json()
+            form_row = form_rows[element]
+            assert detail["expected_points_gw"] == form_row["expected_points_gw"]
+            for field in (
+                "expected_points",
+                "expected_points_3gw",
+                "expected_points_5gw",
+            ):
+                if form_row[field] is None:
+                    assert detail[field] is None
+                else:
+                    assert detail[field] == pytest.approx(form_row[field])
+            if form_row["expected_points_breakdown"] is None:
+                assert detail["expected_points_breakdown"] is None
+            else:
+                assert detail["expected_points_breakdown"] == pytest.approx(
+                    form_row["expected_points_breakdown"]
+                )
+            details[element] = detail
+        return details
+
+    # League-wide blank GW1 (GW6 and GW8 only) for available and doubtful
+    # players.
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: (
+        _expected_points_fixtures(6, 8)
+    )
+    set_snapshot(("a", "a"), (100, 100))
+    blank_gw1_base = assert_detail_matches_form()
+    set_snapshot(("a", "d"), (100, 75))
+    blank_gw1_live = assert_detail_matches_form()
+    for element in (1, 2):
+        assert blank_gw1_live[element]["expected_points"] is None
+        assert blank_gw1_live[element]["expected_points_gw"] is None
+        assert blank_gw1_live[element]["expected_points_breakdown"] is None
+        assert blank_gw1_live[element]["expected_points_3gw"] == pytest.approx(
+            blank_gw1_base[element]["expected_points_3gw"]
+        )
+        assert blank_gw1_live[element]["expected_points_5gw"] == pytest.approx(
+            blank_gw1_base[element]["expected_points_5gw"]
+        )
+        assert blank_gw1_live[element]["expected_points_3gw"] > 0.0
+        assert (
+            blank_gw1_live[element]["expected_points_5gw"]
+            > blank_gw1_live[element]["expected_points_3gw"]
+        )
+
+    # All-blank 3-GW horizon (only GW8 scheduled) hits raw_total is None in
+    # _scale_multi.
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: (
+        _expected_points_fixtures(8)
+    )
+    set_snapshot(("a", "d"), (100, 75))
+    blank_3gw = assert_detail_matches_form()
+    for element in (1, 2):
+        assert blank_3gw[element]["expected_points"] is None
+        assert blank_3gw[element]["expected_points_gw"] is None
+        assert blank_3gw[element]["expected_points_breakdown"] is None
+        assert blank_3gw[element]["expected_points_3gw"] is None
+        assert blank_3gw[element]["expected_points_5gw"] > 0.0
+
+    # All-blank 5-GW horizon (no fixtures in GW5..9) leaves every xPts field
+    # null.
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: (
+        _expected_points_fixtures(12)
+    )
+    blank_all = assert_detail_matches_form()
+    for element in (1, 2):
+        for field in (
+            "expected_points",
+            "expected_points_gw",
+            "expected_points_3gw",
+            "expected_points_5gw",
+            "expected_points_breakdown",
+        ):
+            assert blank_all[element][field] is None
+
+    # Club-only blank GW1: club 10 blanks in GW5 while club 20 plays, then
+    # both play GW6-9.
+    mixed_fixtures = pl.DataFrame(
+        {
+            "id": [1, 2, 3, 4, 5],
+            "event": [5, 6, 7, 8, 9],
+            "kickoff_time": ["2026-09-01T14:00:00Z"] * 5,
+            "team_h": [20, 10, 10, 10, 10],
+            "team_a": [30, 20, 20, 20, 20],
+            "team_h_difficulty": [3] * 5,
+            "team_a_difficulty": [3] * 5,
+        }
+    )
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: mixed_fixtures
+    set_snapshot(("a", "a"), (100, 100))
+    club_blank_base = assert_detail_matches_form()
+    set_snapshot(("d", "a"), (50, 100))
+    club_blank_doubt = assert_detail_matches_form()
+    assert club_blank_doubt[1]["expected_points"] == 0.0
+    assert club_blank_doubt[1]["expected_points_gw"] == 5
+    assert all(
+        val == 0.0 for val in club_blank_doubt[1]["expected_points_breakdown"].values()
+    )
+    assert club_blank_doubt[1]["expected_points_3gw"] == pytest.approx(
+        club_blank_base[1]["expected_points_3gw"]
+    )
+    assert club_blank_doubt[1]["expected_points_5gw"] == pytest.approx(
+        club_blank_base[1]["expected_points_5gw"]
+    )
+    assert club_blank_doubt[1]["expected_points_3gw"] > 0.0
+    assert (
+        club_blank_doubt[1]["expected_points_5gw"]
+        > club_blank_doubt[1]["expected_points_3gw"]
+    )
+    assert club_blank_doubt[2]["expected_points"] > 0.0
+
+    # Doubtful player with null chance defaults to 50% on GW1 and discounts
+    # only GW1.
+    api.app.dependency_overrides[api.get_fixtures_data] = lambda: (
+        _expected_points_fixtures(5, 6, 7, 8, 9)
+    )
+    set_snapshot(("a", "a"), (100, 100))
+    full_base = assert_detail_matches_form()
+    set_snapshot(("d", "d"), (None, 75))
+    doubtful_null = assert_detail_matches_form()
+    assert doubtful_null[1]["expected_points"] == pytest.approx(
+        full_base[1]["expected_points"] * 0.5
+    )
+    assert doubtful_null[1]["expected_points_3gw"] == pytest.approx(
+        full_base[1]["expected_points_3gw"]
+        - full_base[1]["expected_points"]
+        + full_base[1]["expected_points"] * 0.5
+    )
+    assert doubtful_null[1]["expected_points_5gw"] == pytest.approx(
+        full_base[1]["expected_points_5gw"]
+        - full_base[1]["expected_points"]
+        + full_base[1]["expected_points"] * 0.5
+    )
+    for comp, val in full_base[1]["expected_points_breakdown"].items():
+        assert doubtful_null[1]["expected_points_breakdown"][comp] == pytest.approx(
+            val * 0.5
+        )
 
 
 def test_live_api_applies_injury_filter_with_detail_parity_and_skips_historical(

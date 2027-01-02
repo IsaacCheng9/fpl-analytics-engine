@@ -257,3 +257,24 @@ def test_latest_archived_season_falls_back_to_enriched_snapshots(
     )
 
     assert data.latest_archived_season(tmp_path) == "2025-26"
+
+
+def test_load_enriched_deduplicates_projected_columns_preserving_order(
+    tmp_path: Path,
+) -> None:
+    pl.DataFrame(
+        {
+            "element": [1],
+            "web_name": ["Saka"],
+            "minutes": [90],
+            "bps": [32],
+        }
+    ).write_parquet(tmp_path / "enriched.parquet")
+
+    loaded = data.load_enriched(
+        tmp_path,
+        columns=("minutes", "element", "minutes", "missing", "web_name", "element"),
+    )
+
+    assert loaded.columns == ["minutes", "element", "web_name"]
+    assert loaded.to_dicts() == [{"minutes": 90, "element": 1, "web_name": "Saka"}]
