@@ -1269,26 +1269,30 @@ describe("actual comparison columns", () => {
 	const ids = (columns: ReturnType<typeof buildFormColumns>) =>
 		columns.map((column) => column.id);
 
-	test("pins all sixteen actual comparison keys in FORM_HEAT_KEYS", () => {
+	test("pins actual count and per-90 keys in FORM_HEAT_KEYS and omits descriptive deltas", () => {
 		for (const key of [
 			"window_goals",
-			"window_goals_minus_xg",
 			"window_goals90",
-			"window_goals_minus_xg90",
 			"season_goals",
-			"season_goals_minus_xg",
 			"season_goals90",
-			"season_goals_minus_xg90",
 			"window_assists",
-			"window_assists_minus_xa",
 			"window_assists90",
-			"window_assists_minus_xa90",
 			"season_assists",
-			"season_assists_minus_xa",
 			"season_assists90",
-			"season_assists_minus_xa90",
 		]) {
 			expect(FORM_HEAT_KEYS).toContain(key);
+		}
+		for (const key of [
+			"window_goals_minus_xg",
+			"window_goals_minus_xg90",
+			"season_goals_minus_xg",
+			"season_goals_minus_xg90",
+			"window_assists_minus_xa",
+			"window_assists_minus_xa90",
+			"season_assists_minus_xa",
+			"season_assists_minus_xa90",
+		]) {
+			expect(FORM_HEAT_KEYS).not.toContain(key);
 		}
 	});
 
@@ -1342,7 +1346,7 @@ describe("actual comparison columns", () => {
 		}
 	});
 
-	test("render counts, per-90 rates, and signed deltas with diverging delta shading", () => {
+	test("render shaded counts and per-90 rates with unshaded signed deltas", () => {
 		const players = [
 			makeFormPlayer({
 				element: 1,
@@ -1420,14 +1424,14 @@ describe("actual comparison columns", () => {
 		// Per-90 rates format to two decimals and use sequential green shading.
 		expect(cellBg("0.75")).toContain("rgba(34, 197, 94");
 		expect(cellBg("0.45")).toContain("rgba(34, 197, 94");
-		// Deltas (total and per-90) use zero-centred diverging green/red shading.
-		expect(cellBg("+1.20")).toContain("rgba(34, 197, 94");
-		expect(cellBg("+0.35")).toContain("rgba(34, 197, 94");
-		expect(cellBg("-1.10")).toContain("rgba(239, 68, 68");
-		expect(cellBg("-0.32")).toContain("rgba(239, 68, 68");
-		expect(cellBg("+0.60")).toContain("rgba(34, 197, 94");
-		expect(cellBg("-0.09")).toContain("rgba(239, 68, 68");
-		// Zero delta sits at the neutral centre with no tint.
+		// Finishing deltas (total and per-90) stay unshaded for positive,
+		// negative, and zero values so hot/cold streaks are not coloured good/bad.
+		expect(cellBg("+1.20")).toBe("");
+		expect(cellBg("+0.35")).toBe("");
+		expect(cellBg("-1.10")).toBe("");
+		expect(cellBg("-0.32")).toBe("");
+		expect(cellBg("+0.60")).toBe("");
+		expect(cellBg("-0.09")).toBe("");
 		const headerCells = Array.from(document.querySelectorAll("thead th"));
 		const overRow = screen.getByText("Over").closest("tr");
 		expect(overRow).not.toBeNull();

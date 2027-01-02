@@ -93,14 +93,6 @@ export const FORM_HEAT_KEYS = [
 	"window_assists90",
 	"season_goals90",
 	"season_assists90",
-	"window_goals_minus_xg",
-	"season_goals_minus_xg",
-	"window_assists_minus_xa",
-	"season_assists_minus_xa",
-	"window_goals_minus_xg90",
-	"season_goals_minus_xg90",
-	"window_assists_minus_xa90",
-	"season_assists_minus_xa90",
 ];
 export const DEFCON_HEAT_KEYS = [
 	"window_defcon_hit_rate",
@@ -604,11 +596,20 @@ function buildActualComparisonColumns(
 			),
 			header: column.header,
 			cell: heatCell<FormPlayer>({ format }),
-			meta: heatMeta<FormPlayer>(
-				{ tooltip: column.tooltip, headerClassName: spec.header },
-				ranges[column.key] ?? { min: 0, max: 0 },
-				column.kind === "delta" ? { scale: "diverging" } : {},
-			),
+			// Finishing deltas are descriptive variance that tends to regress,
+			// so leave them unshaded like delta_xgi90 instead of colouring
+			// hot streaks green and buy-low underperformers red.
+			meta:
+				column.kind === "delta"
+					? {
+							tooltip: column.tooltip,
+							headerClassName: spec.header,
+							numeric: true,
+						}
+					: heatMeta<FormPlayer>(
+							{ tooltip: column.tooltip, headerClassName: spec.header },
+							ranges[column.key] ?? { min: 0, max: 0 },
+						),
 		} satisfies ColumnDef<FormPlayer>;
 	});
 }
