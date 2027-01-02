@@ -1,8 +1,9 @@
-import { lazy, memo, Suspense, useEffect, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useState } from "react";
 import type { FormPlayer } from "../api";
 import { ErrorBoundary } from "./ErrorBoundary";
 import type {
 	FormScatterExpandedProps,
+	ScatterColourBy,
 	ScatterMode,
 	ScatterXptsHorizon,
 } from "./FormScatterPlot";
@@ -133,6 +134,8 @@ export const FormScatter = memo(function FormScatter({
 	const [xptsHorizon, setXptsHorizon] = useState<ScatterXptsHorizon>(
 		readStoredXptsHorizon,
 	);
+	const [colourBy, setColourBy] = useState<ScatterColourBy>("position");
+	const handleCollapse = useCallback(() => setIsCollapsed(true), []);
 
 	useEffect(() => {
 		writeStoredCollapsedPreference(isCollapsed);
@@ -202,7 +205,7 @@ export const FormScatter = memo(function FormScatter({
 								aria-controls={CHART_BODY_ID}
 								aria-expanded={true}
 								className="rounded-md border border-zinc-200 bg-zinc-50 px-2.5 py-1 font-medium text-xs text-zinc-700 hover:border-zinc-300 hover:bg-white dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-200 dark:hover:border-zinc-600 dark:hover:bg-zinc-800"
-								onClick={() => setIsCollapsed(true)}
+								onClick={handleCollapse}
 							>
 								Hide Chart
 							</button>
@@ -223,7 +226,9 @@ export const FormScatter = memo(function FormScatter({
 					onModeChange={setMode}
 					xptsHorizon={xptsHorizon}
 					onXptsHorizonChange={setXptsHorizon}
-					onCollapse={() => setIsCollapsed(true)}
+					colourBy={colourBy}
+					onColourByChange={setColourBy}
+					onCollapse={handleCollapse}
 					onPlayerClick={onPlayerClick}
 					ownedElements={ownedElements}
 					shortlist={shortlist}

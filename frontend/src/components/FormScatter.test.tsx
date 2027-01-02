@@ -870,6 +870,36 @@ test("groups points by position, supports squad/shortlist colour mode, and handl
 	expect(within(region).queryByText("In Picks")).not.toBeInTheDocument();
 });
 
+test("preserves colourBy selection across Hide Chart and Show Chart", async () => {
+	window.localStorage.setItem("fpl-form-scatter-collapsed", "false");
+	render(
+		<FormScatter
+			players={samplePlayers}
+			ownedElements={new Set([2, 3])}
+			shortlist={[3, 4]}
+		/>,
+	);
+
+	const squadButton = await screen.findByRole("button", {
+		name: "Squad / Shortlist",
+	});
+	fireEvent.click(squadButton);
+	expect(squadButton).toHaveAttribute("aria-pressed", "true");
+	expect(screen.getByText("In Picks")).toBeInTheDocument();
+
+	fireEvent.click(screen.getByRole("button", { name: "Hide Chart" }));
+	expect(
+		screen.queryByRole("region", { name: "Attacking Form Scatter Chart" }),
+	).not.toBeInTheDocument();
+
+	fireEvent.click(screen.getByRole("button", { name: "Show Chart" }));
+	const restoredSquadButton = await screen.findByRole("button", {
+		name: "Squad / Shortlist",
+	});
+	expect(restoredSquadButton).toHaveAttribute("aria-pressed", "true");
+	expect(screen.getByText("In Picks")).toBeInTheDocument();
+});
+
 test("applies CSS hover class without React hover state churn and handles hover-then-click", async () => {
 	window.localStorage.setItem("fpl-form-scatter-collapsed", "false");
 	const onPlayerClick = vi.fn();

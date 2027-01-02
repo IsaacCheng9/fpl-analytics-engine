@@ -2424,8 +2424,35 @@ describe("suggestTransfers", () => {
 				expect(suggestions).toHaveLength(5);
 				// Every emitted pair ID is unique without needing seenPairKeys.
 				expect(new Set(suggestions.map((item) => item.id)).size).toBe(5);
-				// Cheaper tied targets leave more bank and win the tie-breaker.
+				// Cheaper 7.0 tied targets (bankAfter === 1.5) win over 7.5 tied
+				// targets (bankAfter === 1.0) in deterministic ascending element order.
+				expect(suggestions.map((item) => item.drafts)).toEqual([
+					[
+						{ outElement: 8, inElement: 100 },
+						{ outElement: 9, inElement: 102 },
+					],
+					[
+						{ outElement: 8, inElement: 100 },
+						{ outElement: 10, inElement: 102 },
+					],
+					[
+						{ outElement: 8, inElement: 100 },
+						{ outElement: 13, inElement: 200 },
+					],
+					[
+						{ outElement: 8, inElement: 100 },
+						{ outElement: 13, inElement: 202 },
+					],
+					[
+						{ outElement: 8, inElement: 102 },
+						{ outElement: 13, inElement: 200 },
+					],
+				]);
 				for (const suggestion of suggestions) {
+					expect(suggestion.bankAfter).toBe(1.5);
+					expect(suggestion.legs.every((leg) => leg.buyPrice === 7.0)).toBe(
+						true,
+					);
 					const comparison = compareTransferScenarios({
 						squadRows,
 						transfers: resolveTransfers(
@@ -2446,6 +2473,66 @@ describe("suggestTransfers", () => {
 					);
 					expect(suggestion.bankAfter).toBe(comparison.planned?.bank);
 				}
+			}
+		}
+	});
+
+	test("deduplicates duplicate currentPlayers entries to emit unique suggestion IDs", () => {
+		const squadRows = makeSquad(
+			{
+				8: { price: 7.0, sell: 7.0, points: 2.0 },
+				9: { price: 7.0, sell: 7.0, points: 2.0 },
+				13: { price: 7.0, sell: 7.0, points: 2.0 },
+			},
+			{ price: 6.5, sell: 6.5, points: 4.0 },
+		);
+		const extras = [
+			makeRow(100, {
+				webName: "DupMidA",
+				position: "MID",
+				team: "Club A",
+				price: 7.0,
+				points: 8.0,
+			}),
+			makeRow(101, {
+				webName: "DupMidB",
+				position: "MID",
+				team: "Club B",
+				price: 7.0,
+				points: 7.5,
+			}),
+			makeRow(200, {
+				webName: "DupFwdA",
+				position: "FWD",
+				team: "Club C",
+				price: 7.0,
+				points: 7.8,
+			}),
+		];
+		const market = toMarket(squadRows, extras);
+		// Duplicate every market entry in currentPlayers to simulate repeated feed rows.
+		const duplicatedCurrentPlayers = [
+			...market.currentPlayers,
+			...market.currentPlayers.map((player) => ({ ...player })),
+		];
+
+		for (const transferCount of [1, 2] as const) {
+			const suggestions = suggestTransfers({
+				...market,
+				currentPlayers: duplicatedCurrentPlayers,
+				bank: 1.5,
+				freeTransfers: 2,
+				nextGw: NEXT_GW,
+				transferCount,
+				limit: 10,
+			});
+			expect(suggestions.length).toBeGreaterThan(0);
+			expect(new Set(suggestions.map((item) => item.id)).size).toBe(
+				suggestions.length,
+			);
+			for (const suggestion of suggestions) {
+				const incomingIds = suggestion.legs.map((leg) => leg.inElement);
+				expect(new Set(incomingIds).size).toBe(incomingIds.length);
 			}
 		}
 	});

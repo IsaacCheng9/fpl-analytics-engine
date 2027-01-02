@@ -281,6 +281,7 @@ function selectIncomingForPairLeg(
 		}
 		if (
 			candidate.buyTenths <= maxBuyTenths &&
+			!chosenIds.has(candidate.element) &&
 			isSingleLegClubLegal(clubCounts, outA, outB, candidate.team)
 		) {
 			chosen.push(candidate);
@@ -979,8 +980,12 @@ export function suggestTransfers({
 		MID: [],
 		FWD: [],
 	};
+	const seenIncomingElements = new Set<number>();
 	for (const current of currentPlayers) {
-		if (squadByElement.has(current.element)) {
+		if (
+			squadByElement.has(current.element) ||
+			seenIncomingElements.has(current.element)
+		) {
 			continue;
 		}
 		if (!isPlayingPosition(current.position)) {
@@ -1037,6 +1042,7 @@ export function suggestTransfers({
 					typeof form.expected_points === "number" &&
 					Number.isFinite(form.expected_points)));
 		const gw1Projection = rawGw1 ?? 0;
+		seenIncomingElements.add(current.element);
 		eligibleByPosition[current.position].push({
 			current,
 			element: current.element,

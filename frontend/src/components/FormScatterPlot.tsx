@@ -1,10 +1,4 @@
-import {
-	type ComponentType,
-	memo,
-	useCallback,
-	useMemo,
-	useState,
-} from "react";
+import { type ComponentType, memo, useCallback, useMemo } from "react";
 import {
 	CartesianGrid,
 	ReferenceLine,
@@ -79,6 +73,8 @@ export interface FormScatterExpandedProps {
 	onModeChange: (mode: ScatterMode) => void;
 	xptsHorizon: ScatterXptsHorizon;
 	onXptsHorizonChange: (horizon: ScatterXptsHorizon) => void;
+	colourBy: ScatterColourBy;
+	onColourByChange: (colourBy: ScatterColourBy) => void;
 	onCollapse: () => void;
 	onPlayerClick?: (element: number) => void;
 	ownedElements: ReadonlySet<number>;
@@ -877,14 +873,14 @@ export const FormScatterExpanded = memo(function FormScatterExpanded({
 	onModeChange,
 	xptsHorizon,
 	onXptsHorizonChange,
+	colourBy,
+	onColourByChange,
 	onCollapse,
 	onPlayerClick,
 	ownedElements,
 	shortlist,
 	PlotComponent = FormScatterPlot,
 }: FormScatterExpandedProps) {
-	const [colourBy, setColourBy] = useState<ScatterColourBy>("position");
-
 	const shortlistSet = useMemo(() => new Set(shortlist), [shortlist]);
 	const hasSquadContext = ownedElements.size > 0 || shortlist.length > 0;
 	const effectiveColourBy: ScatterColourBy = hasSquadContext
@@ -1085,7 +1081,7 @@ export const FormScatterExpanded = memo(function FormScatterExpanded({
 											? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
 											: "text-zinc-600 hover:bg-white hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
 									}`}
-									onClick={() => setColourBy(value)}
+									onClick={() => onColourByChange(value)}
 								>
 									{label}
 								</button>
