@@ -7,7 +7,7 @@ import type {
 	ExpectedPointsValidation,
 	FormValidation,
 } from "../api";
-import { ModelEvidence } from "./ModelEvidence";
+import { buildVerdictItems, ModelEvidence } from "./ModelEvidence";
 
 const validation: DefconProbabilityValidation = {
 	n_predictions: 3002,
@@ -638,7 +638,7 @@ test("switches model tabs via the tab bar, keyboard arrows, and verdict cards", 
 	expect(panelFor("DefCon Calibration")).not.toHaveClass("hidden");
 });
 
-test("shows a clean pre-2025-26 DefCon verdict fallback", () => {
+test("shows a neutral unavailable DefCon verdict on pre-2025-26 seasons", () => {
 	renderEvidence(undefined, emptyFormValidation, {
 		season: "2024-25",
 		seasons: ["2026-27", "2025-26", "2024-25", "2023-24"],
@@ -649,11 +649,382 @@ test("shows a clean pre-2025-26 DefCon verdict fallback", () => {
 	const strip = screen.getByRole("region", {
 		name: "What works and what doesn't",
 	});
+	expect(
+		within(strip).queryByText("DefCon is well-calibrated"),
+	).not.toBeInTheDocument();
 	const defconCard = within(strip).getByRole("button", {
-		name: /DefCon is well-calibrated/,
+		name: /DefCon backtest unavailable for 2024-25/,
 	});
 	expect(defconCard).toHaveTextContent("Unavailable");
+	expect(defconCard).toHaveClass("border-t-zinc-300");
 	expect(defconCard).toHaveTextContent(
 		"N/A for 2024-25; FPL introduced defensive contribution points in 2025-26.",
 	);
+});
+
+test("marks unavailable verdicts for pre-2023-24 seasons without match context", () => {
+	const verdicts = buildVerdictItems({
+		season: "2022-23",
+		hasDefcon: false,
+		hasMatchContext: false,
+		expectedPointsValidation: undefined,
+		expectedPointsHorizon: 1,
+		formValidation: undefined,
+		formHorizon: 4,
+		defconValidation: undefined,
+		clubValidation: [],
+	});
+
+	expect(verdicts.map((item) => item.badge)).toEqual([
+		"Unavailable",
+		"Unavailable",
+		"Unavailable",
+		"Unavailable",
+	]);
+	expect(verdicts.map((item) => item.accent)).toEqual([
+		"muted",
+		"muted",
+		"muted",
+		"muted",
+	]);
+	expect(verdicts.map((item) => item.headline)).toEqual([
+		"Expected points unavailable for 2022-23",
+		"Form and minutes unavailable for 2022-23",
+		"DefCon backtest unavailable for 2022-23",
+		"Club form unavailable for 2022-23",
+	]);
+});
+
+test("shows Pending muted verdicts when a supported season has no scored gameweeks yet", () => {
+	renderEvidence(
+		{
+			...validation,
+			n_predictions: 0,
+			model_brier: null,
+			model_ece: null,
+			calibration: [],
+		},
+		emptyFormValidation,
+		{
+			season: "2026-27",
+			seasons: ["2026-27", "2025-26"],
+			expectedPointsValidation: {
+				horizon: 1,
+				top_k: 11,
+				n_predictions: 0,
+				n_gameweeks: 0,
+				signals: [],
+				ep_next_n_predictions: 0,
+				ep_next_n_gameweeks: 0,
+				ep_next_signals: [],
+			},
+			clubValidation: [],
+		},
+	);
+
+	const strip = screen.getByRole("region", {
+		name: "What works and what doesn't",
+	});
+	const expectedHeadlines = [
+		"Expected points backtest pending",
+		"Form and minutes backtest pending",
+		"DefCon calibration pending",
+		"Club form backtest pending",
+	];
+	for (const headline of expectedHeadlines) {
+		const card = within(strip).getByRole("button", {
+			name: new RegExp(headline),
+		});
+		expect(card).toHaveTextContent("Pending");
+		expect(card).toHaveClass("border-t-zinc-300");
+	}
+	expect(
+		within(strip).queryByText("Expected points beat projected xGI"),
+	).not.toBeInTheDocument();
+	expect(
+		within(strip).queryByText("DefCon is well-calibrated"),
+	).not.toBeInTheDocument();
+});
+
+test("omits nullable metric sub-clauses cleanly without leaking dash placeholders", () => {
+	const verdicts = buildVerdictItems({
+		season: "2025-26",
+		hasDefcon: true,
+		hasMatchContext: true,
+		expectedPointsValidation: {
+			horizon: 1,
+			top_k: 11,
+			n_predictions: 200,
+			n_gameweeks: 2,
+			signals: [
+				{
+					signal: "expected_points",
+					rank_correlation: 0.31,
+					top_points: 5.0,
+					pair_accuracy: null,
+				},
+				{
+					signal: "projected_xgi",
+					rank_correlation: null,
+					top_points: 4.1,
+					pair_accuracy: null,
+				},
+			],
+			ep_next_n_predictions: 0,
+			ep_next_n_gameweeks: 0,
+			ep_next_signals: [],
+		},
+		expectedPointsHorizon: 1,
+		formValidation: {
+			...emptyFormValidation,
+			n_predictions: 300,
+			n_gameweeks: 3,
+			minutes_persistence: 0.36,
+			swing_persistence: null,
+		},
+		formHorizon: 4,
+		defconValidation: {
+			...validation,
+			model_brier: 0.141,
+			model_ece: null,
+		},
+		clubValidation: [
+			{
+				target: "future_xg_per_match",
+				n_predictions: 100,
+				baseline_mae: 0.3,
+				baseline_plus_form_mae: 0.31,
+				mae_improvement: -0.01,
+				mae_improvement_pct: null,
+				baseline_rmse: 0.4,
+				baseline_plus_form_rmse: 0.41,
+				rmse_improvement: -0.01,
+				rmse_improvement_pct: null,
+			},
+			{
+				target: "future_xgc_per_match",
+				n_predictions: 100,
+				baseline_mae: 0.3,
+				baseline_plus_form_mae: 0.32,
+				mae_improvement: -0.02,
+				mae_improvement_pct: -0.04,
+				baseline_rmse: 0.4,
+				baseline_plus_form_rmse: 0.42,
+				rmse_improvement: -0.02,
+				rmse_improvement_pct: -0.05,
+			},
+		],
+	});
+
+	for (const verdict of verdicts) {
+		expect(verdict.summary).not.toMatch(/(?:^|\s)-(?:\s|[.,)]|$)/);
+	}
+	expect(verdicts[0].headline).toBe(
+		"Expected points correlate with realised points",
+	);
+	expect(verdicts[0].summary).toBe("0.310 rank correlation (1 GW).");
+	expect(verdicts[1].headline).toBe("Recent minutes swings persist");
+	expect(verdicts[1].summary).toContain("+36.0% of recent minutes swings");
+	expect(verdicts[2].headline).toBe("DefCon calibration error unavailable");
+	expect(verdicts[2].summary).toBe(
+		"Calibrated Count Brier 0.141 across 3002 predictions.",
+	);
+	expect(verdicts[3].headline).toBe(
+		"Recent club form does not beat the season baseline",
+	);
+	expect(verdicts[3].summary).toContain("Future Club xGC MAE shifts by -4.0%");
+
+	// Also verify the symmetric form partial-null case (only swing_persistence).
+	const swingOnly = buildVerdictItems({
+		season: "2025-26",
+		hasDefcon: true,
+		hasMatchContext: true,
+		expectedPointsValidation: undefined,
+		expectedPointsHorizon: 1,
+		formValidation: {
+			...emptyFormValidation,
+			n_predictions: 300,
+			n_gameweeks: 3,
+			minutes_persistence: null,
+			swing_persistence: 0.04,
+		},
+		formHorizon: 4,
+		defconValidation: {
+			...validation,
+			model_brier: null,
+			model_ece: 0.015,
+		},
+		clubValidation: [],
+	});
+	expect(swingOnly[1].headline).toBe("Recent xGI swings revert");
+	expect(swingOnly[1].summary).toContain(
+		"+4.0% of recent xGI/90 swings persist",
+	);
+	expect(swingOnly[1].summary).not.toMatch(/(?:^|\s)-(?:\s|[.,)]|$)/);
+	expect(swingOnly[2].headline).toBe("DefCon is well-calibrated");
+	expect(swingOnly[2].summary).toBe(
+		"Calibration error (ECE) 0.015 across 3002 predictions.",
+	);
+});
+
+test("adapts verdict headlines, badges, and accents for divergent and inverted metrics", () => {
+	const inverted = buildVerdictItems({
+		season: "2025-26",
+		hasDefcon: true,
+		hasMatchContext: true,
+		expectedPointsValidation: {
+			...expectedPoints1Gw,
+			signals: [
+				{
+					signal: "expected_points",
+					rank_correlation: 0.12,
+					top_points: 4.0,
+					pair_accuracy: 0.55,
+				},
+				{
+					signal: "projected_xgi",
+					rank_correlation: 0.28,
+					top_points: 4.8,
+					pair_accuracy: 0.61,
+				},
+			],
+		},
+		expectedPointsHorizon: 1,
+		formValidation: {
+			...emptyFormValidation,
+			n_predictions: 500,
+			n_gameweeks: 5,
+			minutes_persistence: 0.04,
+			swing_persistence: 0.32,
+		},
+		formHorizon: 4,
+		defconValidation: {
+			...validation,
+			model_ece: 0.065,
+		},
+		clubValidation: [
+			{
+				target: "future_xg_per_match",
+				n_predictions: 200,
+				baseline_mae: 0.34,
+				baseline_plus_form_mae: 0.31,
+				mae_improvement: 0.03,
+				mae_improvement_pct: 0.088,
+				baseline_rmse: 0.42,
+				baseline_plus_form_rmse: 0.39,
+				rmse_improvement: 0.03,
+				rmse_improvement_pct: 0.071,
+			},
+			{
+				target: "future_xgc_per_match",
+				n_predictions: 200,
+				baseline_mae: 0.33,
+				baseline_plus_form_mae: 0.31,
+				mae_improvement: 0.02,
+				mae_improvement_pct: 0.061,
+				baseline_rmse: 0.41,
+				baseline_plus_form_rmse: 0.39,
+				rmse_improvement: 0.02,
+				rmse_improvement_pct: 0.049,
+			},
+		],
+	});
+
+	expect(inverted[0]).toMatchObject({
+		badge: "Mixed",
+		accent: "mixed",
+		headline: "Expected points trail projected xGI",
+	});
+	expect(inverted[1]).toMatchObject({
+		badge: "Mixed",
+		accent: "mixed",
+		headline: "xGI swings persist, minutes revert",
+	});
+	expect(inverted[2]).toMatchObject({
+		badge: "Mixed",
+		accent: "mixed",
+		headline: "DefCon calibration error is elevated",
+	});
+	expect(inverted[3]).toMatchObject({
+		badge: "Works",
+		accent: "positive",
+		headline: "Recent club form beats the season baseline",
+	});
+	expect(inverted[3].summary).not.toContain("context rather than xPts");
+
+	// Also verify equal xPts correlation, both-persist form, and mixed club form.
+	const mixed = buildVerdictItems({
+		season: "2025-26",
+		hasDefcon: true,
+		hasMatchContext: true,
+		expectedPointsValidation: {
+			...expectedPoints1Gw,
+			signals: [
+				{
+					signal: "expected_points",
+					rank_correlation: 0.25,
+					top_points: 4.5,
+					pair_accuracy: 0.6,
+				},
+				{
+					signal: "projected_xgi",
+					rank_correlation: 0.25,
+					top_points: 4.5,
+					pair_accuracy: 0.6,
+				},
+			],
+		},
+		expectedPointsHorizon: 1,
+		formValidation: {
+			...emptyFormValidation,
+			n_predictions: 500,
+			n_gameweeks: 5,
+			minutes_persistence: 0.4,
+			swing_persistence: 0.25,
+		},
+		formHorizon: 4,
+		defconValidation: validation,
+		clubValidation: [
+			{
+				target: "future_xg_per_match",
+				n_predictions: 200,
+				baseline_mae: 0.34,
+				baseline_plus_form_mae: 0.32,
+				mae_improvement: 0.02,
+				mae_improvement_pct: 0.05,
+				baseline_rmse: 0.42,
+				baseline_plus_form_rmse: 0.4,
+				rmse_improvement: 0.02,
+				rmse_improvement_pct: 0.04,
+			},
+			{
+				target: "future_xgc_per_match",
+				n_predictions: 200,
+				baseline_mae: 0.33,
+				baseline_plus_form_mae: 0.34,
+				mae_improvement: -0.01,
+				mae_improvement_pct: -0.03,
+				baseline_rmse: 0.41,
+				baseline_plus_form_rmse: 0.42,
+				rmse_improvement: -0.01,
+				rmse_improvement_pct: -0.02,
+			},
+		],
+	});
+
+	expect(mixed[0]).toMatchObject({
+		badge: "Mixed",
+		accent: "mixed",
+		headline: "Expected points match projected xGI",
+	});
+	expect(mixed[1]).toMatchObject({
+		badge: "Works",
+		accent: "positive",
+		headline: "Both minutes and xGI swings persist",
+	});
+	expect(mixed[3]).toMatchObject({
+		badge: "Mixed",
+		accent: "mixed",
+		headline: "Recent club form improves xG but not xGC",
+	});
 });
