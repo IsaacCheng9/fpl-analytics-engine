@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useCallback } from "react";
 import {
 	CartesianGrid,
 	ReferenceLine,
@@ -260,7 +260,6 @@ export function ScatterTooltip({
 function renderScatterDot(
 	props: ScatterShapeProps & { fill?: string; fillOpacity?: number },
 	highlightRing: boolean,
-	isActive: boolean,
 	isClickable: boolean,
 ) {
 	const { cx, cy, fill, fillOpacity, payload } = props;
@@ -275,20 +274,20 @@ function renderScatterDot(
 	const point = payload as ScatterPoint | undefined;
 	const isHighlighted =
 		highlightRing && Boolean(point?.isOwned || point?.isShortlisted);
-	const radius = isActive ? 7 : isHighlighted ? 6 : 5;
-	const stroke =
-		isActive || isHighlighted
-			? "var(--chart-tooltip-text)"
-			: "var(--chart-tooltip-bg)";
-	const strokeWidth = isActive || isHighlighted ? 2 : 1;
+	const radius = isHighlighted ? 6 : 5;
+	const stroke = isHighlighted
+		? "var(--chart-tooltip-text)"
+		: "var(--chart-tooltip-bg)";
+	const strokeWidth = isHighlighted ? 2 : 1;
 
 	return (
 		<circle
 			cx={cx}
 			cy={cy}
 			r={radius}
+			className="scatter-dot"
 			fill={fill}
-			fillOpacity={isActive || isHighlighted ? 0.95 : (fillOpacity ?? 0.8)}
+			fillOpacity={isHighlighted ? 0.95 : (fillOpacity ?? 0.8)}
 			stroke={stroke}
 			strokeWidth={strokeWidth}
 			style={isClickable ? { cursor: "pointer" } : undefined}
@@ -296,7 +295,32 @@ function renderScatterDot(
 	);
 }
 
-export function FormScatterPlot({
+// Pre-build stable module-level shape renderers so hovering or re-rendering
+// never allocates per-series closures or forces Recharts to remount dots.
+function createScatterDotRenderer(
+	highlightRing: boolean,
+	isClickable: boolean,
+) {
+	return function ScatterDotShape(
+		props: ScatterShapeProps & { fill?: string; fillOpacity?: number },
+	) {
+		return renderScatterDot(props, highlightRing, isClickable);
+	};
+}
+
+const SCATTER_DOT_SHAPES = {
+	plain: createScatterDotRenderer(false, false),
+	clickable: createScatterDotRenderer(false, true),
+	highlighted: createScatterDotRenderer(true, false),
+	highlightedClickable: createScatterDotRenderer(true, true),
+} as const;
+
+function extractScatterPoint(item: ScatterPointItem): ScatterPoint | undefined {
+	const point = (item?.payload ?? item) as ScatterPoint | undefined;
+	return point && typeof point.element === "number" ? point : undefined;
+}
+
+export const FormScatterPlot = memo(function FormScatterPlot({
 	mode,
 	xptsHorizon = 1,
 	series,
@@ -309,27 +333,27 @@ export function FormScatterPlot({
 	highlightRing,
 	onPlayerClick,
 }: FormScatterPlotProps) {
-	// Track hovered player explicitly instead of using Recharts activeShape,
-	// which activates the same array index across every Scatter series and
-	// portals the hovered node out of its DOM parent before a click completes.
-	const [hoveredElement, setHoveredElement] = useState<number | null>(null);
 	const isClickable = Boolean(onPlayerClick);
+	const dotShape = highlightRing
+		? isClickable
+			? SCATTER_DOT_SHAPES.highlightedClickable
+			: SCATTER_DOT_SHAPES.highlighted
+		: isClickable
+			? SCATTER_DOT_SHAPES.clickable
+			: SCATTER_DOT_SHAPES.plain;
 
-	function extractPoint(item: ScatterPointItem): ScatterPoint | undefined {
-		const point = (item?.payload ?? item) as ScatterPoint | undefined;
-		return point && typeof point.element === "number" ? point : undefined;
-	}
-
-	function handlePointClick(item: ScatterPointItem) {
-		if (!onPlayerClick) {
-			return;
-		}
-		const point = extractPoint(item);
-		if (point) {
-			setHoveredElement(null);
-			onPlayerClick(point.element);
-		}
-	}
+	const handlePointClick = useCallback(
+		(item: ScatterPointItem) => {
+			if (!onPlayerClick) {
+				return;
+			}
+			const point = extractScatterPoint(item);
+			if (point) {
+				onPlayerClick(point.element);
+			}
+		},
+		[onPlayerClick],
+	);
 
 	return (
 		<ResponsiveContainer width="100%" height={340} debounce={50}>
@@ -419,30 +443,10 @@ export function FormScatterPlot({
 						cursor={isClickable ? "pointer" : undefined}
 						isAnimationActive={false}
 						onClick={handlePointClick}
-						onMouseEnter={(item: ScatterPointItem) => {
-							const point = extractPoint(item);
-							setHoveredElement(point ? point.element : null);
-						}}
-						onMouseLeave={(item: ScatterPointItem) => {
-							const point = extractPoint(item);
-							setHoveredElement((current) =>
-								!point || current === point.element ? null : current,
-							);
-						}}
-						shape={(props: ScatterShapeProps) => {
-							const point = props.payload as ScatterPoint | undefined;
-							const isHovered =
-								point !== undefined && point.element === hoveredElement;
-							return renderScatterDot(
-								{ ...props, fill: group.colour, fillOpacity: group.opacity },
-								highlightRing,
-								isHovered,
-								isClickable,
-							);
-						}}
+						shape={dotShape}
 					/>
 				))}
 			</ScatterChart>
 		</ResponsiveContainer>
 	);
-}
+});

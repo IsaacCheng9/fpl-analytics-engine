@@ -127,3 +127,14 @@ body {
 .dark .range-slider:focus-visible {
 	outline-color: #60a5fa;
 }
+
+.scatter-dot {
+	transform-box: fill-box;
+	transform-origin: center;
+}
+.scatter-dot:hover {
+	fill-opacity: 0.95;
+	stroke: var(--chart-tooltip-text);
+	stroke-width: 2;
+	transform: scale(1.35);
+}

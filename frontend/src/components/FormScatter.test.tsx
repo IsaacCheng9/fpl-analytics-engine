@@ -830,7 +830,7 @@ test("groups points by position, supports squad/shortlist colour mode, and handl
 	expect(within(region).queryByText("In Picks")).not.toBeInTheDocument();
 });
 
-test("highlights only the hovered dot across series and handles hover-then-click", async () => {
+test("applies CSS hover class without React hover state churn and handles hover-then-click", async () => {
 	window.localStorage.setItem("fpl-form-scatter-collapsed", "false");
 	const onPlayerClick = vi.fn();
 	const { container } = render(
@@ -847,37 +847,26 @@ test("highlights only the hovered dot across series and handles hover-then-click
 	const getCircles = () =>
 		Array.from(container.querySelectorAll(".recharts-scatter-symbol circle"));
 	expect(getCircles().every((c) => c.getAttribute("r") === "5")).toBe(true);
+	expect(getCircles().every((c) => c.classList.contains("scatter-dot"))).toBe(
+		true,
+	);
 	expect(getCircles()[0]).toHaveStyle({ cursor: "pointer" });
 
-	// Hover the first series dot (GK, element 1); index-0 dots in other series stay r=5.
+	// Hover styling is CSS-driven, so mouseEnter/mouseLeave never mutates SVG
+	// radii or triggers React state updates across series.
 	fireEvent.mouseEnter(getCircles()[0]);
-	expect(getCircles().map((c) => c.getAttribute("r"))).toEqual([
-		"7",
-		"5",
-		"5",
-		"5",
-	]);
+	expect(getCircles().every((c) => c.getAttribute("r") === "5")).toBe(true);
 
-	// Hovering another dot and receiving a late mouseLeave from the first keeps the second active.
 	fireEvent.mouseEnter(getCircles()[2]);
 	fireEvent.mouseLeave(getCircles()[0]);
-	expect(getCircles().map((c) => c.getAttribute("r"))).toEqual([
-		"5",
-		"5",
-		"7",
-		"5",
-	]);
+	expect(getCircles().every((c) => c.getAttribute("r") === "5")).toBe(true);
 
-	// Clicking the hovered dot fires onPlayerClick and clears the hover ring.
+	// Clicking a hovered dot still fires onPlayerClick with the right element.
 	fireEvent.click(getCircles()[2]);
 	expect(onPlayerClick).toHaveBeenCalledTimes(1);
 	expect(onPlayerClick).toHaveBeenCalledWith(3);
-	expect(getCircles().every((c) => c.getAttribute("r") === "5")).toBe(true);
 
-	// Hover then leave resets radius cleanly.
-	fireEvent.mouseEnter(getCircles()[1]);
-	expect(getCircles()[1].getAttribute("r")).toBe("7");
-	fireEvent.mouseLeave(getCircles()[1]);
+	fireEvent.mouseLeave(getCircles()[2]);
 	expect(getCircles().every((c) => c.getAttribute("r") === "5")).toBe(true);
 });
 

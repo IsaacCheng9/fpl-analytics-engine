@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, memo, Suspense, useEffect, useMemo, useState } from "react";
 import type { FormPlayer } from "../api";
 import { fmtNum, fmtPrice } from "../lib/format";
 import { ErrorBoundary } from "./ErrorBoundary";
@@ -504,7 +504,7 @@ function computePlotGeometry(
 	};
 }
 
-export function FormScatter({
+export const FormScatter = memo(function FormScatter({
 	players,
 	onPlayerClick,
 	ownedElements = EMPTY_OWNED_ELEMENTS,
@@ -791,4 +791,4 @@ export function FormScatter({
 			</section>
 		</section>
 	);
-}
+});

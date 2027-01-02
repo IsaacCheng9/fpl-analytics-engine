@@ -1,5 +1,14 @@
 import type { ColumnDef, SortingState } from "@tanstack/react-table";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import {
+	lazy,
+	Suspense,
+	useCallback,
+	useDeferredValue,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { ActiveFilterChips } from "./components/ActiveFilterChips";
 import { DashboardFilterBar } from "./components/DashboardFilterBar";
 import { DashboardHeader } from "./components/DashboardHeader";
@@ -87,9 +96,10 @@ export default function App() {
 	const { theme, setTheme } = useTheme();
 	const [tablePageSize, setTablePageSize] = useState(25);
 	const [showMoreFilters, setShowMoreFilters] = useState(false);
+	const [fplTeamResetKey, setFplTeamResetKey] = useState(0);
 	const resetReplacementRef = useRef<() => void>(() => {});
-	const [urlState, setUrlState] = useUrlState((restored) => {
-		setFplTeamInput(restored.fplTeamId?.toString() ?? "");
+	const [urlState, setUrlState] = useUrlState(() => {
+		setFplTeamResetKey((current) => current + 1);
 		resetReplacementRef.current();
 	});
 	const {
@@ -142,11 +152,6 @@ export default function App() {
 		evidenceSeason: setEvidenceSeasonChoice,
 		sort: setSort,
 	} = setUrlState;
-
-	// The team ID input is a draft until imported, so it stays out of the URL.
-	const [fplTeamInput, setFplTeamInput] = useState(
-		urlState.fplTeamId?.toString() ?? "",
-	);
 
 	const [formHorizon, setFormHorizon] = useState(DEFAULT_FORM_HORIZON);
 	const [expectedPointsHorizon, setExpectedPointsHorizon] = useState<number>(
@@ -228,19 +233,22 @@ export default function App() {
 		setSquadBank,
 	]);
 
-	function closePlayerDetail() {
+	const closePlayerDetail = useCallback(() => {
 		setSelectedElement(null);
 		setPlayerWindow(DEFAULT_PLAYER_WINDOW);
 		setPlayerSeason(DEFAULT_PLAYER_SEASON);
 		setPlayerAsOfGw(DEFAULT_PLAYER_AS_OF_GW);
-	}
+	}, [setSelectedElement, setPlayerWindow, setPlayerSeason, setPlayerAsOfGw]);
 
-	function openPlayerDetail(element: number) {
-		setSelectedElement(element);
-		setPlayerWindow(DEFAULT_PLAYER_WINDOW);
-		setPlayerSeason(DEFAULT_PLAYER_SEASON);
-		setPlayerAsOfGw(DEFAULT_PLAYER_AS_OF_GW);
-	}
+	const openPlayerDetail = useCallback(
+		(element: number) => {
+			setSelectedElement(element);
+			setPlayerWindow(DEFAULT_PLAYER_WINDOW);
+			setPlayerSeason(DEFAULT_PLAYER_SEASON);
+			setPlayerAsOfGw(DEFAULT_PLAYER_AS_OF_GW);
+		},
+		[setSelectedElement, setPlayerWindow, setPlayerSeason, setPlayerAsOfGw],
+	);
 
 	const compare = useCompareFlow(
 		urlState,
@@ -249,6 +257,23 @@ export default function App() {
 		replacingPlayer,
 		openPlayerDetail,
 	);
+
+	const clearReplacingPlayerRef = useRef(clearReplacingPlayer);
+	clearReplacingPlayerRef.current = clearReplacingPlayer;
+
+	const compareOpenWithPlayersRef = useRef(compare.openCompareWithPlayers);
+	compareOpenWithPlayersRef.current = compare.openCompareWithPlayers;
+	const handleCompareFromRow = useCallback((left: number, right: number) => {
+		compareOpenWithPlayersRef.current(left, right);
+	}, []);
+
+	const planTransferFromReplaceRef = useRef(
+		replacement.planTransferFromReplace,
+	);
+	planTransferFromReplaceRef.current = replacement.planTransferFromReplace;
+	const handlePlanTransferFromRow = useCallback((inElement: number) => {
+		planTransferFromReplaceRef.current(inElement);
+	}, []);
 
 	function updateTransferFilter<K extends keyof TransferFilters>(
 		filter: K,
@@ -277,7 +302,7 @@ export default function App() {
 		setAttackingThreatFilters(defaultAttackingThreatFilters());
 	}
 
-	function clearActiveFilters() {
+	const clearActiveFilters = useCallback(() => {
 		setPlayerSearch(DEFAULT_PLAYER_SEARCH);
 		setTeamFilter(DEFAULT_TEAM_FILTER);
 		setWindowSize(null);
@@ -294,11 +319,27 @@ export default function App() {
 		setOwnershipFilter(DEFAULT_OWNERSHIP_FILTER);
 		setShowSquadView(DEFAULT_SHOW_SQUAD_VIEW);
 		setShowShortlistedOnly(false);
-		clearReplacingPlayer();
-	}
+		clearReplacingPlayerRef.current();
+	}, [
+		setPlayerSearch,
+		setTeamFilter,
+		setWindowSize,
+		setPosition,
+		setMinMinutes,
+		setMinHitRate,
+		setMinGames,
+		setAsOfGw,
+		setAttackingMetrics,
+		setActualComparisons,
+		setAttackingThreatFilters,
+		setClubColumnGroups,
+		setTransferFilters,
+		setOwnershipFilter,
+		setShowSquadView,
+		setShowShortlistedOnly,
+	]);
 
-	function importFplTeam() {
-		const parsed = Number(fplTeamInput);
+	function importFplTeam(parsed: number) {
 		if (!Number.isInteger(parsed) || parsed <= 0) {
 			return;
 		}
@@ -313,7 +354,6 @@ export default function App() {
 
 	function clearFplTeam() {
 		setFplTeamId(DEFAULT_FPL_TEAM_ID);
-		setFplTeamInput("");
 		setOwnershipFilter(DEFAULT_OWNERSHIP_FILTER);
 		setShowSquadView(DEFAULT_SHOW_SQUAD_VIEW);
 		setSquadBank(DEFAULT_SQUAD_BANK);
@@ -368,13 +408,16 @@ export default function App() {
 		}
 	}
 
-	function toggleShortlist(element: number) {
-		setShortlist((current) =>
-			current.includes(element)
-				? current.filter((value) => value !== element)
-				: [...current, element],
-		);
-	}
+	const toggleShortlist = useCallback(
+		(element: number) => {
+			setShortlist((current) =>
+				current.includes(element)
+					? current.filter((value) => value !== element)
+					: [...current, element],
+			);
+		},
+		[setShortlist],
+	);
 
 	function toggleAttackingMetric(metric: AttackingMetric) {
 		setAttackingMetrics((current) => {
@@ -400,9 +443,14 @@ export default function App() {
 		}));
 	}
 
-	const parsedFplTeamInput = Number(fplTeamInput);
-	const canImportFplTeam =
-		Number.isInteger(parsedFplTeamInput) && parsedFplTeamInput > 0;
+	const deferredPlayerSearch = useDeferredValue(playerSearch);
+	const tableUrlState = useMemo(
+		() =>
+			deferredPlayerSearch === urlState.playerSearch
+				? urlState
+				: { ...urlState, playerSearch: deferredPlayerSearch },
+		[urlState, deferredPlayerSearch],
+	);
 
 	const {
 		formColumns,
@@ -413,7 +461,7 @@ export default function App() {
 		visibleDefconRows,
 		visibleDefconProbRows,
 		filteredClubs,
-	} = useDashboardTableData(urlState, queries, replacement);
+	} = useDashboardTableData(tableUrlState, queries, replacement);
 
 	const enabledAttackingMetricCount =
 		Object.values(attackingMetrics).filter(Boolean).length;
@@ -436,9 +484,12 @@ export default function App() {
 			attackingMetrics,
 		);
 	const tableSorting = useMemo(() => sortingFromParam(sort), [sort]);
-	function updateTableSorting(next: SortingState) {
-		setSort(sortingToParam(next));
-	}
+	const updateTableSorting = useCallback(
+		(next: SortingState) => {
+			setSort(sortingToParam(next));
+		},
+		[setSort],
+	);
 
 	const hasMoreFilters = tab === "form" || showTransferFilters;
 	const moreFilterCount = countMoreFilters({
@@ -471,19 +522,46 @@ export default function App() {
 		showCompareFromReplace &&
 		!seasonOver &&
 		replacement.currentContextByElement.size > 0;
-	const renderPlayerRowActions = (row: ShortlistablePlayer) => (
-		<PlayerRowActions
-			row={row}
-			isShortlisted={shortlistSet.has(row.element)}
-			showCompareFromReplace={showCompareFromReplace}
-			replacingPlayer={replacingPlayer}
-			seasonOver={seasonOver}
-			currentCandidate={replacement.currentContextByElement.get(row.element)}
-			isOwned={ownedElements.has(row.element)}
-			onToggleShortlist={toggleShortlist}
-			onCompare={compare.openCompareWithPlayers}
-			onPlanTransfer={replacement.planTransferFromReplace}
-		/>
+	const renderPlayerRowActions = useCallback(
+		(row: ShortlistablePlayer) => (
+			<PlayerRowActions
+				row={row}
+				isShortlisted={shortlistSet.has(row.element)}
+				showCompareFromReplace={showCompareFromReplace}
+				replacingPlayer={replacingPlayer}
+				seasonOver={seasonOver}
+				currentCandidate={replacement.currentContextByElement.get(row.element)}
+				isOwned={ownedElements.has(row.element)}
+				onToggleShortlist={toggleShortlist}
+				onCompare={handleCompareFromRow}
+				onPlanTransfer={handlePlanTransferFromRow}
+			/>
+		),
+		[
+			shortlistSet,
+			showCompareFromReplace,
+			replacingPlayer,
+			seasonOver,
+			replacement.currentContextByElement,
+			ownedElements,
+			toggleShortlist,
+			handleCompareFromRow,
+			handlePlanTransferFromRow,
+		],
+	);
+	const handlePlayerRowClick = useCallback(
+		(row: ShortlistablePlayer) => openPlayerDetail(row.element),
+		[openPlayerDetail],
+	);
+	const getPlayerRowClassName = useCallback(
+		(row: ShortlistablePlayer) =>
+			playerRowClassName(row, shortlistSet, ownedElements),
+		[shortlistSet, ownedElements],
+	);
+	const getPlayerRowStickyClassName = useCallback(
+		(row: ShortlistablePlayer) =>
+			playerStickyClassName(row, shortlistSet, ownedElements),
+		[shortlistSet, ownedElements],
 	);
 
 	const activeFilterChips = buildActiveFilterChips({
@@ -496,15 +574,19 @@ export default function App() {
 		updateTransferFilter,
 	});
 	const hasActiveFilters = activeFilterChips.length > 0;
-	const clearActiveFiltersButton = hasActiveFilters ? (
-		<button
-			type="button"
-			className="rounded-md border border-zinc-300 bg-white px-2.5 py-1 font-medium text-xs text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
-			onClick={clearActiveFilters}
-		>
-			Clear Active Filters
-		</button>
-	) : null;
+	const clearActiveFiltersButton = useMemo(
+		() =>
+			hasActiveFilters ? (
+				<button
+					type="button"
+					className="rounded-md border border-zinc-300 bg-white px-2.5 py-1 font-medium text-xs text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+					onClick={clearActiveFilters}
+				>
+					Clear Active Filters
+				</button>
+			) : null,
+		[hasActiveFilters, clearActiveFilters],
+	);
 	const playerEmptyTitle = hasActiveFilters
 		? "No Players Match These Filters"
 		: "No Players Available";
@@ -544,13 +626,9 @@ export default function App() {
 				sorting={tableSorting}
 				onSortingChange={updateTableSorting}
 				columns={columns}
-				onRowClick={(row) => openPlayerDetail(row.element)}
-				rowClassName={(row) =>
-					playerRowClassName(row, shortlistSet, ownedElements)
-				}
-				rowStickyClassName={(row) =>
-					playerStickyClassName(row, shortlistSet, ownedElements)
-				}
+				onRowClick={handlePlayerRowClick}
+				rowClassName={getPlayerRowClassName}
+				rowStickyClassName={getPlayerRowStickyClassName}
 				renderRowActions={renderPlayerRowActions}
 				rowActionsWidth={
 					showPlanFromReplace ? 208 : showCompareFromReplace ? 144 : 48
@@ -621,8 +699,7 @@ export default function App() {
 					asOfGw={asOfGw}
 					latestGw={latestGw}
 					fplTeamId={fplTeamId}
-					fplTeamInput={fplTeamInput}
-					canImportFplTeam={canImportFplTeam}
+					fplTeamResetKey={fplTeamResetKey}
 					showMoreFilters={showMoreFilters}
 					hasMoreFilters={hasMoreFilters}
 					moreFilterCount={moreFilterCount}
@@ -644,7 +721,6 @@ export default function App() {
 					onMinGamesChange={setMinGames}
 					onWindowSizeChange={setWindowSize}
 					onAsOfGwChange={setAsOfGw}
-					onFplTeamInputChange={setFplTeamInput}
 					onImportFplTeam={importFplTeam}
 					onClearFplTeam={clearFplTeam}
 					onToggleMoreFilters={() => setShowMoreFilters((current) => !current)}
