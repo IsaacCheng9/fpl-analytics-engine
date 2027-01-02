@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, test } from "vitest";
 import { parseSortParam, sortingFromParam, sortingToParam } from "./tableSort";
 

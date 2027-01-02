@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, test } from "vitest";
 import type { CurrentPlayerContext, FplTeamPick } from "../api";
 import { DEFAULT_TRANSFER_FILTERS, type TransferFilterRow } from "../state";

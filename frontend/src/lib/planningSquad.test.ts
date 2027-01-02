@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, test } from "vitest";
 import type { FplTeam, FplTeamPick } from "../api";
 import { resolvePlanningSquad } from "./planningSquad";

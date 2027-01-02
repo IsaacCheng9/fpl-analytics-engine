@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { focusManager, QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { ApiError } from "./api";
