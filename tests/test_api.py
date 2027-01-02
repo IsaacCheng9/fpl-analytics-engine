@@ -1,6 +1,7 @@
 """Tests for the FastAPI endpoints."""
 
 import json
+import math
 import shutil
 import threading
 from collections.abc import Iterator
@@ -7892,6 +7893,34 @@ def test_default_snapshot_cache_retains_unfiltered_xpts_on_partial_bootstrap(
         api.clear_all_caches()
 
 
+def _assert_json_close(
+    actual: object,
+    expected: object,
+    *,
+    rel_tol: float = 1e-12,
+    abs_tol: float = 1e-12,
+) -> None:
+    """Assert two JSON payloads match, tolerating tiny float noise."""
+    if isinstance(expected, dict):
+        assert isinstance(actual, dict)
+        assert actual.keys() == expected.keys()
+        for key in expected:
+            _assert_json_close(
+                actual[key], expected[key], rel_tol=rel_tol, abs_tol=abs_tol
+            )
+    elif isinstance(expected, list):
+        assert isinstance(actual, list)
+        assert len(actual) == len(expected)
+        for act_item, exp_item in zip(actual, expected, strict=True):
+            _assert_json_close(act_item, exp_item, rel_tol=rel_tol, abs_tol=abs_tol)
+    elif isinstance(expected, float):
+        assert isinstance(actual, float)
+        assert math.isclose(actual, expected, rel_tol=rel_tol, abs_tol=abs_tol)
+    else:
+        assert type(actual) is type(expected)
+        assert actual == expected
+
+
 def test_tier_a_snapshot_caches_hit_match_uncached_and_bypass_overrides(
     monkeypatch: pytest.MonkeyPatch,
     mid_season_gw12_archive: Path,
@@ -7948,7 +7977,8 @@ def test_tier_a_snapshot_caches_hit_match_uncached_and_bypass_overrides(
         assert api._cached_club_form_table.cache_info().currsize == 0
 
         # Overriding dependencies must bypass every Tier-A cache while
-        # returning byte-for-byte identical JSON payloads across all endpoints.
+        # matching cached JSON payloads (tolerating 1-ULP float aggregation
+        # noise from multi-threaded Polars group_by in /clubs/form).
         api.app.dependency_overrides[api.get_history] = lambda: history
         api.app.dependency_overrides[api.get_all_seasons] = lambda: all_seasons
         api.app.dependency_overrides[api.get_current_season] = lambda: "2026-27"
@@ -7968,7 +7998,7 @@ def test_tier_a_snapshot_caches_hit_match_uncached_and_bypass_overrides(
             for path in endpoints:
                 response = overridden_client.get(path)
                 assert response.status_code == 200
-                assert response.json() == cached_payloads[path]
+                _assert_json_close(response.json(), cached_payloads[path])
 
         assert api._cached_form_table.cache_info().currsize == 0
         assert api._cached_element_codes.cache_info().currsize == 0
