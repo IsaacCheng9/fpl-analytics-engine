@@ -7,11 +7,8 @@ import type {
 	ExpectedPointsValidation,
 	FormValidation,
 } from "../api";
-import {
-	bestMetricValue,
-	buildVerdictItems,
-	ModelEvidence,
-} from "./ModelEvidence";
+import { bestMetricValue, buildVerdictItems } from "../lib/evidenceVerdicts";
+import { ModelEvidence } from "./ModelEvidence";
 
 const validation: DefconProbabilityValidation = {
 	n_predictions: 3002,
@@ -1131,4 +1128,98 @@ test("adapts verdict headlines, badges, and accents for divergent and inverted m
 		accent: "mixed",
 		headline: "Recent club form improves xG but not xGC",
 	});
+});
+
+test("treats club xGC-only improvement symmetrically and ignores noise-level gains", () => {
+	const meaningfulXgcOnly = buildVerdictItems({
+		season: "2025-26",
+		hasDefcon: true,
+		hasMatchContext: true,
+		expectedPointsValidation: expectedPoints1Gw,
+		expectedPointsHorizon: 1,
+		formValidation: emptyFormValidation,
+		formHorizon: 4,
+		defconValidation: validation,
+		clubValidation: [
+			{
+				target: "future_xg_per_match",
+				n_predictions: 200,
+				baseline_mae: 0.34,
+				baseline_plus_form_mae: 0.343,
+				mae_improvement: -0.003,
+				mae_improvement_pct: -0.01,
+				baseline_rmse: 0.42,
+				baseline_plus_form_rmse: 0.424,
+				rmse_improvement: -0.004,
+				rmse_improvement_pct: -0.01,
+			},
+			{
+				target: "future_xgc_per_match",
+				n_predictions: 200,
+				baseline_mae: 0.33,
+				baseline_plus_form_mae: 0.304,
+				mae_improvement: 0.026,
+				mae_improvement_pct: 0.08,
+				baseline_rmse: 0.41,
+				baseline_plus_form_rmse: 0.382,
+				rmse_improvement: 0.028,
+				rmse_improvement_pct: 0.068,
+			},
+		],
+	});
+
+	expect(meaningfulXgcOnly[3]).toMatchObject({
+		badge: "Mixed",
+		accent: "mixed",
+		headline: "Recent club form improves xGC but not xG",
+	});
+	expect(meaningfulXgcOnly[3].summary).toContain(
+		"Future Club xGC MAE improves by +8.0%, while xG MAE shifts by -1.0%",
+	);
+
+	const noiseOnlyXgc = buildVerdictItems({
+		season: "2025-26",
+		hasDefcon: true,
+		hasMatchContext: true,
+		expectedPointsValidation: expectedPoints1Gw,
+		expectedPointsHorizon: 1,
+		formValidation: emptyFormValidation,
+		formHorizon: 4,
+		defconValidation: validation,
+		clubValidation: [
+			{
+				target: "future_xg_per_match",
+				n_predictions: 200,
+				baseline_mae: 0.34,
+				baseline_plus_form_mae: 0.343,
+				mae_improvement: -0.003,
+				mae_improvement_pct: -0.01,
+				baseline_rmse: 0.42,
+				baseline_plus_form_rmse: 0.424,
+				rmse_improvement: -0.004,
+				rmse_improvement_pct: -0.01,
+			},
+			{
+				target: "future_xgc_per_match",
+				n_predictions: 200,
+				baseline_mae: 0.33,
+				baseline_plus_form_mae: 0.3297,
+				mae_improvement: 0.0003,
+				mae_improvement_pct: 0.001,
+				baseline_rmse: 0.41,
+				baseline_plus_form_rmse: 0.411,
+				rmse_improvement: -0.001,
+				rmse_improvement_pct: -0.002,
+			},
+		],
+	});
+
+	expect(noiseOnlyXgc[3]).toMatchObject({
+		badge: "Context only",
+		accent: "negative",
+		headline: "Recent club form does not beat the season baseline",
+	});
+	expect(noiseOnlyXgc[3].summary).toContain(
+		"Future Club xG MAE shifts by -1.0% (xGC +0.1%)",
+	);
 });
