@@ -1353,4 +1353,43 @@ describe("actual comparison columns", () => {
 			expect(overCells[idx]?.style.backgroundColor).toBe("");
 		}
 	});
+
+	test("builds focused column sets for overview, rates, and actuals lenses", () => {
+		const players = [makeFormPlayer({ element: 1, web_name: "Saka" })];
+		const ranges = computeRanges(players, FORM_HEAT_KEYS);
+
+		const overviewHeaders = buildFormColumns(
+			ranges,
+			DEFAULT_ATTACKING_METRICS,
+			undefined,
+			{ goals: false, assists: false },
+			"overview",
+		).map((col) => String(col.header));
+		expect(overviewHeaders).toEqual([
+			"Player",
+			"Pos",
+			"Team",
+			"Price",
+			"Projected xGI",
+			"Projected Mins",
+			"xPts",
+			"xPts (3 GW)",
+			"xPts (5 GW)",
+			"Next 5",
+			"Start %",
+		]);
+
+		const actualsHeaders = buildFormColumns(
+			ranges,
+			DEFAULT_ATTACKING_METRICS,
+			undefined,
+			{ goals: true, assists: false },
+			"actuals",
+		).map((col) => String(col.header));
+		expect(actualsHeaders).toContain("Window Goals");
+		expect(actualsHeaders).toContain("Window Goals +/- xG");
+		expect(actualsHeaders).toContain("Next 5");
+		expect(actualsHeaders).toContain("Mins");
+		expect(actualsHeaders).not.toContain("Window xGI Per 90");
+	});
 });

@@ -15,7 +15,11 @@ import { DashboardHeader } from "./components/DashboardHeader";
 import { DashboardModals } from "./components/DashboardModals";
 import { DataTable } from "./components/DataTable";
 import { ErrorBoundary } from "./components/ErrorBoundary";
-import { FormScatter } from "./components/FormScatter";
+import {
+	FormScatter,
+	readStoredScatterCollapsedPreference,
+	writeStoredScatterCollapsedPreference,
+} from "./components/FormScatter";
 import {
 	PlayerRowActions,
 	playerRowClassName,
@@ -54,6 +58,7 @@ import {
 	DEFAULT_AS_OF_GW,
 	DEFAULT_ATTACKING_METRICS,
 	DEFAULT_CLUB_COLUMNS,
+	DEFAULT_FORM_TABLE_LENS,
 	DEFAULT_FPL_TEAM_ID,
 	DEFAULT_MIN_HIT_RATE,
 	DEFAULT_OWNERSHIP_FILTER,
@@ -68,6 +73,7 @@ import {
 	defaultAttackingThreatFilters,
 	defaultTransferFilters,
 	type FilterPreset,
+	type FormTableLens,
 	isPlayerTab,
 	nailedMinMinutes,
 	type ShortlistablePlayer,
@@ -96,6 +102,9 @@ export default function App() {
 	const { theme, setTheme } = useTheme();
 	const [tablePageSize, setTablePageSize] = useState(25);
 	const [showMoreFilters, setShowMoreFilters] = useState(false);
+	const [isScatterOpen, setIsScatterOpen] = useState(
+		() => !readStoredScatterCollapsedPreference(),
+	);
 	const [promptTeamImport, setPromptTeamImport] = useState(false);
 	const [fplTeamResetKey, setFplTeamResetKey] = useState(0);
 	const fplTeamInputRef = useRef<HTMLInputElement>(null);
@@ -117,6 +126,7 @@ export default function App() {
 		ownershipFilter,
 		showSquadView,
 		replaceElement,
+		formLens,
 		attackingMetrics,
 		actualComparisons,
 		attackingThreatFilters,
@@ -144,6 +154,7 @@ export default function App() {
 		squadBank: setSquadBank,
 		ownershipFilter: setOwnershipFilter,
 		showSquadView: setShowSquadView,
+		formLens: setFormLens,
 		attackingMetrics: setAttackingMetrics,
 		actualComparisons: setActualComparisons,
 		attackingThreatFilters: setAttackingThreatFilters,
@@ -214,6 +225,10 @@ export default function App() {
 			setShowShortlistedOnly(false);
 		}
 	}, [shortlist.length, showShortlistedOnly, setShowShortlistedOnly]);
+
+	useEffect(() => {
+		writeStoredScatterCollapsedPreference(!isScatterOpen);
+	}, [isScatterOpen]);
 
 	useEffect(() => {
 		if (fplTeamId !== null && promptTeamImport) {
@@ -325,6 +340,7 @@ export default function App() {
 		setMinHitRate(DEFAULT_MIN_HIT_RATE);
 		setMinGames(null);
 		setAsOfGw(DEFAULT_AS_OF_GW);
+		setFormLens(DEFAULT_FORM_TABLE_LENS);
 		setAttackingMetrics({ ...DEFAULT_ATTACKING_METRICS });
 		setActualComparisons({ ...DEFAULT_ACTUAL_COMPARISONS });
 		setAttackingThreatFilters(defaultAttackingThreatFilters());
@@ -343,6 +359,7 @@ export default function App() {
 		setMinHitRate,
 		setMinGames,
 		setAsOfGw,
+		setFormLens,
 		setAttackingMetrics,
 		setActualComparisons,
 		setAttackingThreatFilters,
@@ -378,6 +395,9 @@ export default function App() {
 		setTab("form");
 		setAttackingMetrics({ ...DEFAULT_ATTACKING_METRICS });
 		setActualComparisons({ ...DEFAULT_ACTUAL_COMPARISONS });
+		if (formLens === "actuals") {
+			setFormLens(DEFAULT_FORM_TABLE_LENS);
+		}
 		// Start each preset from clean filters so presets never stack, but keep an
 		// active replacement search within its budget.
 		const threats = defaultAttackingThreatFilters();
@@ -453,6 +473,19 @@ export default function App() {
 		},
 		[setShortlist],
 	);
+
+	function handleSelectFormLens(nextLens: FormTableLens) {
+		setFormLens(nextLens);
+		if (nextLens === "actuals") {
+			setActualComparisons((current) =>
+				Object.values(current).some(Boolean)
+					? current
+					: { goals: true, assists: true },
+			);
+		} else if (nextLens === "overview") {
+			setActualComparisons({ ...DEFAULT_ACTUAL_COMPARISONS });
+		}
+	}
 
 	function toggleAttackingMetric(metric: AttackingMetric) {
 		setAttackingMetrics((current) => {
@@ -737,8 +770,6 @@ export default function App() {
 					clubColumnVisibility={clubColumnVisibility}
 					clubColumnCount={clubColumns.length}
 					attackingMetrics={attackingMetrics}
-					enabledAttackingMetricCount={enabledAttackingMetricCount}
-					actualComparisons={actualComparisons}
 					minHitRate={minHitRate}
 					minGames={minGames}
 					windowSize={windowSize}
@@ -765,8 +796,6 @@ export default function App() {
 					onResetClubColumns={() =>
 						setClubColumnGroups({ ...DEFAULT_CLUB_COLUMNS })
 					}
-					onToggleAttackingMetric={toggleAttackingMetric}
-					onToggleActualComparison={toggleActualComparison}
 					onMinHitRateChange={setMinHitRate}
 					onMinGamesChange={setMinGames}
 					onWindowSizeChange={setWindowSize}
@@ -806,6 +835,13 @@ export default function App() {
 
 				{isPlayerTab(tab) ? (
 					<PlayerToolbar
+						tab={tab}
+						isSquadViewActive={isSquadViewActive}
+						formLens={formLens}
+						attackingMetrics={attackingMetrics}
+						enabledAttackingMetricCount={enabledAttackingMetricCount}
+						actualComparisons={actualComparisons}
+						isScatterOpen={isScatterOpen}
 						fplTeamId={fplTeamId}
 						teamImportPending={fplTeamQuery.isPending}
 						teamImportError={teamImportError}
@@ -819,6 +855,10 @@ export default function App() {
 						shortlistCount={shortlist.length}
 						isShortlistViewActive={isShortlistViewActive}
 						shortlistSummary={shortlistSummary}
+						onSelectFormLens={handleSelectFormLens}
+						onToggleAttackingMetric={toggleAttackingMetric}
+						onToggleActualComparison={toggleActualComparison}
+						onToggleScatter={() => setIsScatterOpen((current) => !current)}
 						onSelectOwnershipFilter={(value) => {
 							setOwnershipFilter(value);
 							setShowSquadView(false);
@@ -1029,6 +1069,10 @@ export default function App() {
 										onPlayerClick={openPlayerDetail}
 										ownedElements={ownedElements}
 										shortlist={shortlist}
+										open={isScatterOpen}
+										onOpenChange={setIsScatterOpen}
+										hideCollapsedCard
+										hideInlineCollapseButton
 									/>
 								</div>
 								{renderPlayerTable(visibleFormRows, formColumns)}

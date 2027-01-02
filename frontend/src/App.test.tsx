@@ -136,6 +136,7 @@ test("persists filter changes and player panel state to the URL", async () => {
 	fireEvent.click(
 		screen.getByRole("button", { name: "Add Saka to shortlist" }),
 	);
+	fireEvent.click(screen.getByRole("button", { name: "Deep Rates" }));
 	fireEvent.click(screen.getByLabelText("xA"));
 	fireEvent.click(screen.getByText("DefCon Form"));
 	fireEvent.change(screen.getByLabelText("Min Hit Rate"), {

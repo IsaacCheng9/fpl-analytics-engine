@@ -58,7 +58,7 @@ function parseXptsHorizon(value: string | null): ScatterXptsHorizon {
 
 // Start collapsed so the table is visible on the first screen; only an explicit
 // choice to show the chart keeps it open across visits.
-function readStoredCollapsedPreference(): boolean {
+export function readStoredScatterCollapsedPreference(): boolean {
 	if (typeof window === "undefined") {
 		return true;
 	}
@@ -69,7 +69,7 @@ function readStoredCollapsedPreference(): boolean {
 	}
 }
 
-function writeStoredCollapsedPreference(isCollapsed: boolean) {
+export function writeStoredScatterCollapsedPreference(isCollapsed: boolean) {
 	try {
 		window.localStorage.setItem(COLLAPSED_STORAGE_KEY, String(isCollapsed));
 	} catch {
@@ -123,23 +123,43 @@ export const FormScatter = memo(function FormScatter({
 	onPlayerClick,
 	ownedElements = EMPTY_OWNED_ELEMENTS,
 	shortlist = EMPTY_SHORTLIST,
+	open,
+	onOpenChange,
+	hideCollapsedCard = false,
+	hideInlineCollapseButton = false,
 }: {
 	players: FormPlayer[];
 	onPlayerClick?: (element: number) => void;
 	ownedElements?: ReadonlySet<number>;
 	shortlist?: readonly number[];
+	open?: boolean;
+	onOpenChange?: (nextOpen: boolean) => void;
+	hideCollapsedCard?: boolean;
+	hideInlineCollapseButton?: boolean;
 }) {
-	const [isCollapsed, setIsCollapsed] = useState(readStoredCollapsedPreference);
+	const [localCollapsed, setLocalCollapsed] = useState(
+		readStoredScatterCollapsedPreference,
+	);
+	const isControlled = open !== undefined;
+	const isCollapsed = isControlled ? !open : localCollapsed;
 	const [mode, setMode] = useState<ScatterMode>(readStoredModePreference);
 	const [xptsHorizon, setXptsHorizon] = useState<ScatterXptsHorizon>(
 		readStoredXptsHorizon,
 	);
 	const [colourBy, setColourBy] = useState<ScatterColourBy>("position");
-	const handleCollapse = useCallback(() => setIsCollapsed(true), []);
+	const handleCollapse = useCallback(() => {
+		if (isControlled) {
+			onOpenChange?.(false);
+		} else {
+			setLocalCollapsed(true);
+		}
+	}, [isControlled, onOpenChange]);
 
 	useEffect(() => {
-		writeStoredCollapsedPreference(isCollapsed);
-	}, [isCollapsed]);
+		if (!isControlled) {
+			writeStoredScatterCollapsedPreference(localCollapsed);
+		}
+	}, [isControlled, localCollapsed]);
 
 	useEffect(() => {
 		writeStoredModePreference(mode);
@@ -152,6 +172,9 @@ export const FormScatter = memo(function FormScatter({
 	const title = MODE_TITLES[mode];
 
 	if (isCollapsed) {
+		if (hideCollapsedCard) {
+			return null;
+		}
 		return (
 			<section
 				aria-labelledby="form-scatter-title"
@@ -172,7 +195,13 @@ export const FormScatter = memo(function FormScatter({
 							aria-controls={CHART_BODY_ID}
 							aria-expanded={false}
 							className="rounded-md border border-zinc-200 bg-zinc-50 px-2.5 py-1 font-medium text-xs text-zinc-700 hover:border-zinc-300 hover:bg-white dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-200 dark:hover:border-zinc-600 dark:hover:bg-zinc-800"
-							onClick={() => setIsCollapsed(false)}
+							onClick={() => {
+								if (isControlled) {
+									onOpenChange?.(true);
+								} else {
+									setLocalCollapsed(false);
+								}
+							}}
 						>
 							Show Chart
 						</button>
@@ -188,7 +217,7 @@ export const FormScatter = memo(function FormScatter({
 				fallback={
 					<section
 						aria-labelledby="form-scatter-title"
-						className="mb-4 rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900"
+						className="mb-3 rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900"
 					>
 						<div className="flex flex-wrap items-start justify-between gap-3">
 							<h2
@@ -197,15 +226,17 @@ export const FormScatter = memo(function FormScatter({
 							>
 								{title}
 							</h2>
-							<button
-								type="button"
-								aria-controls={CHART_BODY_ID}
-								aria-expanded={true}
-								className="rounded-md border border-zinc-200 bg-zinc-50 px-2.5 py-1 font-medium text-xs text-zinc-700 hover:border-zinc-300 hover:bg-white dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-200 dark:hover:border-zinc-600 dark:hover:bg-zinc-800"
-								onClick={handleCollapse}
-							>
-								Hide Chart
-							</button>
+							{!hideInlineCollapseButton ? (
+								<button
+									type="button"
+									aria-controls={CHART_BODY_ID}
+									aria-expanded={true}
+									className="rounded-md border border-zinc-200 bg-zinc-50 px-2.5 py-1 font-medium text-xs text-zinc-700 hover:border-zinc-300 hover:bg-white dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-200 dark:hover:border-zinc-600 dark:hover:bg-zinc-800"
+									onClick={handleCollapse}
+								>
+									Hide Chart
+								</button>
+							) : null}
 						</div>
 						<section
 							id={CHART_BODY_ID}
@@ -226,6 +257,7 @@ export const FormScatter = memo(function FormScatter({
 					colourBy={colourBy}
 					onColourByChange={setColourBy}
 					onCollapse={handleCollapse}
+					showCollapseButton={!hideInlineCollapseButton}
 					onPlayerClick={onPlayerClick}
 					ownedElements={ownedElements}
 					shortlist={shortlist}

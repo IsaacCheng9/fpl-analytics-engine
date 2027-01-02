@@ -71,6 +71,7 @@ test("filters attacking form candidates by explicit threat thresholds", async ()
 	});
 	expect(screen.queryByText("Haaland")).not.toBeInTheDocument();
 
+	fireEvent.click(screen.getByRole("button", { name: "Deep Rates" }));
 	fireEvent.click(screen.getByLabelText("xA"));
 	expect(screen.getByLabelText("Min Window xA/90")).toBeInTheDocument();
 	expect(screen.getByLabelText("Min Season xA/90")).toBeInTheDocument();
@@ -641,51 +642,63 @@ test("resets actual comparison toggles on Clear Active Filters, chip clear, and 
 	render(withProviders(<App />));
 	await screen.findByText("Haaland");
 
-	const goalsToggle = screen.getByLabelText("Goals vs xG");
-	const assistsToggle = screen.getByLabelText("Assists vs xA");
-	expect(goalsToggle).not.toBeChecked();
-	expect(assistsToggle).not.toBeChecked();
+	const lensButton = screen.getByRole("button", { name: "Goals vs xG" });
+	expect(lensButton).toHaveAttribute("aria-pressed", "false");
 	expect(
 		screen.queryByRole("button", { name: "Clear Active Filters" }),
 	).not.toBeInTheDocument();
 
-	// Enabling actual comparisons alone activates the filter chip and Clear Active Filters.
-	fireEvent.click(goalsToggle);
-	fireEvent.click(assistsToggle);
+	// Switching to the Goals vs xG lens enables both actual comparison groups.
+	fireEvent.click(lensButton);
+	expect(lensButton).toHaveAttribute("aria-pressed", "true");
+	const goalsToggle = screen.getByLabelText("Goals vs xG");
+	const assistsToggle = screen.getByLabelText("Assists vs xA");
 	expect(goalsToggle).toBeChecked();
 	expect(assistsToggle).toBeChecked();
 	expect(
 		screen.getByRole("button", { name: /Goals vs xG, Assists vs xA/ }),
 	).toBeInTheDocument();
+	expect(new URLSearchParams(window.location.search).get("lens")).toBe(
+		"actuals",
+	);
 	expect(new URLSearchParams(window.location.search).get("form_actuals")).toBe(
 		"goals,assists",
 	);
 
 	fireEvent.click(screen.getByRole("button", { name: "Clear Active Filters" }));
-	expect(goalsToggle).not.toBeChecked();
-	expect(assistsToggle).not.toBeChecked();
+	expect(lensButton).toHaveAttribute("aria-pressed", "false");
+	expect(screen.getByRole("button", { name: "Overview" })).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
 	expect(
 		screen.queryByRole("button", { name: "Clear Active Filters" }),
 	).not.toBeInTheDocument();
+	expect(new URLSearchParams(window.location.search).get("lens")).toBeNull();
 	expect(
 		new URLSearchParams(window.location.search).get("form_actuals"),
 	).toBeNull();
 
-	// Clicking the active filter chip directly also resets actual comparisons.
-	fireEvent.click(goalsToggle);
-	expect(goalsToggle).toBeChecked();
-	fireEvent.click(screen.getByRole("button", { name: /Goals vs xG/ }));
-	expect(goalsToggle).not.toBeChecked();
+	// Clicking the active filter chip directly also resets actual comparisons and returns to Overview.
+	fireEvent.click(lensButton);
+	fireEvent.click(screen.getByLabelText("Assists vs xA"));
+	expect(screen.getByLabelText("Goals vs xG")).toBeChecked();
+	expect(screen.getByLabelText("Assists vs xA")).not.toBeChecked();
+	fireEvent.click(screen.getByRole("button", { name: /Clear Goals vs xG/ }));
+	expect(screen.getByRole("button", { name: "Overview" })).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
 
-	// Applying a filter preset also resets both actual comparison checkboxes.
-	fireEvent.click(goalsToggle);
-	fireEvent.click(assistsToggle);
-	expect(goalsToggle).toBeChecked();
-	expect(assistsToggle).toBeChecked();
-	openMoreFilters();
+	// Applying a filter preset also resets actual comparisons and exits the actuals lens.
+	fireEvent.click(lensButton);
+	expect(screen.getByLabelText("Goals vs xG")).toBeChecked();
+	expect(screen.getByLabelText("Assists vs xA")).toBeChecked();
 	fireEvent.click(screen.getByRole("button", { name: "Value Attack" }));
-	expect(goalsToggle).not.toBeChecked();
-	expect(assistsToggle).not.toBeChecked();
+	expect(screen.getByRole("button", { name: "Overview" })).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
 	expect(
 		new URLSearchParams(window.location.search).get("form_actuals"),
 	).toBeNull();

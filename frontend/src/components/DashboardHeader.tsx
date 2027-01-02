@@ -61,7 +61,7 @@ export function DashboardHeader({
 		}`;
 
 	return (
-		<header className="mb-3 border-zinc-200 border-b pb-2.5 dark:border-zinc-800">
+		<header className="mb-2 border-zinc-200 border-b pb-2 dark:border-zinc-800">
 			<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
 				<div className="flex shrink-0 items-center gap-1.5">
 					<h1 className="whitespace-nowrap font-semibold text-base tracking-tight sm:text-lg">

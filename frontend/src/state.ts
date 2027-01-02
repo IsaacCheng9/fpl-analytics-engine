@@ -1,6 +1,7 @@
 import type { FormPlayer, Position, UpcomingFixture } from "./api";
 
 export type Tab = "form" | "defcon" | "defconProb" | "clubs" | "evidence";
+export type FormTableLens = "overview" | "rates" | "actuals";
 export type AttackingMetric = "xg" | "xa" | "xgi";
 export type AttackingMetricVisibility = Record<AttackingMetric, boolean>;
 export type ActualComparison = "goals" | "assists";
@@ -98,6 +99,12 @@ export const POSITIONS: Position[] = ["GK", "DEF", "MID", "FWD"];
 export const WINDOW_MIN = 2;
 export const WINDOW_MAX = 20;
 export const DEFAULT_TAB: Tab = "form";
+export const DEFAULT_FORM_TABLE_LENS: FormTableLens = "overview";
+export const FORM_TABLE_LENSES: Array<{ id: FormTableLens; label: string }> = [
+	{ id: "overview", label: "Overview" },
+	{ id: "rates", label: "Deep Rates" },
+	{ id: "actuals", label: "Goals vs xG" },
+];
 export const DEFAULT_PLAYER_SEARCH = "";
 export const DEFAULT_TEAM_FILTER = "";
 // Upper bounds for the automatic window, min-minutes and min-games defaults,

@@ -284,6 +284,30 @@ describe("actual comparison visibility", () => {
 			goals: false,
 			assists: true,
 		});
+		expect(readUrlState().formLens).toBe("actuals");
+
+		window.history.replaceState(null, "", "/?actual=goals");
+		expect(readUrlState().actualComparisons).toEqual({
+			goals: true,
+			assists: false,
+		});
+		expect(readUrlState().formLens).toBe("actuals");
+
+		window.history.replaceState(null, "", "/?metrics=xgi,xg,xa");
+		expect(readUrlState().formLens).toBe("rates");
+
+		window.history.replaceState(null, "", "/?lens=actuals");
+		expect(readUrlState().formLens).toBe("actuals");
+		expect(readUrlState().actualComparisons).toEqual({
+			goals: true,
+			assists: true,
+		});
+
+		writeUrlState({ ...DEFAULT_URL_STATE, formLens: "rates" });
+		expect(new URLSearchParams(window.location.search).get("lens")).toBe(
+			"rates",
+		);
+		expect(readUrlState().formLens).toBe("rates");
 	});
 });
 

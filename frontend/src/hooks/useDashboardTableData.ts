@@ -87,6 +87,7 @@ export function useDashboardTableData(
 		position,
 		minHitRate,
 		ownershipFilter,
+		formLens,
 		attackingMetrics,
 		actualComparisons,
 		attackingThreatFilters,
@@ -129,12 +130,14 @@ export function useDashboardTableData(
 				attackingMetrics,
 				historicalReplacementPriceByElement,
 				actualComparisons,
+				formLens,
 			),
 		[
 			formHeatRows,
 			attackingMetrics,
 			historicalReplacementPriceByElement,
 			actualComparisons,
+			formLens,
 		],
 	);
 	const defconColumns = useMemo(

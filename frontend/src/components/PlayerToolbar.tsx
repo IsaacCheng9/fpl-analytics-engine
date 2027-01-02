@@ -1,9 +1,30 @@
+import { ChartScatter } from "lucide-react";
 import { normaliseActiveChip } from "../lib/fplChip";
 import { describePicksProvenance } from "../lib/picksProvenance";
-import type { OwnershipFilter } from "../state";
+import {
+	ACTUAL_COMPARISON_LABELS,
+	ACTUAL_COMPARISONS,
+	type ActualComparison,
+	type ActualComparisonVisibility,
+	ATTACKING_METRIC_LABELS,
+	ATTACKING_METRICS,
+	type AttackingMetric,
+	type AttackingMetricVisibility,
+	FORM_TABLE_LENSES,
+	type FormTableLens,
+	type OwnershipFilter,
+	type Tab,
+} from "../state";
 import { InfoTooltip } from "./InfoTooltip";
 
 export function PlayerToolbar({
+	tab,
+	isSquadViewActive,
+	formLens,
+	attackingMetrics,
+	enabledAttackingMetricCount,
+	actualComparisons,
+	isScatterOpen,
 	fplTeamId,
 	teamImportPending,
 	teamImportError,
@@ -17,12 +38,23 @@ export function PlayerToolbar({
 	shortlistCount,
 	isShortlistViewActive,
 	shortlistSummary,
+	onSelectFormLens,
+	onToggleAttackingMetric,
+	onToggleActualComparison,
+	onToggleScatter,
 	onSelectOwnershipFilter,
 	onOpenCompare,
 	onToggleShortlistView,
 	onExitShortlistView,
 	onClearShortlist,
 }: {
+	tab: Tab;
+	isSquadViewActive: boolean;
+	formLens: FormTableLens;
+	attackingMetrics: AttackingMetricVisibility;
+	enabledAttackingMetricCount: number;
+	actualComparisons: ActualComparisonVisibility;
+	isScatterOpen: boolean;
 	fplTeamId: number | null;
 	teamImportPending: boolean;
 	teamImportError: boolean;
@@ -37,6 +69,10 @@ export function PlayerToolbar({
 	shortlistCount: number;
 	isShortlistViewActive: boolean;
 	shortlistSummary: string;
+	onSelectFormLens: (lens: FormTableLens) => void;
+	onToggleAttackingMetric: (metric: AttackingMetric) => void;
+	onToggleActualComparison: (comparison: ActualComparison) => void;
+	onToggleScatter: () => void;
 	onSelectOwnershipFilter: (value: OwnershipFilter) => void;
 	onOpenCompare: () => void;
 	onToggleShortlistView: () => void;
@@ -59,11 +95,95 @@ export function PlayerToolbar({
 		autosubsReverted,
 		picksGw,
 	);
+	const showFormLensControls = tab === "form" && !isSquadViewActive;
 
 	return (
 		<>
 			<div className="mb-2 flex flex-wrap items-center justify-between gap-2">
 				<div className="flex flex-wrap items-center gap-2">
+					{showFormLensControls ? (
+						<>
+							<fieldset className="inline-flex min-w-0 rounded-md border border-zinc-200 bg-white p-0.5 dark:border-zinc-800 dark:bg-zinc-900">
+								<legend className="sr-only">Table Lens</legend>
+								{FORM_TABLE_LENSES.map((lens) => (
+									<button
+										key={lens.id}
+										type="button"
+										aria-pressed={formLens === lens.id}
+										className={`cursor-pointer rounded px-2.5 py-1 font-medium text-xs transition-colors ${
+											formLens === lens.id
+												? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+												: "text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+										}`}
+										onClick={() => onSelectFormLens(lens.id)}
+									>
+										{lens.label}
+									</button>
+								))}
+							</fieldset>
+
+							{formLens === "rates" ? (
+								<div className="inline-flex flex-wrap items-center gap-3 rounded-md border border-zinc-200 bg-white px-2.5 py-1 dark:border-zinc-800 dark:bg-zinc-900">
+									{ATTACKING_METRICS.map((metric) => (
+										<label
+											key={metric}
+											className="flex cursor-pointer items-center gap-1 text-xs text-zinc-800 dark:text-zinc-200"
+										>
+											<input
+												type="checkbox"
+												className="accent-blue-600 dark:accent-blue-400"
+												checked={attackingMetrics[metric]}
+												disabled={
+													attackingMetrics[metric] &&
+													enabledAttackingMetricCount === 1
+												}
+												onChange={() => onToggleAttackingMetric(metric)}
+											/>
+											{ATTACKING_METRIC_LABELS[metric]}
+										</label>
+									))}
+								</div>
+							) : null}
+
+							{formLens === "actuals" ? (
+								<div className="inline-flex flex-wrap items-center gap-3 rounded-md border border-zinc-200 bg-white px-2.5 py-1 dark:border-zinc-800 dark:bg-zinc-900">
+									{ACTUAL_COMPARISONS.map((comparison) => (
+										<label
+											key={comparison}
+											className="flex cursor-pointer items-center gap-1 text-xs text-zinc-800 dark:text-zinc-200"
+										>
+											<input
+												type="checkbox"
+												className="accent-blue-600 dark:accent-blue-400"
+												checked={actualComparisons[comparison]}
+												onChange={() => onToggleActualComparison(comparison)}
+											/>
+											{ACTUAL_COMPARISON_LABELS[comparison]}
+										</label>
+									))}
+								</div>
+							) : null}
+
+							{/* A 200-point scatter is unreadable at phone widths. */}
+							<button
+								type="button"
+								aria-controls="form-scatter-chart"
+								aria-expanded={isScatterOpen}
+								className={`hidden cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 font-medium text-xs transition-colors sm:inline-flex ${
+									isScatterOpen
+										? "border-zinc-900 bg-zinc-900 text-white hover:bg-zinc-800 dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+										: "border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+								}`}
+								onClick={onToggleScatter}
+							>
+								<ChartScatter size={14} strokeWidth={1.75} aria-hidden="true" />
+								<span>{isScatterOpen ? "Hide Chart" : "Show Chart"}</span>
+							</button>
+						</>
+					) : null}
+				</div>
+
+				<div className="ml-auto flex flex-wrap items-center gap-2">
 					{fplTeamId !== null &&
 					!teamImportError &&
 					!teamImportPending &&
@@ -121,9 +241,6 @@ export function PlayerToolbar({
 							))}
 						</fieldset>
 					) : null}
-				</div>
-
-				<div className="ml-auto flex flex-wrap items-center gap-2">
 					<button
 						type="button"
 						aria-pressed={isShortlistViewActive}

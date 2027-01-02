@@ -2,12 +2,6 @@ import { SlidersHorizontal } from "lucide-react";
 import { type RefObject, useState } from "react";
 import type { Position } from "../api";
 import {
-	ACTUAL_COMPARISON_LABELS,
-	ACTUAL_COMPARISONS,
-	type ActualComparison,
-	type ActualComparisonVisibility,
-	ATTACKING_METRIC_LABELS,
-	ATTACKING_METRICS,
 	type AttackingMetric,
 	type AttackingMetricVisibility,
 	type AttackingThreatFilters,
@@ -38,8 +32,6 @@ export function DashboardFilterBar({
 	clubColumnVisibility,
 	clubColumnCount,
 	attackingMetrics,
-	enabledAttackingMetricCount,
-	actualComparisons,
 	minHitRate,
 	minGames,
 	windowSize,
@@ -64,8 +56,6 @@ export function DashboardFilterBar({
 	onTeamFilterChange,
 	onToggleClubColumnGroup,
 	onResetClubColumns,
-	onToggleAttackingMetric,
-	onToggleActualComparison,
 	onMinHitRateChange,
 	onMinGamesChange,
 	onWindowSizeChange,
@@ -88,8 +78,6 @@ export function DashboardFilterBar({
 	clubColumnVisibility: ClubColumnVisibility;
 	clubColumnCount: number;
 	attackingMetrics: AttackingMetricVisibility;
-	enabledAttackingMetricCount: number;
-	actualComparisons: ActualComparisonVisibility;
 	minHitRate: number;
 	minGames: number;
 	windowSize: number;
@@ -114,8 +102,6 @@ export function DashboardFilterBar({
 	onTeamFilterChange: (value: string) => void;
 	onToggleClubColumnGroup: (group: ClubColumnGroup) => void;
 	onResetClubColumns: () => void;
-	onToggleAttackingMetric: (metric: AttackingMetric) => void;
-	onToggleActualComparison: (comparison: ActualComparison) => void;
 	onMinHitRateChange: (value: number) => void;
 	onMinGamesChange: (value: number | null) => void;
 	onWindowSizeChange: (value: number | null) => void;
@@ -160,7 +146,7 @@ export function DashboardFilterBar({
 
 	return (
 		<div
-			className={`mb-2.5 rounded-lg border border-zinc-200 bg-white px-3 py-2.5 dark:border-zinc-800 dark:bg-zinc-900 ${
+			className={`mb-2 rounded-lg border border-zinc-200 bg-white px-3 py-2 dark:border-zinc-800 dark:bg-zinc-900 ${
 				tab === "evidence" ? "hidden" : ""
 			}`}
 		>
@@ -221,46 +207,6 @@ export function DashboardFilterBar({
 						onToggle={onToggleClubColumnGroup}
 						onReset={onResetClubColumns}
 					/>
-				)}
-
-				{tab === "form" && (
-					<div className={labelClass}>
-						<span>Metrics</span>
-						<div className="mt-1 flex min-h-[34px] flex-wrap items-center gap-x-4 gap-y-1.5">
-							{ATTACKING_METRICS.map((metric) => (
-								<label
-									key={metric}
-									className="flex items-center gap-1 text-xs text-zinc-900 dark:text-zinc-100"
-								>
-									<input
-										type="checkbox"
-										className="accent-blue-600 dark:accent-blue-400"
-										checked={attackingMetrics[metric]}
-										disabled={
-											attackingMetrics[metric] &&
-											enabledAttackingMetricCount === 1
-										}
-										onChange={() => onToggleAttackingMetric(metric)}
-									/>
-									{ATTACKING_METRIC_LABELS[metric]}
-								</label>
-							))}
-							{ACTUAL_COMPARISONS.map((comparison) => (
-								<label
-									key={comparison}
-									className="flex items-center gap-1 text-xs text-zinc-900 dark:text-zinc-100"
-								>
-									<input
-										type="checkbox"
-										className="accent-blue-600 dark:accent-blue-400"
-										checked={actualComparisons[comparison]}
-										onChange={() => onToggleActualComparison(comparison)}
-									/>
-									{ACTUAL_COMPARISON_LABELS[comparison]}
-								</label>
-							))}
-						</div>
-					</div>
 				)}
 
 				{tab === "defcon" && (
@@ -407,7 +353,7 @@ export function DashboardFilterBar({
 				) : null}
 			</div>
 			{tab === "form" ? (
-				<div className="mt-2 flex flex-wrap items-center gap-1.5 border-zinc-100 border-t pt-2 dark:border-zinc-800">
+				<div className="mt-1.5 flex flex-wrap items-center gap-1.5 border-zinc-100 border-t pt-1.5 dark:border-zinc-800">
 					<span className="mr-1 font-medium text-xs text-zinc-500 dark:text-zinc-400">
 						Presets
 					</span>

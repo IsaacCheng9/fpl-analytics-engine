@@ -113,7 +113,7 @@ export function FixtureStrip({
 							<li key={gw} aria-label={fallbackTitle}>
 								<span
 									title={fallbackTitle}
-									className="inline-flex min-w-[3.75rem] items-center justify-center whitespace-nowrap rounded border border-zinc-300 bg-zinc-100 px-1.5 py-0.5 font-medium text-[11px] leading-tight text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
+									className="inline-flex min-w-[3.25rem] items-center justify-center whitespace-nowrap rounded border border-zinc-300 bg-zinc-100 px-1.5 py-0.5 font-medium text-[11px] leading-tight text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300"
 								>
 									TBD
 								</span>
@@ -125,7 +125,7 @@ export function FixtureStrip({
 						<li key={gw} aria-label={blankTitle}>
 							<span
 								title={blankTitle}
-								className="inline-flex min-w-[3.75rem] items-center justify-center rounded border border-dashed border-zinc-200 bg-zinc-50 px-1.5 py-0.5 font-medium text-[11px] leading-tight text-zinc-400 dark:border-zinc-700 dark:bg-zinc-800/60 dark:text-zinc-400"
+								className="inline-flex min-w-[3.25rem] items-center justify-center rounded border border-dashed border-zinc-200 bg-zinc-50 px-1.5 py-0.5 font-medium text-[11px] leading-tight text-zinc-400 dark:border-zinc-700 dark:bg-zinc-800/60 dark:text-zinc-400"
 							>
 								BGW
 							</span>
@@ -140,7 +140,7 @@ export function FixtureStrip({
 						<li key={gw} aria-label={label}>
 							<span
 								title={label}
-								className={`inline-flex min-w-[3.75rem] items-center justify-center whitespace-nowrap rounded border px-1.5 py-0.5 font-medium text-[11px] leading-tight ${fdrPillClass(fixture.fdr)}`}
+								className={`inline-flex min-w-[3.25rem] items-center justify-center whitespace-nowrap rounded border px-1.5 py-0.5 font-medium text-[11px] leading-tight ${fdrPillClass(fixture.fdr)}`}
 							>
 								{formatFixtureShort(fixture)}
 							</span>

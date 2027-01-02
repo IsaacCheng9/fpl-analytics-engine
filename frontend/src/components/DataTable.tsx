@@ -107,14 +107,14 @@ function PaginationControls<T>({
 			ref={ref}
 			tabIndex={-1}
 			aria-label={`Table Pagination (${position === "top" ? "Top" : "Bottom"})`}
-			className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-3 py-2 text-sm text-zinc-600 focus:outline-none dark:text-zinc-400"
+			className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-3 py-1.5 text-sm text-zinc-600 focus:outline-none dark:text-zinc-400"
 		>
 			<div className="flex flex-wrap items-center gap-x-5 gap-y-2">
 				<div className="flex items-center gap-2">
 					<label htmlFor={id}>Rows Per Page</label>
 					<select
 						id={id}
-						className="h-8 rounded-md border border-zinc-300 bg-white px-2 text-zinc-900 focus-visible:outline-2 focus-visible:outline-zinc-600 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:focus-visible:outline-zinc-400"
+						className="h-7 rounded-md border border-zinc-300 bg-white px-2 text-xs text-zinc-900 focus-visible:outline-2 focus-visible:outline-zinc-600 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:focus-visible:outline-zinc-400"
 						value={pageSize === ALL_ROWS ? "all" : pageSize}
 						onChange={(event) => {
 							const size =
@@ -159,7 +159,7 @@ function PaginationControls<T>({
 								onClick();
 								onNavigate?.();
 							}}
-							className="flex size-8 shrink-0 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-zinc-600 disabled:cursor-not-allowed disabled:text-zinc-300 disabled:hover:bg-white dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800 dark:focus-visible:outline-zinc-400 dark:disabled:text-zinc-600 dark:disabled:hover:bg-zinc-900"
+							className="flex size-7 shrink-0 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100 focus-visible:outline-2 focus-visible:outline-zinc-600 disabled:cursor-not-allowed disabled:text-zinc-300 disabled:hover:bg-white dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800 dark:focus-visible:outline-zinc-400 dark:disabled:text-zinc-600 dark:disabled:hover:bg-zinc-900"
 						>
 							<Icon size={16} aria-hidden="true" />
 						</button>
@@ -290,10 +290,10 @@ function DataTableInner<T>({
 		width: `${actionColumnWidth}px`,
 		minWidth: `${actionColumnWidth}px`,
 	};
-	const stickyColumnWidths = [216, 64, 128, 80];
-	const cellPadding = "px-2.5 py-2";
+	const stickyColumnWidths = [216, 52, 112, 68];
+	const cellPadding = "px-2 py-1.5";
 	const headerContentClass =
-		"flex max-w-28 min-w-0 items-center gap-1 whitespace-normal leading-tight";
+		"flex max-w-[5.25rem] min-w-0 items-center gap-0.5 whitespace-normal leading-tight";
 
 	function stickyLeft(columnIndex: number): number {
 		return (
@@ -382,7 +382,7 @@ function DataTableInner<T>({
 												{canSort ? (
 													<button
 														type="button"
-														className={`group/sort flex min-w-0 cursor-pointer select-none items-center gap-1 hover:text-zinc-900 dark:hover:text-zinc-100 ${numeric ? "text-right" : "text-left"}`}
+														className={`group/sort flex min-w-0 cursor-pointer select-none items-center gap-0.5 hover:text-zinc-900 dark:hover:text-zinc-100 ${numeric ? "text-right" : "text-left"}`}
 														onClick={header.column.getToggleSortingHandler()}
 													>
 														<span className="min-w-0 break-words whitespace-normal">
@@ -393,24 +393,24 @@ function DataTableInner<T>({
 														</span>
 														{sorted === "asc" ? (
 															<ArrowUp
-																size={14}
+																size={13}
 																strokeWidth={1.75}
 																aria-hidden="true"
 																className="shrink-0 text-zinc-700 dark:text-zinc-200"
 															/>
 														) : sorted === "desc" ? (
 															<ArrowDown
-																size={14}
+																size={13}
 																strokeWidth={1.75}
 																aria-hidden="true"
 																className="shrink-0 text-zinc-700 dark:text-zinc-200"
 															/>
 														) : (
 															<ArrowUpDown
-																size={14}
+																size={13}
 																strokeWidth={1.75}
 																aria-hidden="true"
-																className="shrink-0 text-zinc-400 opacity-0 transition-opacity group-hover/sort:opacity-70 group-focus-visible/sort:opacity-70 dark:text-zinc-500"
+																className="w-0 shrink-0 overflow-hidden text-zinc-400 opacity-0 transition-all group-hover/sort:w-3.5 group-hover/sort:opacity-70 group-focus-visible/sort:w-3.5 group-focus-visible/sort:opacity-70 dark:text-zinc-500"
 															/>
 														)}
 													</button>

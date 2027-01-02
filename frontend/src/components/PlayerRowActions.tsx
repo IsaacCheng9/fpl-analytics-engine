@@ -69,7 +69,7 @@ export function PlayerRowActions({
 					: `Add ${row.web_name} to shortlist`
 			}
 			title={isShortlisted ? "Remove from shortlist" : "Add to shortlist"}
-			className={`flex h-7 w-7 items-center justify-center rounded-md border text-base leading-none ${
+			className={`flex h-6 w-6 items-center justify-center rounded-md border text-sm leading-none ${
 				isShortlisted
 					? "border-amber-300 bg-amber-100 text-amber-700 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-300"
 					: "border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"

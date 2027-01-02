@@ -114,6 +114,7 @@ test("sorts players without window minutes last on a signed column", async () =>
 			.getAllByRole("row")
 			.slice(1)
 			.map((row) => within(row).queryAllByRole("cell")[1]?.textContent);
+	fireEvent.click(screen.getByRole("button", { name: "Deep Rates" }));
 	const deltaHeader = screen.getByText("Delta xGI Per 90");
 	fireEvent.click(deltaHeader);
 	await waitFor(() => {
@@ -130,6 +131,19 @@ test("toggles attacking form metric columns", async () => {
 	await waitFor(() => {
 		expect(screen.getByText("Mbeumo")).toBeInTheDocument();
 	});
+
+	// Default Overview lens surfaces high-signal columns including Next 5 and Start %.
+	expect(screen.getByRole("button", { name: "Overview" })).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	expect(screen.getAllByRole("columnheader")).toHaveLength(12);
+	expect(screen.getByText("Next 5")).toBeInTheDocument();
+	expect(screen.getByText("Start %")).toBeInTheDocument();
+	expect(screen.queryByText("Window xGI Per 90")).not.toBeInTheDocument();
+
+	// Switching to Deep Rates unlocks the full rate columns and metric checkboxes.
+	fireEvent.click(screen.getByRole("button", { name: "Deep Rates" }));
 
 	expect(screen.getByText("Window xG Per 90")).toBeInTheDocument();
 	expect(screen.queryByText("Window xA Per 90")).not.toBeInTheDocument();
@@ -735,6 +749,9 @@ test.each([
 	const table = await screen.findByRole("table");
 	expect(within(table).getByText("Saka")).toBeInTheDocument();
 	expect(within(table).queryByText("Cameo")).not.toBeInTheDocument();
+	if (tab === "form") {
+		fireEvent.click(screen.getByRole("button", { name: "Deep Rates" }));
+	}
 
 	const shadeOfSaka = () => {
 		const currentTable = screen.getByRole("table");
@@ -812,6 +829,7 @@ test("shades FDR on its fixed scale without a league-wide range", async () => {
 	await waitFor(() => {
 		expect(within(table).getByText("Mbeumo")).toBeInTheDocument();
 	});
+	fireEvent.click(screen.getByRole("button", { name: "Deep Rates" }));
 	const headers = within(table).getAllByRole("columnheader");
 	const fdrIndex = headers.findIndex((cell) =>
 		cell.textContent?.includes("FDR (Next 5)"),

@@ -251,6 +251,75 @@ export function buildPlayerIdentityColumns<
 	];
 }
 
+export function buildPlayerNextFixturesColumn<
+	T extends TransferFilterRow,
+>(): ColumnDef<T> {
+	return {
+		id: "next_fixtures",
+		accessorKey: "next_fixtures",
+		enableSorting: false,
+		header: "Next 5",
+		cell: ({ row }) => (
+			<FixtureStrip
+				fixtures={row.original.next_fixtures ?? []}
+				startGw={
+					row.original.as_of_gw != null ? row.original.as_of_gw + 1 : undefined
+				}
+			/>
+		),
+		meta: {
+			tooltip:
+				"Upcoming 5-gameweek fixture run, colour-coded by fixture difficulty",
+		},
+	};
+}
+
+export function buildPlayerPlayingTimeColumns<T extends PlayerTrailingRow>(
+	windowLabel: "window" | "recent window" = "window",
+): ColumnDef<T>[] {
+	return [
+		{
+			...nullableNumericColumn<T, "window_minutes">("window_minutes"),
+			header: "Mins",
+			cell: heatCell<T>({
+				format: (v) => fmtNum(v, 0),
+			}),
+			meta: {
+				tooltip: `Total minutes played across the ${windowLabel}`,
+				numeric: true,
+			},
+		},
+		{
+			...nullableNumericColumn<T, "window_mins_per_appearance">(
+				"window_mins_per_appearance",
+			),
+			header: "Mins Per App",
+			cell: heatCell<T>({
+				format: (v) => fmtNum(v, 0),
+			}),
+			meta: {
+				tooltip: `Average minutes per appearance in the ${windowLabel}; 0-minute games are excluded`,
+				numeric: true,
+			},
+		},
+		buildPlayerStartRateColumn<T>(windowLabel),
+	];
+}
+
+export function buildPlayerStartRateColumn<T extends PlayerTrailingRow>(
+	windowLabel: "window" | "recent window" = "window",
+): ColumnDef<T> {
+	return {
+		...nullableNumericColumn<T, "window_start_rate">("window_start_rate"),
+		header: "Start %",
+		cell: heatCell<T>({ format: fmtPct }),
+		meta: {
+			tooltip: `Share of ${windowLabel} games the player started`,
+			numeric: true,
+		},
+	};
+}
+
 // Fixture and ownership context follows each table's signal columns.
 function buildPlayerContextColumns<
 	T extends TransferFilterRow,
@@ -268,26 +337,7 @@ function buildPlayerContextColumns<
 					"Average fixture difficulty over the next 5 gameweeks; lower is easier",
 			}),
 		},
-		{
-			id: "next_fixtures",
-			accessorKey: "next_fixtures",
-			enableSorting: false,
-			header: "Next 5",
-			cell: ({ row }) => (
-				<FixtureStrip
-					fixtures={row.original.next_fixtures ?? []}
-					startGw={
-						row.original.as_of_gw != null
-							? row.original.as_of_gw + 1
-							: undefined
-					}
-				/>
-			),
-			meta: {
-				tooltip:
-					"Upcoming 5-gameweek fixture run, colour-coded by fixture difficulty",
-			},
-		},
+		buildPlayerNextFixturesColumn<T>(),
 		{
 			...nullableNumericColumn<T, "current_ownership">("current_ownership"),
 			header: "Owned %",
@@ -326,38 +376,6 @@ export function buildPlayerTrailingColumns<T extends PlayerTrailingRow>(
 			),
 		},
 		...buildPlayerContextColumns<T>(),
-		{
-			...nullableNumericColumn<T, "window_minutes">("window_minutes"),
-			header: "Mins",
-			cell: heatCell<T>({
-				format: (v) => fmtNum(v, 0),
-			}),
-			meta: {
-				tooltip: `Total minutes played across the ${windowLabel}`,
-				numeric: true,
-			},
-		},
-		{
-			...nullableNumericColumn<T, "window_mins_per_appearance">(
-				"window_mins_per_appearance",
-			),
-			header: "Mins Per App",
-			cell: heatCell<T>({
-				format: (v) => fmtNum(v, 0),
-			}),
-			meta: {
-				tooltip: `Average minutes per appearance in the ${windowLabel}; 0-minute games are excluded`,
-				numeric: true,
-			},
-		},
-		{
-			...nullableNumericColumn<T, "window_start_rate">("window_start_rate"),
-			header: "Start %",
-			cell: heatCell<T>({ format: fmtPct }),
-			meta: {
-				tooltip: `Share of ${windowLabel} games the player started`,
-				numeric: true,
-			},
-		},
+		...buildPlayerPlayingTimeColumns<T>(windowLabel),
 	];
 }
