@@ -3012,33 +3012,46 @@ def test_default_snapshot_caches_defcon_probabilities_without_changing_them(
     monkeypatch.setattr(api.fpl_client, "get_fpl_bootstrap_live", offline_bootstrap)
     api._cached_defcon_probabilities.cache_clear()
     fits: list[tuple[int, int]] = []
+    captured: dict[tuple[int, int], pl.DataFrame] = {}
     original = defcon.calibrated_defcon_count_probabilities
-
-    def record_fit(history, as_of_gw, *, min_minutes, **kwargs):
-        fits.append((as_of_gw, min_minutes))
-        return original(history, as_of_gw, min_minutes=min_minutes, **kwargs)
-
-    def reject_binary(*args, **kwargs):
-        raise AssertionError("The live endpoint must not fit the binary model")
 
     season = api._current_season()
     history = api._load_history()
+    all_seasons = api._load_all_seasons()
     latest = api._latest_gw(history)
-    venues = (
+    expected_venues = (
         history.select("element")
         .unique()
         .join(pl.DataFrame({"was_home": [True, False, None]}), how="cross")
     )
-    expected = {
-        (gw, minutes): original(
-            history,
-            gw,
-            min_minutes=minutes,
-            prior=api._prior_defcon(api._load_all_seasons(), season, minutes),
-            venues=venues,
+
+    def record_fit(hist, as_of_gw, *, min_minutes, **kwargs):
+        assert kwargs.get("include_binary") is False
+        expected_prior = api._prior_defcon(all_seasons, season, min_minutes)
+        if expected_prior is None:
+            assert kwargs.get("prior") is None
+        else:
+            assert_frame_equal(
+                kwargs["prior"],
+                expected_prior,
+                check_row_order=False,
+                check_exact=False,
+                rel_tol=1e-12,
+                abs_tol=1e-12,
+            )
+        assert_frame_equal(
+            kwargs["venues"],
+            expected_venues,
+            check_row_order=False,
         )
-        for gw, minutes in ((latest, 60), (latest - 1, 60), (latest, 0))
-    }
+        fits.append((as_of_gw, min_minutes))
+        fitted = original(hist, as_of_gw, min_minutes=min_minutes, **kwargs)
+        captured[(as_of_gw, min_minutes)] = fitted
+        return fitted
+
+    def reject_binary(*args, **kwargs):
+        raise AssertionError("The live endpoint must not fit the binary model")
+
     monkeypatch.setattr(defcon, "calibrated_defcon_count_probabilities", record_fit)
     monkeypatch.setattr(defcon, "defcon_probabilities", reject_binary)
 
@@ -3065,13 +3078,16 @@ def test_default_snapshot_caches_defcon_probabilities_without_changing_them(
         assert fits == [(latest, 60), (latest - 1, 60), (latest, 0)]
 
     for (gw, minutes), response in zip(
-        expected, (first, previous, any_minutes), strict=True
+        ((latest, 60), (latest - 1, 60), (latest, 0)),
+        (first, previous, any_minutes),
+        strict=True,
     ):
-        full = expected[(gw, minutes)]
+        full = captured[(gw, minutes)]
+        assert "binary_prob" not in full.columns
         # Allow float noise: Polars sums unordered groups in varying order.
         assert_frame_equal(
             api._cached_defcon_probabilities(season, gw, minutes),
-            full.drop("binary_prob"),
+            full,
             check_row_order=False,
             check_exact=False,
             rel_tol=1e-12,
@@ -7036,15 +7052,22 @@ def _build_mid_season_archive(tmp_path: Path, *, max_gw: int = 12) -> Path:
     return tmp_path
 
 
+@pytest.fixture(scope="module")
+def mid_season_gw12_archive(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Build one shared read-only GW1..12 archive for cache tests."""
+    return _build_mid_season_archive(
+        tmp_path_factory.mktemp("mid_season_gw12"), max_gw=12
+    )
+
+
 def test_default_snapshot_caches_expected_points_horizons_with_exact_detail_parity(
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+    mid_season_gw12_archive: Path,
 ) -> None:
     def offline_bootstrap() -> dict:
         raise requests.ConnectionError("offline")
 
-    archive_root = _build_mid_season_archive(tmp_path, max_gw=12)
-    monkeypatch.setattr(api, "DATA_ROOT", archive_root)
+    monkeypatch.setattr(api, "DATA_ROOT", mid_season_gw12_archive)
     monkeypatch.setattr(api.fpl_client, "get_fpl_bootstrap_live", offline_bootstrap)
     api.clear_all_caches()
 
@@ -7172,13 +7195,12 @@ def test_overridden_expected_points_requests_never_touch_data_root(
 
 def test_concurrent_default_snapshot_requests_coalesce_expected_points_cache(
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+    mid_season_gw12_archive: Path,
 ) -> None:
     def offline_bootstrap() -> dict:
         raise requests.ConnectionError("offline")
 
-    archive_root = _build_mid_season_archive(tmp_path, max_gw=12)
-    monkeypatch.setattr(api, "DATA_ROOT", archive_root)
+    monkeypatch.setattr(api, "DATA_ROOT", mid_season_gw12_archive)
     monkeypatch.setattr(api.fpl_client, "get_fpl_bootstrap_live", offline_bootstrap)
     api.clear_all_caches()
 
@@ -7559,13 +7581,12 @@ def test_live_api_applies_injury_filter_with_detail_parity_and_skips_historical(
 
 def test_default_snapshot_cache_separates_live_and_explicit_same_gw(
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+    mid_season_gw12_archive: Path,
 ) -> None:
     def offline_bootstrap() -> dict:
         raise requests.ConnectionError("offline")
 
-    archive_root = _build_mid_season_archive(tmp_path, max_gw=12)
-    monkeypatch.setattr(api, "DATA_ROOT", archive_root)
+    monkeypatch.setattr(api, "DATA_ROOT", mid_season_gw12_archive)
     monkeypatch.setattr(api.fpl_client, "get_fpl_bootstrap_live", offline_bootstrap)
     api.clear_all_caches()
 
@@ -7869,3 +7890,130 @@ def test_default_snapshot_cache_retains_unfiltered_xpts_on_partial_bootstrap(
             )
     finally:
         api.clear_all_caches()
+
+
+def test_tier_a_snapshot_caches_hit_match_uncached_and_bypass_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+    mid_season_gw12_archive: Path,
+) -> None:
+    def offline_bootstrap() -> dict:
+        raise requests.ConnectionError("offline")
+
+    monkeypatch.setattr(api, "DATA_ROOT", mid_season_gw12_archive)
+    monkeypatch.setattr(api.fpl_client, "get_fpl_bootstrap_live", offline_bootstrap)
+    api.clear_all_caches()
+
+    try:
+        events = api._load_events()
+        pinned = _mid_season_clock(events)
+        _pin_api_clock(monkeypatch, pinned)
+        history = api._load_history()
+        all_seasons = api._load_all_seasons()
+        fixtures_data = api._load_fixtures()
+        fixture_snapshots = api._load_fixture_snapshots()
+        player_snapshots = api._load_player_snapshots()
+        teams = api._load_teams()
+        players = api._load_players_snapshot()
+        element = int(history.filter(pl.col("minutes") > 0)["element"][0])
+
+        endpoints = (
+            "/players/form",
+            "/players/defcon",
+            "/players/defcon-probability",
+            "/players/current-context",
+            f"/players/{element}",
+            "/clubs/form",
+        )
+        api.clear_all_caches()
+        cached_payloads: dict[str, object] = {}
+        with TestClient(api.app) as default_client:
+            for path in endpoints:
+                first = default_client.get(path)
+                second = default_client.get(path)
+                assert first.status_code == 200
+                assert second.status_code == 200
+                assert second.json() == first.json()
+                cached_payloads[path] = first.json()
+
+        assert api._cached_form_table.cache_info().misses == 2
+        assert api._cached_form_table.cache_info().hits >= 4
+        assert api._cached_element_codes.cache_info().misses == 1
+        assert api._cached_element_codes.cache_info().hits >= 7
+        assert api._cached_club_form_table.cache_info().misses == 1
+        assert api._cached_club_form_table.cache_info().hits == 1
+
+        api.clear_all_caches()
+        assert api._cached_form_table.cache_info().currsize == 0
+        assert api._cached_element_codes.cache_info().currsize == 0
+        assert api._cached_club_form_table.cache_info().currsize == 0
+
+        # Overriding dependencies must bypass every Tier-A cache while
+        # returning byte-for-byte identical JSON payloads across all endpoints.
+        api.app.dependency_overrides[api.get_history] = lambda: history
+        api.app.dependency_overrides[api.get_all_seasons] = lambda: all_seasons
+        api.app.dependency_overrides[api.get_current_season] = lambda: "2026-27"
+        api.app.dependency_overrides[api.get_fixtures_data] = lambda: fixtures_data
+        api.app.dependency_overrides[api.get_fixture_snapshots] = lambda: (
+            fixture_snapshots
+        )
+        api.app.dependency_overrides[api.get_player_snapshots] = lambda: (
+            player_snapshots
+        )
+        api.app.dependency_overrides[api.get_teams] = lambda: teams
+        api.app.dependency_overrides[api.get_players_snapshot] = lambda: players
+        api.app.dependency_overrides[api.get_events] = lambda: events
+        api.app.dependency_overrides[api.get_current_time] = lambda: pinned
+
+        with TestClient(api.app) as overridden_client:
+            for path in endpoints:
+                response = overridden_client.get(path)
+                assert response.status_code == 200
+                assert response.json() == cached_payloads[path]
+
+        assert api._cached_form_table.cache_info().currsize == 0
+        assert api._cached_element_codes.cache_info().currsize == 0
+        assert api._cached_club_form_table.cache_info().currsize == 0
+        assert api._cached_expected_points_horizons.cache_info().currsize == 0
+        assert api._cached_defcon_probabilities.cache_info().currsize == 0
+    finally:
+        api.app.dependency_overrides.clear()
+        api.clear_all_caches()
+
+
+def test_enriched_column_projection_prunes_unused_and_handles_minimal_parquets(
+    tmp_path: Path,
+) -> None:
+    legacy_dir = tmp_path / "2022-23"
+    legacy_dir.mkdir()
+    pl.DataFrame(
+        {
+            "element": [1],
+            "web_name": ["Saka"],
+            "minutes": [90],
+        }
+    ).write_parquet(legacy_dir / "enriched.parquet")
+
+    modern_dir = tmp_path / "2026-27"
+    modern_dir.mkdir()
+    pl.DataFrame(
+        {
+            "season": ["2026-27"],
+            "element": [1],
+            "web_name": ["Saka"],
+            "minutes": [90],
+            "bps": [32],
+            "ict_index": ["9.4"],
+            "transfers_in": [12000],
+        }
+    ).write_parquet(modern_dir / "enriched.parquet")
+
+    projected_single = data.load_enriched(modern_dir)
+    assert set(projected_single.columns) == {"season", "element", "web_name", "minutes"}
+    assert "bps" not in projected_single.columns
+
+    full_single = data.load_enriched(modern_dir, columns=None)
+    assert {"bps", "ict_index", "transfers_in"} <= set(full_single.columns)
+
+    projected_all = data.load_all_seasons(tmp_path).sort("season")
+    assert set(projected_all.columns) == {"season", "element", "web_name", "minutes"}
+    assert projected_all["season"].to_list() == ["2022-23", "2026-27"]

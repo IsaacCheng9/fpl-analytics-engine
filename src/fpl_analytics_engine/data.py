@@ -1,5 +1,6 @@
 """Load and enrich archived FPL season data for analysis."""
 
+from collections.abc import Sequence
 from pathlib import Path
 
 import polars as pl
@@ -13,6 +14,40 @@ EXPECTED_STAT_COLUMNS = [
     "expected_goal_involvements",
     "expected_goals_conceded",
 ]
+# Columns from enriched.parquet read by analytics and API views.
+ENRICHED_ANALYTICS_COLUMNS: tuple[str, ...] = (
+    "season",
+    "element",
+    "code",
+    "web_name",
+    "position",
+    "team",
+    "team_name",
+    "round",
+    "kickoff_time",
+    "fixture",
+    "opponent_team",
+    "was_home",
+    "team_h",
+    "team_a",
+    "team_h_score",
+    "team_a_score",
+    "minutes",
+    "starts",
+    "total_points",
+    "goals_scored",
+    "assists",
+    "bonus",
+    "saves",
+    "value",
+    "expected_goals",
+    "expected_assists",
+    "expected_goal_involvements",
+    "expected_goals_conceded",
+    "defensive_contribution",
+    "defcon_threshold",
+    "defcon_hit",
+)
 
 
 def season_sort_key(season: str) -> tuple[int, int]:
@@ -336,20 +371,49 @@ def prepare_history(data_dir: Path) -> pl.DataFrame:
     )
 
 
-def load_enriched(data_dir: Path) -> pl.DataFrame:
+def _read_enriched_parquet(
+    path: Path,
+    columns: Sequence[str] | None = ENRICHED_ANALYTICS_COLUMNS,
+) -> pl.DataFrame:
+    """Read an ``enriched.parquet`` file projected to available columns.
+
+    Inspect the Parquet schema before reading so legacy, partial, or synthetic
+    snapshots missing optional columns still load without error.
+    """
+    if columns is None:
+        return pl.read_parquet(path)
+    available = pl.read_parquet_schema(path)
+    projected = [col for col in columns if col in available]
+    if not projected:
+        return pl.DataFrame()
+    return pl.read_parquet(path, columns=projected)
+
+
+def load_enriched(
+    data_dir: Path,
+    *,
+    columns: Sequence[str] | None = ENRICHED_ANALYTICS_COLUMNS,
+) -> pl.DataFrame:
     """Read a pre-archived enriched season snapshot.
 
     Args:
         data_dir: Season directory holding an ``enriched.parquet`` (e.g. a
             backfilled historical season).
+        columns: Optional column subset to read; defaults to
+            :data:`ENRICHED_ANALYTICS_COLUMNS`. Pass ``None`` to read every
+            column in the file.
 
     Returns:
         The enriched per-gameweek history for that season.
     """
-    return pl.read_parquet(data_dir / "enriched.parquet")
+    return _read_enriched_parquet(data_dir / "enriched.parquet", columns=columns)
 
 
-def load_all_seasons(data_root: Path) -> pl.DataFrame:
+def load_all_seasons(
+    data_root: Path,
+    *,
+    columns: Sequence[str] | None = ENRICHED_ANALYTICS_COLUMNS,
+) -> pl.DataFrame:
     """Load every archived season's enriched snapshot into one frame.
 
     Each season folder under ``data_root`` is expected to hold an
@@ -359,6 +423,9 @@ def load_all_seasons(data_root: Path) -> pl.DataFrame:
 
     Args:
         data_root: Root directory holding per-season folders.
+        columns: Optional column subset to read; defaults to
+            :data:`ENRICHED_ANALYTICS_COLUMNS`. Pass ``None`` to read every
+            column in each file.
 
     Returns:
         The per-gameweek history concatenated across seasons, or an empty frame
@@ -366,8 +433,8 @@ def load_all_seasons(data_root: Path) -> pl.DataFrame:
     """
     frames = []
     for path in sorted(data_root.glob("*/enriched.parquet")):
-        frame = pl.read_parquet(path)
-        if "season" not in frame.columns:
+        frame = _read_enriched_parquet(path, columns=columns)
+        if frame.width > 0 and "season" not in frame.columns:
             frame = frame.with_columns(pl.lit(path.parent.name).alias("season"))
         frames.append(frame)
     if not frames:

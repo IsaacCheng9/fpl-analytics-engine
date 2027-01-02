@@ -8,8 +8,17 @@ from typing import Protocol, cast
 import polars as pl
 from fastapi import HTTPException
 
-from fpl_analytics_engine import data, expected_points, fixtures, form, player
+from fpl_analytics_engine import (
+    api_overlays,
+    data,
+    expected_points,
+    fixtures,
+    form,
+    player,
+)
 from fpl_analytics_engine.api_overlays import (
+    DefconProbabilitiesLoader,
+    ExpectedPointsHorizonsLoader,
     _empty_live_status,
     _live_club_matches_played,
     _live_player_status,
@@ -27,29 +36,19 @@ from fpl_analytics_engine.schemas import (
 SeasonTeamsLoader = Callable[[str], pl.DataFrame]
 
 
-class ExpectedPointsAttacher(Protocol):
-    """Callable signature matching ``api._attach_expected_points``."""
+class ExpectedPointsHorizonsLoaderFactory(Protocol):
+    """Build a cached combined-horizons loader when default snapshots apply."""
 
     def __call__(
         self,
-        table: pl.DataFrame,
-        history: pl.DataFrame,
-        all_seasons: pl.DataFrame,
-        season: str,
-        prior: pl.DataFrame | None,
-        fixtures_data: pl.DataFrame,
         gw: int,
         target_gw: int,
         window: int,
-        live_players: pl.DataFrame | None = None,
-        element_codes: pl.DataFrame | None = None,
-        form_table: pl.DataFrame | None = None,
+        /,
         *,
-        player_snapshots: pl.DataFrame | None = None,
-        use_default_fixtures: bool = False,
-        use_live_fixtures: bool = True,
-    ) -> pl.DataFrame:
-        """Attach expected-points projections to ``table``."""
+        is_live: bool,
+    ) -> ExpectedPointsHorizonsLoader | None:
+        """Return a cached horizons loader for ``(gw, target_gw, window)``."""
 
 
 def use_default_fixtures(
@@ -174,8 +173,8 @@ def build_player_detail_response(
     resolve_planning_start_gw: Callable[[pl.DataFrame, datetime], int | None],
     resolve_prior_rates: Callable[[pl.DataFrame, str], pl.DataFrame | None],
     resolve_element_codes: Callable[[pl.DataFrame, int], pl.DataFrame],
-    use_default_fixtures_for_mode: Callable[[bool], bool],
-    attach_expected_points: ExpectedPointsAttacher,
+    load_defcon_probabilities: DefconProbabilitiesLoader,
+    make_horizons_loader: ExpectedPointsHorizonsLoaderFactory,
 ) -> PlayerDetail:
     """Assemble a player's per-gameweek form, season history, and xPts.
 
@@ -201,10 +200,9 @@ def build_player_detail_response(
         resolve_planning_start_gw: First unlocked gameweek resolver.
         resolve_prior_rates: Prior-season rates resolver.
         resolve_element_codes: Stable player-code extractor up to ``gw``.
-        use_default_fixtures_for_mode: Predicate returning whether default disk
-            fixture and player snapshots are active for a live or historical
-            request.
-        attach_expected_points: Expected-points projection attacher.
+        load_defcon_probabilities: DefCon probabilities loader callback.
+        make_horizons_loader: Factory returning a cached combined-horizons
+            loader when default snapshots apply.
 
     Returns:
         Populated :class:`PlayerDetail` payload.
@@ -340,8 +338,17 @@ def build_player_detail_response(
         point_in_time_fixtures = _resolve_fixtures_as_of(
             fixtures_data, fixture_snapshots, gw
         )
+        if not point_in_time_fixtures.is_empty() and {"team_h", "team_a"}.issubset(
+            point_in_time_fixtures.columns
+        ):
+            team_fixtures = point_in_time_fixtures.filter(
+                (pl.col("team_h") == metadata.team_id)
+                | (pl.col("team_a") == metadata.team_id)
+            )
+        else:
+            team_fixtures = point_in_time_fixtures
         upcoming = fixtures.team_upcoming_fixtures(
-            point_in_time_fixtures, teams, gw, fdr_horizon
+            team_fixtures, teams, gw, fdr_horizon
         ).filter(pl.col("team") == metadata.team_id)
         next_fixtures = [
             UpcomingFixture(**item)
@@ -392,44 +399,27 @@ def build_player_detail_response(
         if not expected_points.horizon_schedule(
             ep_fixtures, ep_target_gw, 5
         ).is_empty():
-            ep_row = attach_expected_points(
-                pl.DataFrame(
-                    {
-                        "element": [element],
-                        "status": [cast(str | None, live_status["status"])],
-                        "chance_of_playing_next_round": [
-                            cast(
-                                int | None,
-                                live_status["chance_of_playing_next_round"],
-                            )
-                        ],
-                    },
-                    schema={
-                        "element": pl.Int64,
-                        "status": pl.String,
-                        "chance_of_playing_next_round": pl.Int64,
-                    },
-                ),
-                history,
-                all_seasons,
-                current_season,
-                resolve_prior_rates(all_seasons, current_season),
-                ep_fixtures,
-                gw,
-                ep_target_gw,
-                window,
-                live_players=players if is_live else None,
-                element_codes=resolve_element_codes(history, gw),
-                player_snapshots=player_snapshots if is_live else None,
-                use_default_fixtures=use_default_fixtures_for_mode(is_live),
-                use_live_fixtures=is_live,
-            ).row(0, named=True)
-            ep_value = cast(float | None, ep_row["expected_points"])
-            ep_gw = cast(int | None, ep_row["expected_points_gw"])
-            ep_3gw = cast(float | None, ep_row["expected_points_3gw"])
-            ep_5gw = cast(float | None, ep_row["expected_points_5gw"])
-            raw_breakdown = cast(
-                dict[str, float] | None, ep_row["expected_points_breakdown"]
+            ep_value, ep_gw, ep_3gw, ep_5gw, raw_breakdown = (
+                api_overlays.lookup_player_expected_points(
+                    element,
+                    cast(str | None, live_status["status"]),
+                    cast(int | None, live_status["chance_of_playing_next_round"]),
+                    history,
+                    all_seasons,
+                    current_season,
+                    resolve_prior_rates(all_seasons, current_season),
+                    ep_fixtures,
+                    gw,
+                    ep_target_gw,
+                    window,
+                    load_defcon_probabilities=load_defcon_probabilities,
+                    load_horizons=make_horizons_loader(
+                        gw, ep_target_gw, window, is_live=is_live
+                    ),
+                    live_players=players if is_live else None,
+                    element_codes=resolve_element_codes(history, gw),
+                    player_snapshots=player_snapshots if is_live else None,
+                )
             )
             if raw_breakdown is not None:
                 ep_breakdown = ExpectedPointsBreakdown(**raw_breakdown)

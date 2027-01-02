@@ -32,8 +32,17 @@ DefconProbabilitiesLoader = Callable[
     [pl.DataFrame, pl.DataFrame, str, int, int], pl.DataFrame
 ]
 ExpectedPointsHorizonsLoader = Callable[
-    [pl.DataFrame | None, bool], dict[int, pl.DataFrame | None]
+    [pl.DataFrame | None, bool], pl.DataFrame | None
 ]
+_BREAKDOWN_RENAMES = {
+    name: f"_ep_{name}" for name in expected_points.BREAKDOWN_COMPONENTS
+}
+_COMBINED_EP_COLUMNS = (
+    "_raw_gw1",
+    *_BREAKDOWN_RENAMES.values(),
+    "_raw_3gw",
+    "_raw_5gw",
+)
 
 
 def _optional_col(
@@ -198,109 +207,143 @@ def _live_player_status(
     return row_frame.select(_live_status_exprs(row_frame)).row(0, named=True)
 
 
-def _overlay_live_prices(
-    table: pl.DataFrame,
-    players: pl.DataFrame,
-    element_codes: pl.DataFrame | None = None,
-) -> pl.DataFrame:
-    """Overlay live bootstrap prices onto a form table and refresh ratios.
-
-    Keep the historical price whenever the live snapshot is empty, a player is
-    absent from it, ``now_cost`` is null or non-positive, or both sides carry
-    non-null ``code`` values that disagree. Recompute every price-derived value
-    ratio present on ``table`` so ratios stay consistent with the displayed
-    ``price``.
-    """
-    if (
-        table.is_empty()
-        or players.is_empty()
-        or "id" not in players.columns
-        or "now_cost" not in players.columns
-    ):
-        return table
-
-    live_prices = (
-        players.select(
-            pl.col("id").cast(pl.Int64).alias("element"),
-            _optional_code_col(players, "code", alias="_live_code"),
-            (pl.col("now_cost").cast(pl.Float64) / 10).alias("_live_price"),
-        )
-        .filter(pl.col("_live_price").is_finite() & (pl.col("_live_price") > 0))
-        .unique(subset=["element"], keep="last")
-    )
-    if live_prices.is_empty():
-        return table
-
-    updated = (
-        _with_base_code(table, element_codes)
-        .join(live_prices, on="element", how="left")
-        .with_columns(
-            pl.when(_live_code_matches())
-            .then(pl.coalesce(pl.col("_live_price"), pl.col("price")))
-            .otherwise(pl.col("price"))
-            .alias("price")
-        )
-        .drop("_base_code", "_live_code", "_live_price")
-    )
-    ratio_exprs = [
-        pl.when(pl.col("price") > 0)
-        .then(pl.col(numerator) / pl.col("price"))
-        .otherwise(None)
-        .alias(ratio_col)
-        for numerator, ratio_col in _VALUE_RATIO_SPECS
-        if numerator in updated.columns
+def _null_overlay_exprs() -> list[pl.Expr]:
+    """Return typed null expressions for live ownership and status columns."""
+    return [
+        pl.lit(None, dtype=pl.Float64).alias("current_ownership"),
+        pl.lit(None, dtype=pl.String).alias("status"),
+        pl.lit(None, dtype=pl.Int64).alias("chance_of_playing_next_round"),
+        pl.lit(None, dtype=pl.String).alias("news"),
+        pl.lit(None, dtype=pl.Int64).alias("yellow_cards"),
+        pl.lit(None, dtype=pl.Int64).alias("penalties_order"),
+        pl.lit(None, dtype=pl.Int64).alias("corners_order"),
+        pl.lit(None, dtype=pl.Int64).alias("direct_freekicks_order"),
     ]
-    if not ratio_exprs:
-        return updated
-    return updated.with_columns(ratio_exprs)
 
 
-def _attach_overlay(
+def _attach_live_player_fields(
     table: pl.DataFrame,
+    fixtures_data: pl.DataFrame,
+    teams: pl.DataFrame,
     players: pl.DataFrame,
+    *,
     element_codes: pl.DataFrame | None = None,
+    overlay_live_prices: bool = False,
 ) -> pl.DataFrame:
-    """Attach present-day ownership, availability, card, and set-piece fields.
+    """Attach live prices, ownership, status, and club matches in one pass.
 
-    These bootstrap fields have no per-gameweek history, so they are
-    deliberately not point-in-time: the same current snapshot is attached
-    regardless of ``as_of_gw``. When both the base table (or ``element_codes``)
-    and ``players`` carry non-null ``code`` values that disagree for the same
-    ``element``, leave the overlay fields null rather than attaching another
-    player's live state.
+    Consolidate live-price overlay, bootstrap status/ownership fields, and
+    present-day club completed league match counts so ``_with_base_code`` and
+    ``players`` deduplication/joins run once per request instead of three
+    times. When both the base table (or ``element_codes``) and ``players``
+    carry positive ``code`` values that disagree for the same ``element``, keep
+    historical ``price``, leave live overlay fields null, and fall back to
+    ``team_name`` for ``club_matches_played``.
     """
     overlay_columns = ("current_ownership", *LIVE_STATUS_COLUMNS)
-    if players.is_empty() or "id" not in players.columns:
-        return table.with_columns(
-            pl.lit(None, dtype=pl.Float64).alias("current_ownership"),
-            pl.lit(None, dtype=pl.String).alias("status"),
-            pl.lit(None, dtype=pl.Int64).alias("chance_of_playing_next_round"),
-            pl.lit(None, dtype=pl.String).alias("news"),
-            pl.lit(None, dtype=pl.Int64).alias("yellow_cards"),
-            pl.lit(None, dtype=pl.Int64).alias("penalties_order"),
-            pl.lit(None, dtype=pl.Int64).alias("corners_order"),
-            pl.lit(None, dtype=pl.Int64).alias("direct_freekicks_order"),
+    club_matches = fixtures.club_completed_matches(fixtures_data)
+    has_live_players = not players.is_empty() and "id" in players.columns
+    apply_price_overlay = (
+        overlay_live_prices
+        and has_live_players
+        and not table.is_empty()
+        and "now_cost" in players.columns
+        and "price" in table.columns
+    )
+
+    if has_live_players:
+        select_exprs: list[pl.Expr] = [
+            pl.col("id").cast(pl.Int64).alias("element"),
+            _optional_code_col(players, "code", alias="_live_code"),
+            _optional_col(
+                players,
+                "selected_by_percent",
+                pl.Float64,
+                alias="current_ownership",
+            ),
+            *_live_status_exprs(players),
+            _optional_col(players, "team", pl.Int64, alias="_live_team"),
+        ]
+        if apply_price_overlay:
+            raw_price = pl.col("now_cost").cast(pl.Float64) / 10
+            select_exprs.append(
+                pl.when(raw_price.is_finite() & (raw_price > 0))
+                .then(raw_price)
+                .otherwise(None)
+                .alias("_live_price")
+            )
+        live_snapshot = (
+            players.select(select_exprs)
+            .filter(pl.col("element").is_not_null())
+            .unique(subset=["element"], keep="last")
         )
-    overlay = players.select(
-        pl.col("id").cast(pl.Int64).alias("element"),
-        _optional_code_col(players, "code", alias="_live_code"),
-        _optional_col(
-            players,
-            "selected_by_percent",
-            pl.Float64,
-            alias="current_ownership",
-        ),
-        *_live_status_exprs(players),
-    ).unique(subset=["element"], keep="last")
-    matches = _live_code_matches()
-    return (
-        _with_base_code(table, element_codes)
-        .join(overlay, on="element", how="left")
-        .with_columns(
+        matches = _live_code_matches()
+        gated_exprs: list[pl.Expr] = [
             pl.when(matches).then(pl.col(col)).otherwise(None).alias(col)
-            for col in overlay_columns
+            for col in (*overlay_columns, "_live_team")
+        ]
+        drop_temp = ["_base_code", "_live_code"]
+        if apply_price_overlay:
+            gated_exprs.append(
+                pl.when(matches)
+                .then(pl.coalesce(pl.col("_live_price"), pl.col("price")))
+                .otherwise(pl.col("price"))
+                .alias("price")
+            )
+            drop_temp.append("_live_price")
+        result = (
+            _with_base_code(table, element_codes)
+            .join(live_snapshot, on="element", how="left")
+            .with_columns(gated_exprs)
+            .drop(drop_temp)
         )
-        .drop("_base_code", "_live_code")
+        if apply_price_overlay:
+            ratio_exprs = [
+                pl.when(pl.col("price") > 0)
+                .then(pl.col(numerator) / pl.col("price"))
+                .otherwise(None)
+                .alias(ratio_col)
+                for numerator, ratio_col in _VALUE_RATIO_SPECS
+                if numerator in result.columns
+            ]
+            if ratio_exprs:
+                result = result.with_columns(ratio_exprs)
+    else:
+        result = table.with_columns(
+            *_null_overlay_exprs(),
+            pl.lit(None, dtype=pl.Int64).alias("_live_team"),
+        )
+
+    if result.is_empty() or club_matches.is_empty():
+        return result.drop("_live_team").with_columns(
+            pl.lit(None, dtype=pl.Int64).alias("club_matches_played")
+        )
+
+    if "team_name" in result.columns:
+        labels = fixtures.team_labels(teams)
+        name_teams = (
+            labels.select(
+                pl.col("name").alias("team_name"),
+                pl.col("id").alias("_name_team"),
+            ).unique(subset=["team_name"], keep="first")
+            if not labels.is_empty()
+            else pl.DataFrame(schema={"team_name": pl.String, "_name_team": pl.Int64})
+        )
+        result = result.join(name_teams, on="team_name", how="left")
+        team_expr = pl.coalesce(pl.col("_live_team"), pl.col("_name_team"))
+        drop_cols = ["_live_team", "_name_team", "_club_team"]
+    else:
+        team_expr = pl.col("_live_team")
+        drop_cols = ["_live_team", "_club_team"]
+
+    return (
+        result.with_columns(team_expr.alias("_club_team"))
+        .join(
+            club_matches.rename({"team": "_club_team"}),
+            on="_club_team",
+            how="left",
+        )
+        .drop(drop_cols)
     )
 
 
@@ -311,84 +354,6 @@ def _resolve_fixtures_as_of(
 ) -> pl.DataFrame:
     """Return point-in-time fixtures for ``gw``."""
     return fixtures.fixtures_as_of(fixtures_data, fixture_snapshots, gw)
-
-
-def _attach_club_matches(
-    table: pl.DataFrame,
-    fixtures_data: pl.DataFrame,
-    teams: pl.DataFrame,
-    players: pl.DataFrame,
-    element_codes: pl.DataFrame | None = None,
-) -> pl.DataFrame:
-    """Attach each player's current club completed league matches.
-
-    Always compute from the present-day ``fixtures_data`` snapshot
-    (independent of ``as_of_gw``) to match live ``yellow_cards`` disciplinary
-    context. Prefer the player's live club id from ``players`` (for mid-season
-    transfers) and fall back to resolving ``team_name`` via ``teams`` when it
-    is absent or both sides carry non-null ``code`` values that disagree.
-    """
-    club_matches = fixtures.club_completed_matches(fixtures_data)
-    if table.is_empty() or club_matches.is_empty():
-        return table.with_columns(
-            pl.lit(None, dtype=pl.Int64).alias("club_matches_played")
-        )
-
-    live_teams = (
-        players.select(
-            pl.col("id").cast(pl.Int64).alias("element"),
-            _optional_code_col(players, "code", alias="_live_code"),
-            pl.col("team").cast(pl.Int64).alias("_live_team"),
-        )
-        .filter(pl.col("element").is_not_null())
-        .unique(subset=["element"], keep="last")
-        if not players.is_empty() and {"id", "team"}.issubset(players.columns)
-        else pl.DataFrame(
-            schema={
-                "element": pl.Int64,
-                "_live_code": pl.Int64,
-                "_live_team": pl.Int64,
-            }
-        )
-    )
-    labels = fixtures.team_labels(teams)
-    name_teams = (
-        labels.select(
-            pl.col("name").alias("team_name"),
-            pl.col("id").alias("_name_team"),
-        ).unique(subset=["team_name"], keep="first")
-        if not labels.is_empty()
-        else pl.DataFrame(schema={"team_name": pl.String, "_name_team": pl.Int64})
-    )
-
-    with_team = (
-        _with_base_code(table, element_codes)
-        .join(live_teams, on="element", how="left")
-        .with_columns(
-            pl.when(_live_code_matches())
-            .then(pl.col("_live_team"))
-            .otherwise(None)
-            .alias("_live_team")
-        )
-        .drop("_base_code", "_live_code")
-    )
-    if "team_name" in with_team.columns:
-        with_team = with_team.join(name_teams, on="team_name", how="left")
-        team_expr = pl.coalesce(pl.col("_live_team"), pl.col("_name_team"))
-        drop_cols = ["_live_team", "_name_team", "_club_team"]
-    else:
-        team_expr = pl.col("_live_team")
-        drop_cols = ["_live_team", "_club_team"]
-
-    return (
-        with_team.with_columns(team_expr.alias("_club_team"))
-        .join(
-            club_matches.rename({"team": "_club_team"}),
-            on="_club_team",
-            how="left",
-        )
-        .drop(drop_cols)
-    )
 
 
 def _live_club_matches_played(
@@ -405,9 +370,6 @@ def _live_club_matches_played(
     when ``expected_code`` and the snapshot row carry positive ``code`` values
     that disagree.
     """
-    club_matches = fixtures.club_completed_matches(fixtures_data)
-    if club_matches.is_empty():
-        return None
     team_id: int | None = None
     if not players.is_empty() and {"id", "team"}.issubset(players.columns):
         matched = players.filter(pl.col("id").cast(pl.Int64) == element)
@@ -421,10 +383,29 @@ def _live_club_matches_played(
         team_id = fallback_team_id
     if team_id is None:
         return None
-    matched_club = club_matches.filter(pl.col("team") == team_id)
-    if matched_club.is_empty():
+    required = {"finished", "team_h", "team_a"}
+    if fixtures_data.is_empty() or not required.issubset(fixtures_data.columns):
         return None
-    return cast(int, matched_club["club_matches_played"][0])
+    if fixtures_data.schema["finished"] not in (pl.Boolean, pl.Null):
+        return None
+    for team_col in ("team_h", "team_a"):
+        dtype = fixtures_data.schema[team_col]
+        if dtype != pl.Null and not dtype.is_integer():
+            return None
+    home_match = (pl.col("team_h") == team_id).fill_null(False)
+    away_match = (pl.col("team_a") == team_id).fill_null(False)
+    known = fixtures_data.filter(
+        pl.col("finished").is_not_null() & (home_match | away_match)
+    )
+    if known.is_empty():
+        return None
+    count = known.select(
+        (
+            pl.col("finished").cast(pl.Boolean).cast(pl.Int64)
+            * (home_match.cast(pl.Int64) + away_match.cast(pl.Int64))
+        ).sum()
+    ).item()
+    return int(count or 0)
 
 
 def _attach_context(
@@ -436,6 +417,8 @@ def _attach_context(
     gw: int,
     horizon: int,
     element_codes: pl.DataFrame | None = None,
+    *,
+    overlay_live_prices: bool = False,
 ) -> pl.DataFrame:
     """Attach fixture difficulty and the live-snapshot overlay to a table."""
     point_in_time_fixtures = _resolve_fixtures_as_of(
@@ -444,9 +427,13 @@ def _attach_context(
     with_fdr = fixtures.attach_team_fdr(
         table, point_in_time_fixtures, teams, gw, horizon
     )
-    with_overlay = _attach_overlay(with_fdr, players, element_codes=element_codes)
-    return _attach_club_matches(
-        with_overlay, fixtures_data, teams, players, element_codes=element_codes
+    return _attach_live_player_fields(
+        with_fdr,
+        fixtures_data,
+        teams,
+        players,
+        element_codes=element_codes,
+        overlay_live_prices=overlay_live_prices,
     )
 
 
@@ -462,22 +449,18 @@ def _attach_club_fdr(
     point_in_time_fixtures = _resolve_fixtures_as_of(
         fixtures_data, fixture_snapshots, gw
     )
-    fdr = fixtures.team_fixture_difficulty(point_in_time_fixtures, gw, horizon)
-    upcoming = fixtures.team_upcoming_fixtures(
+    summary = fixtures.team_fixture_summary_and_upcoming(
         point_in_time_fixtures, teams, gw, horizon
     )
-    context = fdr.select(
+    context = summary.select(
         "team",
         pl.col("n_fixtures").alias("upcoming_fixtures"),
         pl.col("avg_difficulty").alias("avg_fdr"),
+        "next_fixtures",
     )
-    return (
-        table.join(context, on="team", how="left")
-        .join(upcoming, on="team", how="left")
-        .with_columns(
-            pl.col("next_fixtures").fill_null(
-                pl.lit([], dtype=fixtures.UPCOMING_FIXTURE_DTYPE)
-            )
+    return table.join(context, on="team", how="left").with_columns(
+        pl.col("next_fixtures").fill_null(
+            pl.lit([], dtype=fixtures.UPCOMING_FIXTURE_DTYPE)
         )
     )
 
@@ -607,10 +590,7 @@ def build_players_current_context(
         ),
         *_live_status_exprs(raw_players),
     )
-    fdr = fixtures.current_team_fixture_difficulty(
-        fixtures_data, window_start_gw=start_gw, now=now
-    )
-    upcoming = fixtures.current_team_upcoming_fixtures(
+    fdr = fixtures.current_team_fixture_summary_and_upcoming(
         fixtures_data, typed_teams, window_start_gw=start_gw, now=now
     )
     club_matches = fixtures.club_completed_matches(fixtures_data)
@@ -633,7 +613,6 @@ def build_players_current_context(
     context = (
         metadata.join(snapshot, on="element", how="left")
         .join(fdr, on="team", how="left")
-        .join(upcoming, on="team", how="left")
         .join(club_matches, on="team", how="left")
         .join(opponents, on="next_opponent", how="left")
         .with_columns(
@@ -647,6 +626,31 @@ def build_players_current_context(
         .sort("element")
     )
     return [CurrentPlayerContext(**row) for row in context.to_dicts()]
+
+
+LiveTeamsKey = tuple[tuple[int, int | None], ...]
+
+
+def live_teams_cache_key(live_teams: pl.DataFrame | None) -> LiveTeamsKey | None:
+    """Build a hashable cache key for code-verified live club overrides."""
+    if live_teams is None:
+        return None
+    return tuple(live_teams.sort("element").iter_rows())
+
+
+def live_teams_from_cache_key(
+    live_teams_key: LiveTeamsKey | None,
+) -> pl.DataFrame | None:
+    """Reconstruct a typed ``(element, team)`` frame from a cache key."""
+    if live_teams_key is None:
+        return None
+    return pl.DataFrame(
+        {
+            "element": [element for element, _ in live_teams_key],
+            "team": [team for _, team in live_teams_key],
+        },
+        schema={"element": pl.Int64, "team": pl.Int64},
+    )
 
 
 def _extract_live_teams(
@@ -687,31 +691,148 @@ def _has_current_availability(table: pl.DataFrame) -> pl.Expr:
     return has_status | has_chance
 
 
-def _select_horizons_by_availability(
+def combine_expected_points_horizons(
+    horizons: dict[int, pl.DataFrame | None],
+) -> pl.DataFrame | None:
+    """Pre-join 1/3/5-GW expected-points horizons into one per-element frame.
+
+    Return ``None`` when every horizon is ``None`` (no scheduled fixtures).
+    """
+    one_gw = horizons.get(1)
+    three_gw = horizons.get(3)
+    five_gw = horizons.get(5)
+    present = [frame for frame in (one_gw, three_gw, five_gw) if frame is not None]
+    if not present:
+        return None
+
+    elements = pl.concat(
+        [frame.select(pl.col("element").cast(pl.Int64)) for frame in present],
+        how="vertical",
+    ).unique()
+
+    if one_gw is not None:
+        combined = elements.join(
+            one_gw.select(
+                pl.col("element").cast(pl.Int64),
+                pl.col("expected_points").cast(pl.Float64).alias("_raw_gw1"),
+                *(
+                    pl.col(name).cast(pl.Float64).alias(alias)
+                    for name, alias in _BREAKDOWN_RENAMES.items()
+                ),
+            ),
+            on="element",
+            how="left",
+        )
+    else:
+        combined = elements.with_columns(
+            pl.lit(None, dtype=pl.Float64).alias("_raw_gw1"),
+            *(
+                pl.lit(None, dtype=pl.Float64).alias(alias)
+                for alias in _BREAKDOWN_RENAMES.values()
+            ),
+        )
+
+    for projected, col_name in ((three_gw, "_raw_3gw"), (five_gw, "_raw_5gw")):
+        if projected is not None:
+            combined = combined.join(
+                projected.select(
+                    pl.col("element").cast(pl.Int64),
+                    pl.col("expected_points").cast(pl.Float64).alias(col_name),
+                ),
+                on="element",
+                how="left",
+            )
+        else:
+            combined = combined.with_columns(
+                pl.lit(None, dtype=pl.Float64).alias(col_name)
+            )
+    return combined
+
+
+def _select_combined_by_availability(
     table: pl.DataFrame,
     has_availability: pl.Expr,
-    filtered_horizons: dict[int, pl.DataFrame | None],
-    unfiltered_horizons: dict[int, pl.DataFrame | None],
-) -> dict[int, pl.DataFrame | None]:
+    filtered: pl.DataFrame | None,
+    unfiltered: pl.DataFrame | None,
+) -> pl.DataFrame | None:
     """Pick filtered projections for available rows and unfiltered otherwise."""
-    available_ids = table.filter(has_availability).select("element").unique()
-    merged: dict[int, pl.DataFrame | None] = {}
-    for horizon_gw, unfiltered in unfiltered_horizons.items():
-        filtered = filtered_horizons.get(horizon_gw)
-        if filtered is None or unfiltered is None:
-            merged[horizon_gw] = unfiltered if filtered is None else filtered
-            continue
-        typed_ids = available_ids.select(
-            pl.col("element").cast(unfiltered.schema["element"])
+    if filtered is None or unfiltered is None:
+        return unfiltered if filtered is None else filtered
+    available_ids = (
+        table.filter(has_availability)
+        .select(pl.col("element").cast(unfiltered.schema["element"]))
+        .unique()
+    )
+    return pl.concat(
+        [
+            filtered.join(available_ids, on="element", how="semi"),
+            unfiltered.join(available_ids, on="element", how="anti"),
+        ],
+        how="vertical",
+    )
+
+
+def _resolve_combined_horizons(
+    history: pl.DataFrame,
+    all_seasons: pl.DataFrame,
+    season: str,
+    prior: pl.DataFrame | None,
+    fixtures_data: pl.DataFrame,
+    gw: int,
+    target_gw: int,
+    window: int,
+    *,
+    load_defcon_probabilities: DefconProbabilitiesLoader,
+    load_horizons: ExpectedPointsHorizonsLoader | None,
+    live_teams: pl.DataFrame | None,
+    form_table: pl.DataFrame | None,
+    effective_snapshots: pl.DataFrame | None,
+) -> Callable[[bool], pl.DataFrame | None]:
+    """Return a memoising loader for pre-joined 1/3/5-GW horizons."""
+    defcon_probs: pl.DataFrame | None = None
+
+    def _compute(filter_injured: bool) -> pl.DataFrame | None:
+        if load_horizons is not None:
+            return load_horizons(live_teams, filter_injured)
+        nonlocal defcon_probs
+        if defcon_probs is None:
+            defcon_probs = load_defcon_probabilities(
+                history,
+                all_seasons,
+                season,
+                gw,
+                expected_points.FULL_APPEARANCE_MINUTES,
+            )
+        return combine_expected_points_horizons(
+            expected_points.compute_expected_points_horizons(
+                history,
+                gw,
+                fixtures_data,
+                target_gw,
+                (1, 3, 5),
+                breakdown_horizons=(1,),
+                prior=prior,
+                defcon_probabilities=defcon_probs,
+                teams=live_teams,
+                window=window,
+                form_table=form_table,
+                player_snapshots=effective_snapshots if filter_injured else None,
+            )
         )
-        merged[horizon_gw] = pl.concat(
-            [
-                filtered.join(typed_ids, on="element", how="semi"),
-                unfiltered.join(typed_ids, on="element", how="anti"),
-            ],
-            how="vertical",
-        )
-    return merged
+
+    return _compute
+
+
+def _null_expected_points_exprs(breakdown_dtype: pl.DataType) -> list[pl.Expr]:
+    """Return typed null expressions for every attached expected-points column."""
+    return [
+        pl.lit(None, dtype=pl.Float64).alias("expected_points"),
+        pl.lit(None, dtype=pl.Int64).alias("expected_points_gw"),
+        pl.lit(None, dtype=breakdown_dtype).alias("expected_points_breakdown"),
+        pl.lit(None, dtype=pl.Float64).alias("expected_points_per_million"),
+        pl.lit(None, dtype=pl.Float64).alias("expected_points_3gw"),
+        pl.lit(None, dtype=pl.Float64).alias("expected_points_5gw"),
+    ]
 
 
 def _attach_expected_points(
@@ -752,14 +873,7 @@ def _attach_expected_points(
         "team" not in history.columns
         or expected_points.horizon_schedule(fixtures_data, target_gw, 5).is_empty()
     ):
-        return table.with_columns(
-            pl.lit(None, dtype=pl.Float64).alias("expected_points"),
-            pl.lit(None, dtype=pl.Int64).alias("expected_points_gw"),
-            pl.lit(None, dtype=breakdown_dtype).alias("expected_points_breakdown"),
-            pl.lit(None, dtype=pl.Float64).alias("expected_points_per_million"),
-            pl.lit(None, dtype=pl.Float64).alias("expected_points_3gw"),
-            pl.lit(None, dtype=pl.Float64).alias("expected_points_5gw"),
-        )
+        return table.with_columns(_null_expected_points_exprs(breakdown_dtype))
     live_teams = _extract_live_teams(live_players, element_codes)
     effective_snapshots = (
         player_snapshots
@@ -768,147 +882,223 @@ def _attach_expected_points(
         and not player_snapshots.is_empty()
         else None
     )
-    defcon_probs: pl.DataFrame | None = None
-
-    def _compute_horizons(filter_injured: bool) -> dict[int, pl.DataFrame | None]:
-        if load_horizons is not None:
-            return load_horizons(live_teams, filter_injured)
-        nonlocal defcon_probs
-        if defcon_probs is None:
-            defcon_probs = load_defcon_probabilities(
-                history,
-                all_seasons,
-                season,
-                gw,
-                expected_points.FULL_APPEARANCE_MINUTES,
-            )
-        return expected_points.compute_expected_points_horizons(
-            history,
-            gw,
-            fixtures_data,
-            target_gw,
-            (1, 3, 5),
-            breakdown_horizons=(1,),
-            prior=prior,
-            defcon_probabilities=defcon_probs,
-            teams=live_teams,
-            window=window,
-            form_table=form_table,
-            player_snapshots=effective_snapshots if filter_injured else None,
-        )
+    compute_combined = _resolve_combined_horizons(
+        history,
+        all_seasons,
+        season,
+        prior,
+        fixtures_data,
+        gw,
+        target_gw,
+        window,
+        load_defcon_probabilities=load_defcon_probabilities,
+        load_horizons=load_horizons,
+        live_teams=live_teams,
+        form_table=form_table,
+        effective_snapshots=effective_snapshots,
+    )
 
     if effective_snapshots is None:
-        horizons = _compute_horizons(False)
+        combined = compute_combined(False)
     else:
         has_availability = _has_current_availability(table)
         availability_mask = table.select(has_availability.alias("_has_avail"))[
             "_has_avail"
         ]
         if not bool((~availability_mask).any()):
-            horizons = _compute_horizons(True)
+            combined = compute_combined(True)
         elif not bool(availability_mask.any()):
-            horizons = _compute_horizons(False)
+            combined = compute_combined(False)
         else:
-            horizons = _select_horizons_by_availability(
+            combined = _select_combined_by_availability(
                 table,
                 has_availability,
-                _compute_horizons(True),
-                _compute_horizons(False),
+                compute_combined(True),
+                compute_combined(False),
             )
+    if combined is None:
+        return table.with_columns(_null_expected_points_exprs(breakdown_dtype))
+
     ruled_out = (
         pl.lit(False) if live_players is None else expected_points.is_unavailable()
     )
     avail_factor = (
         pl.lit(1.0) if live_players is None else expected_points.availability_factor()
     )
+    per_million = (
+        pl.when(pl.col("expected_points").is_not_null() & (pl.col("price") > 0))
+        .then(pl.col("expected_points") / pl.col("price"))
+        .otherwise(None)
+        .alias("expected_points_per_million")
+        if "price" in table.columns
+        else pl.lit(None, dtype=pl.Float64).alias("expected_points_per_million")
+    )
 
-    result = table
-    one_gw = horizons[1]
-    if one_gw is None:
-        result = result.with_columns(
-            pl.lit(None, dtype=pl.Float64).alias("_raw_gw1"),
-            pl.lit(None, dtype=pl.Float64).alias("expected_points"),
-            pl.lit(None, dtype=pl.Int64).alias("expected_points_gw"),
-            pl.lit(None, dtype=breakdown_dtype).alias("expected_points_breakdown"),
-            pl.lit(None, dtype=pl.Float64).alias("expected_points_per_million"),
+    def _multi_gw_expr(raw_col: str, out_col: str) -> pl.Expr:
+        discounted = pl.max_horizontal(
+            pl.lit(0.0),
+            pl.col(raw_col) - pl.col("_raw_gw1") + pl.col("_raw_gw1") * avail_factor,
         )
-    else:
-        breakdown_renames = {
-            name: f"_ep_{name}" for name in expected_points.BREAKDOWN_COMPONENTS
-        }
-        one_gw_cols = one_gw.select(
-            "element",
-            pl.col("expected_points").alias("_raw_gw1"),
-            *(pl.col(name).alias(alias) for name, alias in breakdown_renames.items()),
+        return (
+            pl.when(pl.col(raw_col).is_null())
+            .then(None)
+            .when(ruled_out)
+            .then(0.0)
+            .when(
+                (avail_factor < 1.0)
+                & pl.col("_raw_gw1").is_not_null()
+                & (pl.col("_raw_gw1") != 0.0)
+            )
+            .then(discounted)
+            .otherwise(pl.col(raw_col))
+            .alias(out_col)
         )
-        per_million = (
-            pl.when(pl.col("expected_points").is_not_null() & (pl.col("price") > 0))
-            .then(pl.col("expected_points") / pl.col("price"))
+
+    return (
+        table.join(combined, on="element", how="left")
+        .with_columns(
+            pl.when(ruled_out & pl.col("_raw_gw1").is_not_null())
+            .then(0.0)
+            .when(pl.col("_raw_gw1").is_not_null())
+            .then(pl.col("_raw_gw1") * avail_factor)
             .otherwise(None)
-            .alias("expected_points_per_million")
-            if "price" in result.columns
-            else pl.lit(None, dtype=pl.Float64).alias("expected_points_per_million")
-        )
-        result = (
-            result.join(one_gw_cols, on="element", how="left")
-            .with_columns(
-                pl.when(ruled_out & pl.col("_raw_gw1").is_not_null())
-                .then(0.0)
-                .when(pl.col("_raw_gw1").is_not_null())
-                .then(pl.col("_raw_gw1") * avail_factor)
-                .otherwise(None)
-                .alias("expected_points"),
-                pl.when(pl.col("_raw_gw1").is_not_null())
-                .then(pl.lit(target_gw, dtype=pl.Int64))
-                .otherwise(None)
-                .alias("expected_points_gw"),
-                pl.when(pl.col("_raw_gw1").is_not_null())
-                .then(
-                    pl.struct(
-                        pl.when(ruled_out)
-                        .then(0.0)
-                        .otherwise(pl.col(alias) * avail_factor)
-                        .alias(name)
-                        for name, alias in breakdown_renames.items()
-                    )
+            .alias("expected_points"),
+            pl.when(pl.col("_raw_gw1").is_not_null())
+            .then(pl.lit(target_gw, dtype=pl.Int64))
+            .otherwise(None)
+            .alias("expected_points_gw"),
+            pl.when(pl.col("_raw_gw1").is_not_null())
+            .then(
+                pl.struct(
+                    pl.when(ruled_out)
+                    .then(0.0)
+                    .otherwise(pl.col(alias) * avail_factor)
+                    .alias(name)
+                    for name, alias in _BREAKDOWN_RENAMES.items()
                 )
-                .otherwise(None)
-                .alias("expected_points_breakdown"),
             )
-            .with_columns(per_million)
-            .drop(list(breakdown_renames.values()))
+            .otherwise(None)
+            .alias("expected_points_breakdown"),
+            _multi_gw_expr("_raw_3gw", "expected_points_3gw"),
+            _multi_gw_expr("_raw_5gw", "expected_points_5gw"),
         )
+        .with_columns(per_million)
+        .drop(list(_COMBINED_EP_COLUMNS))
+    )
 
-    for horizon_gw, col_name in (
-        (3, "expected_points_3gw"),
-        (5, "expected_points_5gw"),
+
+def lookup_player_expected_points(
+    element: int,
+    status: str | None,
+    chance_of_playing_next_round: int | None,
+    history: pl.DataFrame,
+    all_seasons: pl.DataFrame,
+    season: str,
+    prior: pl.DataFrame | None,
+    fixtures_data: pl.DataFrame,
+    gw: int,
+    target_gw: int,
+    window: int,
+    *,
+    load_defcon_probabilities: DefconProbabilitiesLoader,
+    load_horizons: ExpectedPointsHorizonsLoader | None = None,
+    live_players: pl.DataFrame | None = None,
+    element_codes: pl.DataFrame | None = None,
+    player_snapshots: pl.DataFrame | None = None,
+) -> tuple[
+    float | None,
+    int | None,
+    float | None,
+    float | None,
+    dict[str, float] | None,
+]:
+    """Look up one player's 1/3/5-GW expected points directly from combined rows.
+
+    Match :func:`_attach_expected_points` exactly for availability scaling and
+    injured-absence filtering while avoiding single-row DataFrame joins.
+    """
+    if (
+        "team" not in history.columns
+        or expected_points.horizon_schedule(fixtures_data, target_gw, 5).is_empty()
     ):
-        projected = horizons[horizon_gw]
-        if projected is None:
-            result = result.with_columns(pl.lit(None, dtype=pl.Float64).alias(col_name))
-        else:
-            discounted = pl.max_horizontal(
-                pl.lit(0.0),
-                pl.col(col_name)
-                - pl.col("_raw_gw1")
-                + pl.col("_raw_gw1") * avail_factor,
-            )
-            result = result.join(
-                projected.select("element", pl.col("expected_points").alias(col_name)),
-                on="element",
-                how="left",
-            ).with_columns(
-                pl.when(pl.col(col_name).is_null())
-                .then(None)
-                .when(ruled_out)
-                .then(0.0)
-                .when(
-                    (avail_factor < 1.0)
-                    & pl.col("_raw_gw1").is_not_null()
-                    & (pl.col("_raw_gw1") != 0.0)
-                )
-                .then(discounted)
-                .otherwise(col_name)
-                .alias(col_name)
-            )
-    return result.drop("_raw_gw1")
+        return None, None, None, None, None
+
+    live_teams = _extract_live_teams(live_players, element_codes)
+    effective_snapshots = (
+        player_snapshots
+        if live_players is not None
+        and player_snapshots is not None
+        and not player_snapshots.is_empty()
+        else None
+    )
+    has_availability = bool(status and status.strip()) or (
+        chance_of_playing_next_round is not None
+    )
+    compute_combined = _resolve_combined_horizons(
+        history,
+        all_seasons,
+        season,
+        prior,
+        fixtures_data,
+        gw,
+        target_gw,
+        window,
+        load_defcon_probabilities=load_defcon_probabilities,
+        load_horizons=load_horizons,
+        live_teams=live_teams,
+        form_table=None,
+        effective_snapshots=effective_snapshots,
+    )
+    combined = compute_combined(effective_snapshots is not None and has_availability)
+    if combined is None:
+        return None, None, None, None, None
+
+    matched = combined.filter(pl.col("element") == element)
+    if matched.is_empty():
+        return None, None, None, None, None
+    row = matched.row(0, named=True)
+
+    is_live = live_players is not None
+    ruled_out = is_live and (
+        status in expected_points.UNAVAILABLE_STATUSES
+        or chance_of_playing_next_round == 0
+    )
+    if not is_live:
+        avail_factor = 1.0
+    elif ruled_out:
+        avail_factor = 0.0
+    elif status == "d":
+        raw_chance = (
+            float(expected_points.DOUBTFUL_DEFAULT_CHANCE)
+            if chance_of_playing_next_round is None
+            else float(chance_of_playing_next_round)
+        )
+        avail_factor = min(max(raw_chance, 0.0), 100.0) / 100.0
+    else:
+        avail_factor = 1.0
+
+    raw_gw1 = cast(float | None, row["_raw_gw1"])
+    if raw_gw1 is None:
+        ep_value: float | None = None
+        ep_gw: int | None = None
+        ep_breakdown: dict[str, float] | None = None
+    else:
+        ep_value = 0.0 if ruled_out else raw_gw1 * avail_factor
+        ep_gw = target_gw
+        ep_breakdown = {
+            name: (0.0 if ruled_out else cast(float, row[alias]) * avail_factor)
+            for name, alias in _BREAKDOWN_RENAMES.items()
+        }
+
+    def _scale_multi(raw_total: float | None) -> float | None:
+        if raw_total is None:
+            return None
+        if ruled_out:
+            return 0.0
+        if avail_factor < 1.0 and raw_gw1 is not None and raw_gw1 != 0.0:
+            return max(0.0, raw_total - raw_gw1 + raw_gw1 * avail_factor)
+        return raw_total
+
+    ep_3gw = _scale_multi(cast(float | None, row["_raw_3gw"]))
+    ep_5gw = _scale_multi(cast(float | None, row["_raw_5gw"]))
+    return ep_value, ep_gw, ep_3gw, ep_5gw, ep_breakdown
