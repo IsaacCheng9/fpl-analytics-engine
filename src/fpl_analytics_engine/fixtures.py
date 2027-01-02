@@ -58,10 +58,17 @@ _UPCOMING_FRAME_SCHEMA = {
     "team": pl.Int64,
     "next_fixtures": UPCOMING_FIXTURE_DTYPE,
 }
+_FUSED_SUMMARY_SCHEMA = {
+    **_SUMMARY_SCHEMA,
+    "next_fixtures": UPCOMING_FIXTURE_DTYPE,
+}
 _CLUB_MATCHES_SCHEMA = {
     "team": pl.Int64,
     "club_matches_played": pl.Int64,
 }
+_REQUIRED_FIXTURE_COLUMNS = frozenset(
+    {"event", "team_h", "team_a", "team_h_difficulty", "team_a_difficulty"}
+)
 
 
 def club_completed_matches(fixtures: pl.DataFrame) -> pl.DataFrame:
@@ -155,19 +162,54 @@ def team_labels(teams: pl.DataFrame) -> pl.DataFrame:
     )
 
 
-def _upcoming_fixtures_frame(
-    upcoming: pl.DataFrame, teams: pl.DataFrame
-) -> pl.DataFrame:
-    """Group exploded upcoming rows into ordered per-team fixture lists."""
+def _opponents_frame(teams: pl.DataFrame) -> pl.DataFrame:
+    """Build a typed opponent lookup frame from ``teams``."""
     labels = team_labels(teams)
-    if upcoming.is_empty() or labels.is_empty():
-        return pl.DataFrame(schema=_UPCOMING_FRAME_SCHEMA)
-
-    opponents = labels.select(
+    if labels.is_empty():
+        return pl.DataFrame(
+            schema={
+                "opponent": pl.Int64,
+                "opponent_name": pl.String,
+                "opponent_short_name": pl.String,
+            }
+        )
+    return labels.select(
         pl.col("id").alias("opponent"),
         pl.col("name").alias("opponent_name"),
         pl.col("short_name").alias("opponent_short_name"),
     )
+
+
+def _valid_upcoming_expr() -> pl.Expr:
+    """Return whether an exploded fixture row has complete upcoming fields."""
+    return (
+        pl.col("team").is_not_null()
+        & pl.col("event").is_not_null()
+        & pl.col("was_home").is_not_null()
+        & pl.col("difficulty").is_not_null()
+        & pl.col("opponent_name").is_not_null()
+    )
+
+
+def _upcoming_struct_expr() -> pl.Expr:
+    """Build the ``UpcomingFixture`` struct expression for an exploded row."""
+    return pl.struct(
+        pl.col("event").alias("gw"),
+        "opponent_name",
+        "opponent_short_name",
+        "was_home",
+        pl.col("difficulty").alias("fdr"),
+    )
+
+
+def _upcoming_fixtures_frame(
+    upcoming: pl.DataFrame, teams: pl.DataFrame
+) -> pl.DataFrame:
+    """Group exploded upcoming rows into ordered per-team fixture lists."""
+    opponents = _opponents_frame(teams)
+    if upcoming.is_empty() or opponents.is_empty():
+        return pl.DataFrame(schema=_UPCOMING_FRAME_SCHEMA)
+
     return (
         upcoming.join(opponents, on="opponent", how="inner")
         .filter(
@@ -185,15 +227,7 @@ def _upcoming_fixtures_frame(
             nulls_last=True,
         )
         .group_by("team", maintain_order=True)
-        .agg(
-            pl.struct(
-                pl.col("event").alias("gw"),
-                "opponent_name",
-                "opponent_short_name",
-                "was_home",
-                pl.col("difficulty").alias("fdr"),
-            ).alias("next_fixtures")
-        )
+        .agg(_upcoming_struct_expr().alias("next_fixtures"))
     )
 
 
@@ -541,6 +575,58 @@ def _explode_to_team_rows(fixtures: pl.DataFrame) -> pl.DataFrame:
     return pl.concat([home, away])
 
 
+def _summarise_point_in_time(
+    fixtures: pl.DataFrame,
+    as_of_gw: int,
+    horizon: int,
+    *,
+    teams: pl.DataFrame | None = None,
+) -> pl.DataFrame:
+    """Compute point-in-time FDR summary and optional upcoming strips in one pass."""
+    empty_schema = _FUSED_SUMMARY_SCHEMA if teams is not None else _SUMMARY_SCHEMA
+    if fixtures.is_empty() or not _REQUIRED_FIXTURE_COLUMNS.issubset(fixtures.columns):
+        return pl.DataFrame(schema=empty_schema)
+
+    scheduled = fixtures.filter(
+        pl.col("event").is_not_null(),
+        pl.col("event") > as_of_gw,
+        pl.col("event") <= as_of_gw + horizon,
+    )
+    if scheduled.is_empty():
+        return pl.DataFrame(schema=empty_schema)
+
+    upcoming = _explode_to_team_rows(scheduled)
+    aggs = [
+        pl.len().alias("n_fixtures"),
+        pl.col("difficulty").mean().alias("avg_difficulty"),
+        pl.col("difficulty").sum().alias("total_difficulty"),
+        pl.col("event").first().alias("next_fixture_gw"),
+        pl.col("opponent").first().alias("next_opponent"),
+        pl.col("was_home").first().alias("next_was_home"),
+        pl.col("difficulty").first().alias("next_fdr"),
+    ]
+    if teams is not None:
+        upcoming = upcoming.join(_opponents_frame(teams), on="opponent", how="left")
+        aggs.append(
+            _upcoming_struct_expr()
+            .filter(_valid_upcoming_expr())
+            .alias("next_fixtures")
+        )
+    return (
+        upcoming.sort(
+            "team",
+            "event",
+            "kickoff_time",
+            "fixture_order",
+            "opponent",
+            nulls_last=True,
+        )
+        .group_by("team", maintain_order=True)
+        .agg(aggs)
+        .sort("avg_difficulty", "team")
+    )
+
+
 def team_fixture_difficulty(
     fixtures: pl.DataFrame, as_of_gw: int, horizon: int = DEFAULT_HORIZON
 ) -> pl.DataFrame:
@@ -561,28 +647,103 @@ def team_fixture_difficulty(
         total difficulty, and the first upcoming fixture in the window. Empty
         when no fixtures fall in the window.
     """
-    if fixtures.is_empty():
-        return pl.DataFrame(schema=_SUMMARY_SCHEMA)
+    return _summarise_point_in_time(fixtures, as_of_gw, horizon)
 
-    scheduled = fixtures.filter(
-        pl.col("event").is_not_null(),
-        pl.col("event") > as_of_gw,
-        pl.col("event") <= as_of_gw + horizon,
+
+def team_fixture_summary_and_upcoming(
+    fixtures: pl.DataFrame,
+    teams: pl.DataFrame,
+    as_of_gw: int,
+    horizon: int = DEFAULT_HORIZON,
+) -> pl.DataFrame:
+    """Compute point-in-time FDR summary and upcoming fixture strips together.
+
+    Args:
+        fixtures: Archived fixture records.
+        teams: Team metadata with ``id``, ``name``, and optional
+            ``short_name``.
+        as_of_gw: Point-in-time cutoff gameweek.
+        horizon: Number of upcoming gameweeks to include.
+
+    Returns:
+        One row per team carrying all :func:`team_fixture_difficulty` columns
+        plus ``next_fixtures`` (empty list when no valid upcoming fixtures
+        exist for that team).
+    """
+    return _summarise_point_in_time(fixtures, as_of_gw, horizon, teams=teams)
+
+
+_CURRENT_SUMMARY_SCHEMA = {
+    **_SUMMARY_SCHEMA,
+    "scheduled_fixture_gws": pl.List(pl.Int64),
+}
+_FUSED_CURRENT_SUMMARY_SCHEMA = {
+    **_CURRENT_SUMMARY_SCHEMA,
+    "next_fixtures": UPCOMING_FIXTURE_DTYPE,
+}
+
+
+def _summarise_current_unstarted(
+    fixtures: pl.DataFrame,
+    horizon: int = DEFAULT_HORIZON,
+    *,
+    window_start_gw: int | None = None,
+    now: datetime | None = None,
+    teams: pl.DataFrame | None = None,
+) -> pl.DataFrame:
+    """Summarise current unstarted fixtures with optional upcoming strips."""
+    empty_schema = (
+        _FUSED_CURRENT_SUMMARY_SCHEMA if teams is not None else _CURRENT_SUMMARY_SCHEMA
     )
+    scheduled = _filter_current_unstarted(fixtures, window_start_gw, now)
+    if scheduled.is_empty():
+        return pl.DataFrame(schema=empty_schema)
+
     upcoming = _explode_to_team_rows(scheduled)
-    summary = upcoming.group_by("team").agg(
-        pl.len().alias("n_fixtures"),
-        pl.col("difficulty").mean().alias("avg_difficulty"),
-        pl.col("difficulty").sum().alias("total_difficulty"),
+    start_gw = (
+        window_start_gw
+        if window_start_gw is not None
+        else upcoming.sort("kickoff_time", "fixture_order", "team", nulls_last=True)[
+            "event"
+        ][0]
     )
+    in_window = upcoming.filter(
+        pl.col("event").is_between(start_gw, start_gw + horizon, closed="left")
+    )
+    if teams is not None:
+        summary = (
+            in_window.join(_opponents_frame(teams), on="opponent", how="left")
+            .sort(
+                "team",
+                "event",
+                "kickoff_time",
+                "fixture_order",
+                "opponent",
+                nulls_last=True,
+            )
+            .group_by("team", maintain_order=True)
+            .agg(
+                pl.len().alias("n_fixtures"),
+                pl.col("difficulty").mean().alias("avg_difficulty"),
+                pl.col("difficulty").sum().alias("total_difficulty"),
+                # Rows are already sorted by event within each team.
+                pl.col("event").cast(pl.Int64).alias("scheduled_fixture_gws"),
+                _upcoming_struct_expr()
+                .filter(_valid_upcoming_expr())
+                .alias("next_fixtures"),
+            )
+        )
+    else:
+        summary = in_window.group_by("team").agg(
+            pl.len().alias("n_fixtures"),
+            pl.col("difficulty").mean().alias("avg_difficulty"),
+            pl.col("difficulty").sum().alias("total_difficulty"),
+            # Keep one entry per fixture so doubles stay countable.
+            pl.col("event").cast(pl.Int64).sort().alias("scheduled_fixture_gws"),
+        )
     next_fixture = (
         upcoming.sort(
-            "team",
-            "event",
-            "kickoff_time",
-            "fixture_order",
-            "opponent",
-            nulls_last=True,
+            "team", "kickoff_time", "fixture_order", "opponent", nulls_last=True
         )
         .group_by("team", maintain_order=True)
         .agg(
@@ -592,15 +753,16 @@ def team_fixture_difficulty(
             pl.col("difficulty").first().alias("next_fdr"),
         )
     )
-    return summary.join(next_fixture, on="team", how="left").sort(
-        "avg_difficulty", "team"
-    )
-
-
-_CURRENT_SUMMARY_SCHEMA = {
-    **_SUMMARY_SCHEMA,
-    "scheduled_fixture_gws": pl.List(pl.Int64),
-}
+    fill_exprs = [
+        pl.col("n_fixtures").fill_null(0),
+        pl.col("total_difficulty").fill_null(0),
+        pl.col("scheduled_fixture_gws").fill_null(pl.lit([], dtype=pl.List(pl.Int64))),
+    ]
+    if teams is not None:
+        fill_exprs.append(
+            pl.col("next_fixtures").fill_null(pl.lit([], dtype=UPCOMING_FIXTURE_DTYPE))
+        )
+    return next_fixture.join(summary, on="team", how="left").with_columns(fill_exprs)
 
 
 def current_team_fixture_difficulty(
@@ -639,47 +801,40 @@ def current_team_fixture_difficulty(
         ``scheduled_fixture_gws``. The next fixture can lie outside the
         aggregate window. Empty if none are known.
     """
-    scheduled = _filter_current_unstarted(fixtures, window_start_gw, now)
-    if scheduled.is_empty():
-        return pl.DataFrame(schema=_CURRENT_SUMMARY_SCHEMA)
+    return _summarise_current_unstarted(
+        fixtures, horizon, window_start_gw=window_start_gw, now=now
+    )
 
-    upcoming = _explode_to_team_rows(scheduled)
-    start_gw = (
-        window_start_gw
-        if window_start_gw is not None
-        else upcoming.sort("kickoff_time", "fixture_order", "team", nulls_last=True)[
-            "event"
-        ][0]
-    )
-    summary = (
-        upcoming.filter(
-            pl.col("event").is_between(start_gw, start_gw + horizon, closed="left")
-        )
-        .group_by("team")
-        .agg(
-            pl.len().alias("n_fixtures"),
-            pl.col("difficulty").mean().alias("avg_difficulty"),
-            pl.col("difficulty").sum().alias("total_difficulty"),
-            # Keep one entry per fixture so doubles stay countable.
-            pl.col("event").cast(pl.Int64).sort().alias("scheduled_fixture_gws"),
-        )
-    )
-    next_fixture = (
-        upcoming.sort(
-            "team", "kickoff_time", "fixture_order", "opponent", nulls_last=True
-        )
-        .group_by("team", maintain_order=True)
-        .agg(
-            pl.col("event").first().alias("next_fixture_gw"),
-            pl.col("opponent").first().alias("next_opponent"),
-            pl.col("was_home").first().alias("next_was_home"),
-            pl.col("difficulty").first().alias("next_fdr"),
-        )
-    )
-    return next_fixture.join(summary, on="team", how="left").with_columns(
-        pl.col("n_fixtures").fill_null(0),
-        pl.col("total_difficulty").fill_null(0),
-        pl.col("scheduled_fixture_gws").fill_null(pl.lit([], dtype=pl.List(pl.Int64))),
+
+def current_team_fixture_summary_and_upcoming(
+    fixtures: pl.DataFrame,
+    teams: pl.DataFrame,
+    horizon: int = DEFAULT_HORIZON,
+    *,
+    window_start_gw: int | None = None,
+    now: datetime | None = None,
+) -> pl.DataFrame:
+    """Compute current unstarted FDR summary and upcoming strips in one pass.
+
+    Args:
+        fixtures: Current archived fixture records, including status flags.
+        teams: Team metadata with ``id``, ``name``, and optional
+            ``short_name``.
+        horizon: Number of gameweeks to include in the planning window.
+        window_start_gw: Optional gameweek anchoring the start of the
+            ``horizon``-gameweek planning window.
+        now: Optional current time; earlier kickoffs are excluded.
+
+    Returns:
+        One row per team with all :func:`current_team_fixture_difficulty`
+        columns plus ``next_fixtures``.
+    """
+    return _summarise_current_unstarted(
+        fixtures,
+        horizon,
+        window_start_gw=window_start_gw,
+        now=now,
+        teams=teams,
     )
 
 
@@ -708,8 +863,7 @@ def attach_team_fdr(
     Returns:
         The form table with ``upcoming_fixtures`` and ``avg_fdr`` columns.
     """
-    fdr = team_fixture_difficulty(fixtures, as_of_gw, horizon)
-    upcoming = team_upcoming_fixtures(fixtures, teams, as_of_gw, horizon)
+    summary = team_fixture_summary_and_upcoming(fixtures, teams, as_of_gw, horizon)
     team_names = teams.select(
         pl.col("id").alias("team"), pl.col("name").alias("team_name")
     )
@@ -718,9 +872,8 @@ def attach_team_fdr(
         pl.col("name").alias("next_opponent_name"),
     )
     named = (
-        fdr.join(team_names, on="team", how="left")
+        summary.join(team_names, on="team", how="left")
         .join(opponent_names, on="next_opponent", how="left")
-        .join(upcoming, on="team", how="left")
         .select(
             "team_name",
             pl.col("n_fixtures").alias("upcoming_fixtures"),

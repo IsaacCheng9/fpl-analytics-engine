@@ -5,11 +5,10 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import _CacheInfo, lru_cache
 from pathlib import Path
-from typing import Annotated, cast
+from typing import Annotated, Protocol, cast
 
 import polars as pl
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
@@ -18,6 +17,7 @@ from fastapi import Path as ApiPath
 from fpl_analytics_engine import (
     api_bootstrap,
     api_overlays,
+    api_player_detail,
     api_squad,
     api_validation,
     club,
@@ -49,20 +49,16 @@ from fpl_analytics_engine.api_bootstrap import (
     _reconcile_live_snapshot_with_disk as _reconcile_live_snapshot_with_disk,
 )
 from fpl_analytics_engine.api_overlays import (
-    CONTEXT_COLUMNS,
+    LIVE_STATUS_COLUMNS as LIVE_STATUS_COLUMNS,
+)
+from fpl_analytics_engine.api_overlays import (
     _at_next_venue,
     _attach_club_fdr,
     _attach_context,
     _element_codes_from_history,
-    _empty_live_status,
-    _live_club_matches_played,
-    _live_player_status,
-    _overlay_live_prices,
     _resolve_fixtures_as_of,
 )
-from fpl_analytics_engine.api_overlays import (
-    LIVE_STATUS_COLUMNS as LIVE_STATUS_COLUMNS,
-)
+from fpl_analytics_engine.api_player_detail import SeasonTeamsLoader
 from fpl_analytics_engine.api_squad import (
     EntryHistoryFetcher,
     EntryPicksFetcher,
@@ -71,7 +67,7 @@ from fpl_analytics_engine.api_squad import (
 from fpl_analytics_engine.api_validation import (
     DEFAULT_CALIBRATION_BINS,
 )
-from fpl_analytics_engine.domain import ELEMENT_TYPE_TO_POSITION, Position
+from fpl_analytics_engine.domain import Position
 from fpl_analytics_engine.schemas import (
     ApiMeta,
     ClubForm,
@@ -80,15 +76,11 @@ from fpl_analytics_engine.schemas import (
     DefconPlayer,
     DefconProbabilityPlayer,
     DefconProbabilityValidation,
-    ExpectedPointsBreakdown,
     ExpectedPointsValidation,
     FormPlayer,
     FormValidation,
     FplTeam,
     PlayerDetail,
-    PlayerGameweek,
-    PlayerSeasonSummary,
-    UpcomingFixture,
 )
 
 DATA_ROOT = Path("data")
@@ -104,124 +96,11 @@ AS_OF_GW_DESCRIPTION = (
 VALIDATION_SEASON_DESCRIPTION = (
     "Archived season to backtest, e.g. 2025-26 (defaults to the live season)."
 )
-# Columns returned by each endpoint, matching the response models in schemas.
-FORM_COLUMNS = [
-    "element",
-    "web_name",
-    "position",
-    "team_name",
-    "price",
-    "window_games",
-    "window_minutes",
-    "window_xg90",
-    "window_xa90",
-    "window_xgi90",
-    "season_xg90",
-    "season_xa90",
-    "season_xgi90",
-    "delta_xg90",
-    "delta_xa90",
-    "delta_xgi90",
-    "window_goals",
-    "window_assists",
-    "season_goals",
-    "season_assists",
-    "window_goals_minus_xg",
-    "season_goals_minus_xg",
-    "window_assists_minus_xa",
-    "season_assists_minus_xa",
-    "window_goals90",
-    "window_assists90",
-    "season_goals90",
-    "season_assists90",
-    "window_goals_minus_xg90",
-    "season_goals_minus_xg90",
-    "window_assists_minus_xa90",
-    "season_assists_minus_xa90",
-    "est_xg90",
-    "est_xa90",
-    "est_xgi90",
-    "projected_minutes",
-    "projected_xgi",
-    "expected_points",
-    "expected_points_gw",
-    "expected_points_breakdown",
-    "expected_points_per_million",
-    "expected_points_3gw",
-    "expected_points_5gw",
-    "window_xg90_per_million",
-    "window_xa90_per_million",
-    *CONTEXT_COLUMNS,
-    "as_of_gw",
-]
-DEFCON_COLUMNS = [
-    "element",
-    "web_name",
-    "position",
-    "team_name",
-    "price",
-    "window_games",
-    "window_minutes",
-    "window_defcon_hits",
-    "window_defcon_games",
-    "window_defcon_hit_rate",
-    "window_defcon",
-    *CONTEXT_COLUMNS,
-    "as_of_gw",
-]
-DEFCON_PROBABILITY_COLUMNS = [
-    "element",
-    "web_name",
-    "position",
-    "team_name",
-    "price",
-    "window_minutes",
-    "window_defcon",
-    "games",
-    "hits",
-    "raw_rate",
-    "prob",
-    *CONTEXT_COLUMNS,
-    "as_of_gw",
-]
-CLUB_FORM_COLUMNS = [
-    "team",
-    "team_name",
-    "window_matches",
-    "season_matches",
-    "window_xg_per_match",
-    "season_xg_per_match",
-    "delta_xg_per_match",
-    "window_goals_for_per_match",
-    "season_goals_for_per_match",
-    "delta_goals_for_per_match",
-    "window_xgc_per_match",
-    "season_xgc_per_match",
-    "delta_xgc_per_match",
-    "window_xgd_per_match",
-    "season_xgd_per_match",
-    "window_goals_against_per_match",
-    "season_goals_against_per_match",
-    "delta_goals_against_per_match",
-    "window_finishing_delta",
-    "season_finishing_delta",
-    "window_concession_delta",
-    "season_concession_delta",
-    "window_finishing_delta_total",
-    "season_finishing_delta_total",
-    "window_concession_delta_total",
-    "season_concession_delta_total",
-    "window_goal_difference_delta",
-    "season_goal_difference_delta",
-    "window_goal_difference_delta_total",
-    "season_goal_difference_delta_total",
-    "attack_form",
-    "defence_form",
-    "upcoming_fixtures",
-    "avg_fdr",
-    "next_fixtures",
-    "as_of_gw",
-]
+# Columns returned by each endpoint, derived from the response schemas.
+FORM_COLUMNS = list(FormPlayer.model_fields)
+DEFCON_COLUMNS = list(DefconPlayer.model_fields)
+DEFCON_PROBABILITY_COLUMNS = list(DefconProbabilityPlayer.model_fields)
+CLUB_FORM_COLUMNS = list(ClubForm.model_fields)
 # Price and playing-time / value context joined onto the probability table by
 # element, so it matches the DefCon form view.
 PROBABILITY_CONTEXT_COLUMNS = [
@@ -235,7 +114,6 @@ PROBABILITY_CONTEXT_COLUMNS = [
     "window_mins_per_appearance",
 ]
 DEFAULT_DEFCON_PROBABILITY_MIN_MINUTES = 60
-SeasonTeamsLoader = Callable[[str], pl.DataFrame]
 
 
 class _SingleFlightLRUCache[**P, R]:
@@ -326,10 +204,10 @@ def _current_data_dir() -> Path:
 @_single_flight_lru_cache()
 def _load_history() -> pl.DataFrame:
     """Load and cache current-season history when analytics are available."""
-    path = _current_data_dir() / "enriched.parquet"
-    if not path.exists():
+    data_dir = _current_data_dir()
+    if not (data_dir / "enriched.parquet").exists():
         return pl.DataFrame()
-    return pl.read_parquet(path)
+    return data.load_enriched(data_dir)
 
 
 @_single_flight_lru_cache()
@@ -598,6 +476,11 @@ def _resolve_prior_defcon(
     return _prior_defcon(all_seasons, season, min_minutes)
 
 
+def _using_default_history(history: pl.DataFrame) -> bool:
+    """Return whether ``history`` matches the cached on-disk current snapshot."""
+    return not app.dependency_overrides and history is _load_history()
+
+
 def _using_default_snapshots(
     history: pl.DataFrame, all_seasons: pl.DataFrame, current_season: str
 ) -> bool:
@@ -608,6 +491,72 @@ def _using_default_snapshots(
         and all_seasons is _load_all_seasons()
         and current_season == _current_season()
     )
+
+
+@_single_flight_lru_cache(maxsize=64)
+def _cached_form_table(
+    season: str, gw: int, window: int, include_prior: bool
+) -> pl.DataFrame:
+    """Cache deterministic form tables for default on-disk snapshots."""
+    prior = _cached_prior_rates(season) if include_prior else None
+    return form.compute_form_table(_load_history(), gw, window, prior)
+
+
+def _resolve_form_table(
+    history: pl.DataFrame,
+    gw: int,
+    window: int,
+    *,
+    prior: pl.DataFrame | None = None,
+    all_seasons: pl.DataFrame | None = None,
+    current_season: str | None = None,
+    include_prior: bool = False,
+) -> pl.DataFrame:
+    """Return cached form table for default on-disk snapshots, or compute."""
+    if include_prior:
+        if (
+            all_seasons is not None
+            and current_season is not None
+            and _using_default_snapshots(history, all_seasons, current_season)
+            and prior is _cached_prior_rates(current_season)
+        ):
+            return _cached_form_table(current_season, gw, window, True)
+        return form.compute_form_table(history, gw, window, prior)
+    if _using_default_history(history) and (
+        current_season is None or current_season == _current_season()
+    ):
+        return _cached_form_table(_current_season(), gw, window, False)
+    return form.compute_form_table(history, gw, window)
+
+
+@_single_flight_lru_cache(maxsize=64)
+def _cached_element_codes(season: str, gw: int) -> pl.DataFrame:
+    """Cache per-element stable codes up to ``gw`` for default snapshots."""
+    del season  # Keyed by season so season switches stay isolated.
+    return _element_codes_from_history(_load_history(), gw)
+
+
+def _resolve_element_codes(history: pl.DataFrame, gw: int) -> pl.DataFrame:
+    """Return cached element codes for default on-disk history, or compute."""
+    if _using_default_history(history):
+        return _cached_element_codes(_current_season(), gw)
+    return _element_codes_from_history(history, gw)
+
+
+@_single_flight_lru_cache(maxsize=64)
+def _cached_club_form_table(season: str, gw: int, window: int) -> pl.DataFrame:
+    """Cache deterministic club-form tables for default on-disk snapshots."""
+    del season  # Keyed by season so season switches stay isolated.
+    return club.compute_club_form_table(_load_history(), gw, window)
+
+
+def _resolve_club_form_table(
+    history: pl.DataFrame, gw: int, window: int
+) -> pl.DataFrame:
+    """Return cached club-form table for default on-disk history, or compute."""
+    if _using_default_history(history):
+        return _cached_club_form_table(_current_season(), gw, window)
+    return club.compute_club_form_table(history, gw, window)
 
 
 def get_entry_picks_fetcher() -> EntryPicksFetcher:
@@ -766,15 +715,6 @@ def players_current_context(
     )
 
 
-def _live_teams_cache_key(
-    live_teams: pl.DataFrame | None,
-) -> tuple[tuple[int, int | None], ...] | None:
-    """Build a hashable cache key for code-verified live club overrides."""
-    if live_teams is None:
-        return None
-    return tuple(live_teams.sort("element").iter_rows())
-
-
 @_single_flight_lru_cache(maxsize=32)
 def _cached_expected_points_horizons(
     data_root: Path,
@@ -783,13 +723,13 @@ def _cached_expected_points_horizons(
     target_gw: int,
     window: int,
     use_live_fixtures: bool,
-    live_teams_key: tuple[tuple[int, int | None], ...] | None,
+    live_teams_key: api_overlays.LiveTeamsKey | None,
     filter_injured: bool = False,
-) -> dict[int, pl.DataFrame | None]:
-    """Cache deterministic 1/3/5-GW expected-points horizons for default snapshots.
+) -> pl.DataFrame | None:
+    """Cache pre-joined 1/3/5-GW expected-points horizons for default snapshots.
 
-    Callers share the returned frames, so derive new frames from them and
-    never modify them in place.
+    Callers share the returned frame, so derive new frames from it and never
+    modify it in place.
     """
     del data_root  # Keyed by DATA_ROOT so test overrides stay isolated.
     history = _load_history()
@@ -799,101 +739,75 @@ def _cached_expected_points_horizons(
         if use_live_fixtures
         else _resolve_fixtures_as_of(_load_fixtures(), _load_fixture_snapshots(), gw)
     )
-    prior = _cached_prior_rates(season)
-    defcon_probs = _defcon_probabilities(
-        history,
-        all_seasons,
-        season,
-        gw,
-        expected_points.FULL_APPEARANCE_MINUTES,
-    )
-    live_teams = (
-        pl.DataFrame(
-            {
-                "element": [element for element, _ in live_teams_key],
-                "team": [team for _, team in live_teams_key],
-            },
-            schema={"element": pl.Int64, "team": pl.Int64},
-        )
-        if live_teams_key is not None
-        else None
-    )
-    player_snapshots = _load_player_snapshots() if filter_injured else None
-    return expected_points.compute_expected_points_horizons(
+    horizons = expected_points.compute_expected_points_horizons(
         history,
         gw,
         fixtures_data,
         target_gw,
         (1, 3, 5),
         breakdown_horizons=(1,),
-        prior=prior,
-        defcon_probabilities=defcon_probs,
-        teams=live_teams,
+        prior=_cached_prior_rates(season),
+        defcon_probabilities=_defcon_probabilities(
+            history,
+            all_seasons,
+            season,
+            gw,
+            expected_points.FULL_APPEARANCE_MINUTES,
+        ),
+        teams=api_overlays.live_teams_from_cache_key(live_teams_key),
         window=window,
-        player_snapshots=player_snapshots,
+        form_table=_cached_form_table(season, gw, window, True),
+        player_snapshots=_load_player_snapshots() if filter_injured else None,
     )
+    return api_overlays.combine_expected_points_horizons(horizons)
 
 
-def _attach_expected_points(
-    table: pl.DataFrame,
+def _build_expected_points_horizons_loader(
     history: pl.DataFrame,
     all_seasons: pl.DataFrame,
     season: str,
-    prior: pl.DataFrame | None,
     fixtures_data: pl.DataFrame,
+    fixture_snapshots: pl.DataFrame,
+    player_snapshots: pl.DataFrame,
     gw: int,
     target_gw: int,
     window: int,
-    live_players: pl.DataFrame | None = None,
-    element_codes: pl.DataFrame | None = None,
-    form_table: pl.DataFrame | None = None,
     *,
-    player_snapshots: pl.DataFrame | None = None,
-    use_default_fixtures: bool = False,
-    use_live_fixtures: bool = True,
-) -> pl.DataFrame:
-    """Attach 1-GW breakdown and 1/3/5-GW expected points from ``target_gw``."""
-    load_horizons = None
-    can_filter_injured = (
-        live_players is not None
-        and player_snapshots is not None
-        and not player_snapshots.is_empty()
-    )
-    if use_default_fixtures and _using_default_snapshots(history, all_seasons, season):
-
-        def _load_cached(
-            live_teams: pl.DataFrame | None,
-            filter_injured: bool,
-        ) -> dict[int, pl.DataFrame | None]:
-            return _cached_expected_points_horizons(
-                DATA_ROOT,
-                season,
-                gw,
-                target_gw,
-                window,
-                use_live_fixtures,
-                _live_teams_cache_key(live_teams),
-                filter_injured and can_filter_injured,
-            )
-
-        load_horizons = _load_cached
-    return api_overlays._attach_expected_points(
-        table,
-        history,
-        all_seasons,
-        season,
-        prior,
-        fixtures_data,
-        gw,
-        target_gw,
-        window,
-        load_defcon_probabilities=_defcon_probabilities,
-        load_horizons=load_horizons,
-        live_players=live_players,
-        element_codes=element_codes,
-        form_table=form_table,
+    is_live: bool,
+) -> api_overlays.ExpectedPointsHorizonsLoader | None:
+    """Return a cached horizons loader for default snapshots, else ``None``."""
+    use_default_fixtures = api_player_detail.use_default_fixtures(
+        has_dependency_overrides=bool(app.dependency_overrides),
+        is_live=is_live,
+        fixtures_data=fixtures_data,
+        fixture_snapshots=fixture_snapshots,
         player_snapshots=player_snapshots,
+        load_fixtures=_load_fixtures,
+        load_fixture_snapshots=_load_fixture_snapshots,
+        load_player_snapshots=_load_player_snapshots,
     )
+    if not (
+        use_default_fixtures and _using_default_snapshots(history, all_seasons, season)
+    ):
+        return None
+    can_filter_injured = is_live and not player_snapshots.is_empty()
+
+    def _load_cached(
+        live_teams: pl.DataFrame | None,
+        filter_injured: bool,
+    ) -> pl.DataFrame | None:
+        return _cached_expected_points_horizons(
+            DATA_ROOT,
+            season,
+            gw,
+            target_gw,
+            window,
+            is_live,
+            api_overlays.live_teams_cache_key(live_teams),
+            filter_injured and can_filter_injured,
+        )
+
+    return _load_cached
 
 
 @app.get("/players/form")
@@ -935,7 +849,15 @@ def players_form(
     """
     _require_current_history(history)
     gw = _resolve_as_of_gw(history, as_of_gw)
-    table = form.compute_form_table(history, gw, window, prior)
+    table = _resolve_form_table(
+        history,
+        gw,
+        window,
+        prior=prior,
+        all_seasons=all_seasons,
+        current_season=current_season,
+        include_prior=True,
+    )
     flagged = form.flag_players(
         table,
         min_window_minutes=min_minutes,
@@ -943,9 +865,8 @@ def players_form(
         position=position.value if position is not None else None,
         top_k=top_k,
     )
-    element_codes = _element_codes_from_history(history, gw)
-    if as_of_gw is None:
-        flagged = _overlay_live_prices(flagged, players, element_codes=element_codes)
+    element_codes = _resolve_element_codes(history, gw)
+    is_live = as_of_gw is None
     flagged = _attach_context(
         flagged,
         fixtures_data,
@@ -955,16 +876,23 @@ def players_form(
         gw,
         fdr_horizon,
         element_codes=element_codes,
+        overlay_live_prices=is_live,
     )
-    is_live = as_of_gw is None
     planning_gw = _resolve_planning_start_gw(events, now) if is_live else None
-    use_default_fixtures = (
-        not app.dependency_overrides
-        and fixtures_data is _load_fixtures()
-        and (is_live or fixture_snapshots is _load_fixture_snapshots())
-        and (not is_live or player_snapshots is _load_player_snapshots())
+    ep_target_gw = max(gw + 1, planning_gw or 0)
+    load_horizons = _build_expected_points_horizons_loader(
+        history,
+        all_seasons,
+        current_season,
+        fixtures_data,
+        fixture_snapshots,
+        player_snapshots,
+        gw,
+        ep_target_gw,
+        window,
+        is_live=is_live,
     )
-    flagged = _attach_expected_points(
+    flagged = api_overlays._attach_expected_points(
         flagged,
         history,
         all_seasons,
@@ -974,37 +902,16 @@ def players_form(
         if is_live
         else _resolve_fixtures_as_of(fixtures_data, fixture_snapshots, gw),
         gw,
-        max(gw + 1, planning_gw or 0),
+        ep_target_gw,
         window,
+        load_defcon_probabilities=_defcon_probabilities,
+        load_horizons=load_horizons,
         live_players=players if is_live else None,
         element_codes=element_codes,
         form_table=table,
         player_snapshots=player_snapshots if is_live else None,
-        use_default_fixtures=use_default_fixtures,
-        use_live_fixtures=is_live,
     )
     return [FormPlayer(**row) for row in flagged.select(FORM_COLUMNS).to_dicts()]
-
-
-def _compute_form_validation(
-    history: pl.DataFrame,
-    all_seasons: pl.DataFrame,
-    current_season: str,
-    window: int,
-    horizon: int,
-    season: str | None,
-) -> FormValidation:
-    """Run the player form-signal backtest for one season."""
-    return api_validation._compute_form_validation(
-        history,
-        all_seasons,
-        current_season,
-        window,
-        horizon,
-        season,
-        resolve_prior_rates=_resolve_prior_rates,
-        require_current_history=_require_current_history,
-    )
 
 
 @lru_cache(maxsize=32)
@@ -1012,8 +919,15 @@ def _cached_form_validation(
     window: int, horizon: int, season: str | None
 ) -> FormValidation:
     """Cache deterministic form-validation results for default snapshots."""
-    return _compute_form_validation(
-        _load_history(), _load_all_seasons(), _current_season(), window, horizon, season
+    return api_validation._compute_form_validation(
+        _load_history(),
+        _load_all_seasons(),
+        _current_season(),
+        window,
+        horizon,
+        season,
+        resolve_prior_rates=_resolve_prior_rates,
+        require_current_history=_require_current_history,
     )
 
 
@@ -1037,8 +951,15 @@ def players_form_validation(
     """
     if _using_default_snapshots(history, all_seasons, current_season):
         return _cached_form_validation(window, horizon, season)
-    return _compute_form_validation(
-        history, all_seasons, current_season, window, horizon, season
+    return api_validation._compute_form_validation(
+        history,
+        all_seasons,
+        current_season,
+        window,
+        horizon,
+        season,
+        resolve_prior_rates=_resolve_prior_rates,
+        require_current_history=_require_current_history,
     )
 
 
@@ -1064,7 +985,7 @@ def players_defcon(
     """
     _require_current_history(history)
     gw = _resolve_as_of_gw(history, as_of_gw)
-    table = form.compute_form_table(history, gw, window)
+    table = _resolve_form_table(history, gw, window)
     flagged = form.flag_defcon(
         table,
         min_window_minutes=min_minutes,
@@ -1072,9 +993,7 @@ def players_defcon(
         position=position.value if position is not None else None,
         top_k=top_k,
     )
-    element_codes = _element_codes_from_history(history, gw)
-    if as_of_gw is None:
-        flagged = _overlay_live_prices(flagged, players, element_codes=element_codes)
+    element_codes = _resolve_element_codes(history, gw)
     flagged = _attach_context(
         flagged,
         fixtures_data,
@@ -1084,6 +1003,7 @@ def players_defcon(
         gw,
         fdr_horizon,
         element_codes=element_codes,
+        overlay_live_prices=as_of_gw is None,
     )
     return [DefconPlayer(**row) for row in flagged.select(DEFCON_COLUMNS).to_dicts()]
 
@@ -1207,13 +1127,21 @@ def players_defcon_probability(
     )
     # Join the price and value/playing-time context (over the default window) so
     # the probability table matches the DefCon form columns.
-    element_codes = _element_codes_from_history(history, gw)
-    context_table = form.compute_form_table(history, gw, form.DEFAULT_WINDOW)
-    if as_of_gw is None:
-        context_table = _overlay_live_prices(
-            context_table, players, element_codes=element_codes
+    element_codes = _resolve_element_codes(history, gw)
+    context_table = _resolve_form_table(
+        history,
+        gw,
+        form.DEFAULT_WINDOW,
+        current_season=current_season,
+    )
+    context_cols = list(PROBABILITY_CONTEXT_COLUMNS)
+    if is_live:
+        context_cols.extend(
+            col
+            for col in ("window_xgi90", "season_points")
+            if col in context_table.columns
         )
-    context = context_table.select(PROBABILITY_CONTEXT_COLUMNS)
+    context = context_table.select(context_cols)
     ranked = ranked.join(context, on="element", how="left")
     ranked = _attach_context(
         ranked,
@@ -1224,6 +1152,7 @@ def players_defcon_probability(
         gw,
         fdr_horizon,
         element_codes=element_codes,
+        overlay_live_prices=is_live,
     )
     return [
         DefconProbabilityPlayer(**row)
@@ -1231,39 +1160,20 @@ def players_defcon_probability(
     ]
 
 
-def _compute_defcon_probability_validation(
-    history: pl.DataFrame,
-    all_seasons: pl.DataFrame,
-    current_season: str,
-    bins: int,
-    min_minutes: int,
-    season: str | None,
-) -> DefconProbabilityValidation:
-    """Backtest the live model defaults and use bins only for reported calibration."""
-    return api_validation._compute_defcon_probability_validation(
-        history,
-        all_seasons,
-        current_season,
-        bins,
-        min_minutes,
-        season,
-        resolve_prior_defcon=_resolve_prior_defcon,
-        require_current_history=_require_current_history,
-    )
-
-
 @lru_cache(maxsize=32)
 def _cached_defcon_probability_validation(
     bins: int, min_minutes: int, season: str | None
 ) -> DefconProbabilityValidation:
     """Cache deterministic DefCon validation results for default snapshots."""
-    return _compute_defcon_probability_validation(
+    return api_validation._compute_defcon_probability_validation(
         _load_history(),
         _load_all_seasons(),
         _current_season(),
         bins,
         min_minutes,
         season,
+        resolve_prior_defcon=_resolve_prior_defcon,
+        require_current_history=_require_current_history,
     )
 
 
@@ -1288,8 +1198,15 @@ def players_defcon_probability_validation(
     """
     if _using_default_snapshots(history, all_seasons, current_season):
         return _cached_defcon_probability_validation(bins, min_minutes, season)
-    return _compute_defcon_probability_validation(
-        history, all_seasons, current_season, bins, min_minutes, season
+    return api_validation._compute_defcon_probability_validation(
+        history,
+        all_seasons,
+        current_season,
+        bins,
+        min_minutes,
+        season,
+        resolve_prior_defcon=_resolve_prior_defcon,
+        require_current_history=_require_current_history,
     )
 
 
@@ -1397,7 +1314,7 @@ def clubs_form(
     """
     _require_current_history(history)
     gw = _resolve_as_of_gw(history, as_of_gw)
-    table = club.compute_club_form_table(history, gw, window)
+    table = _resolve_club_form_table(history, gw, window)
     if top_k is not None:
         table = table.head(top_k)
     table = _attach_club_fdr(
@@ -1406,35 +1323,13 @@ def clubs_form(
     return [ClubForm(**row) for row in table.select(CLUB_FORM_COLUMNS).to_dicts()]
 
 
-def _compute_club_form_validation(
-    history: pl.DataFrame,
-    all_seasons: pl.DataFrame,
-    current_season: str,
-    window: int,
-    horizon: int,
-    min_train_rows: int,
-    season: str | None,
-) -> list[ClubFormValidation]:
-    """Run the club-form validation backtest for one season."""
-    return api_validation._compute_club_form_validation(
-        history,
-        all_seasons,
-        current_season,
-        window,
-        horizon,
-        min_train_rows,
-        season,
-        require_current_history=_require_current_history,
-    )
-
-
 @lru_cache(maxsize=32)
 def _cached_club_form_validation(
     window: int, horizon: int, min_train_rows: int, season: str | None
 ) -> tuple[ClubFormValidation, ...]:
     """Cache deterministic club-form validation results for default snapshots."""
     return tuple(
-        _compute_club_form_validation(
+        api_validation._compute_club_form_validation(
             _load_history(),
             _load_all_seasons(),
             _current_season(),
@@ -1442,6 +1337,7 @@ def _cached_club_form_validation(
             horizon,
             min_train_rows,
             season,
+            require_current_history=_require_current_history,
         )
     )
 
@@ -1473,84 +1369,15 @@ def clubs_form_validation(
         return list(
             _cached_club_form_validation(window, horizon, min_train_rows, season)
         )
-    return _compute_club_form_validation(
-        history, all_seasons, current_season, window, horizon, min_train_rows, season
-    )
-
-
-@dataclass(frozen=True)
-class _PlayerMetadata:
-    """Resolved player identity and club metadata for PlayerDetail."""
-
-    web_name: str
-    position: str | None
-    team_id: int | None
-    team_name: str | None
-
-
-def _resolve_team_id(latest: dict, teams: pl.DataFrame) -> int | None:
-    """Resolve a player's club id from their latest row or team metadata."""
-    team_id = latest.get("team")
-    if isinstance(team_id, int) and not isinstance(team_id, bool):
-        return team_id
-    team_name = latest.get("team_name")
-    if not isinstance(team_name, str) or not team_name:
-        return None
-    labels = fixtures.team_labels(teams)
-    if labels.is_empty():
-        return None
-    matched = labels.filter(pl.col("name") == team_name)
-    if matched.is_empty():
-        return None
-    return cast(int, matched["id"][0])
-
-
-def _snapshot_player_metadata(
-    snapshot_row: pl.DataFrame,
-    teams: pl.DataFrame,
-    later_rows: pl.DataFrame,
-    *,
-    include_club: bool,
-) -> _PlayerMetadata | None:
-    """Resolve current-season metadata when a player has no rows by cutoff.
-
-    Prefer the live players snapshot for ``web_name`` and ``position``, which
-    only label the player, and fall back to their earliest later row. Resolve
-    the club from the live snapshot only when ``include_club`` is set, because
-    no archived source records a player's club before their first row. Return
-    ``None`` when no non-empty ``web_name`` can be resolved.
-    """
-    snapshot = {} if snapshot_row.is_empty() else snapshot_row.row(0, named=True)
-    later = {} if later_rows.is_empty() else later_rows.sort("round").row(0, named=True)
-
-    web_name = next(
-        (
-            name.strip()
-            for name in (snapshot.get("web_name"), later.get("web_name"))
-            if isinstance(name, str) and name.strip()
-        ),
-        None,
-    )
-    if web_name is None:
-        return None
-    position = ELEMENT_TYPE_TO_POSITION.get(
-        cast(int, snapshot.get("element_type"))
-    ) or cast(str | None, later.get("position"))
-
-    team_id = cast(int | None, snapshot.get("team")) if include_club else None
-    team_name: str | None = None
-    labels = fixtures.team_labels(teams)
-    if team_id is not None and not labels.is_empty():
-        matched = labels.filter(pl.col("id") == team_id)
-        if matched.is_empty():
-            team_id = None
-        else:
-            team_name = cast(str, matched["name"][0])
-    return _PlayerMetadata(
-        web_name=web_name,
-        position=position,
-        team_id=team_id,
-        team_name=team_name,
+    return api_validation._compute_club_form_validation(
+        history,
+        all_seasons,
+        current_season,
+        window,
+        horizon,
+        min_train_rows,
+        season,
+        require_current_history=_require_current_history,
     )
 
 
@@ -1586,263 +1413,82 @@ def player_detail(
     their club is then only knowable from later data. Name, position, and the
     live snapshot fields stay present-day in both cases.
     """
-    selected_season = season or current_season
-    is_current_season = selected_season == current_season
-    if is_current_season:
-        _require_current_history(history)
-    if all_seasons.is_empty() and not is_current_season:
-        raise HTTPException(status_code=404, detail="Season not found for player")
-
-    current_identity = (pl.col("season") == current_season) & (
-        pl.col("element") == element
-    )
-    current = (
-        all_seasons.filter(current_identity)
-        if not all_seasons.is_empty()
-        else pl.DataFrame()
-    )
-    snapshot_row = (
-        players.filter(pl.col("id").cast(pl.Int64) == element).head(1)
-        if not players.is_empty() and "id" in players.columns
-        else pl.DataFrame()
-    )
-    if current.is_empty() and snapshot_row.is_empty():
-        raise HTTPException(status_code=404, detail="Player not found")
-
-    code = (
-        current.sort("round")["code"][-1]
-        if not current.is_empty() and "code" in current.columns
-        else None
-    )
-    if code is None and not snapshot_row.is_empty() and "code" in snapshot_row.columns:
-        code = snapshot_row["code"][0]
-
-    # Keep current rows by element even when their stable code is missing.
-    if all_seasons.is_empty():
-        player_history = pl.DataFrame()
-    elif code is not None:
-        player_history = all_seasons.filter(
-            ((pl.col("season") != current_season) & (pl.col("code") == code))
-            | current_identity
-        )
-    else:
-        player_history = current
-
-    available_seasons = (
-        sorted(
-            (str(value) for value in player_history["season"].drop_nulls().unique()),
-            key=data.season_sort_key,
-        )
-        if not player_history.is_empty() and "season" in player_history.columns
-        else []
-    )
-    selected_history = (
-        player_history.filter(pl.col("season") == selected_season)
-        if not player_history.is_empty() and "season" in player_history.columns
-        else pl.DataFrame()
-    )
-    if selected_history.is_empty() and not is_current_season:
-        raise HTTPException(status_code=404, detail="Season not found for player")
-
-    cutoff_history = (
-        history
-        if is_current_season
-        else all_seasons.filter(pl.col("season") == selected_season)
-    )
-    gw = _resolve_as_of_gw(cutoff_history, as_of_gw)
-    season_history = (
-        selected_history.filter(pl.col("round") <= gw)
-        if not selected_history.is_empty()
-        else pl.DataFrame()
-    )
-
-    if season_history.is_empty():
-        if not is_current_season:
-            raise HTTPException(status_code=404, detail="Season not found for player")
-        metadata = _snapshot_player_metadata(
-            snapshot_row, teams, current, include_club=as_of_gw is None
-        )
-        if metadata is None:
-            raise HTTPException(status_code=404, detail="Season not found for player")
-        if selected_season not in available_seasons:
-            available_seasons = sorted(
-                [*available_seasons, selected_season],
-                key=data.season_sort_key,
-            )
-    else:
-        latest = season_history.sort("round", "kickoff_time").row(-1, named=True)
-        metadata = _PlayerMetadata(
-            web_name=cast(str, latest["web_name"]),
-            position=cast(str | None, latest.get("position")),
-            team_id=_resolve_team_id(latest, teams),
-            team_name=cast(str | None, latest.get("team_name")),
-        )
-
-    summary_history = (
-        player_history.filter(
-            (pl.col("season") < selected_season)
-            | ((pl.col("season") == selected_season) & (pl.col("round") <= gw))
-        )
-        if not player_history.is_empty()
-        else pl.DataFrame()
-    )
-    season_cols = list(PlayerSeasonSummary.model_fields)
-    seasons_list = (
-        [
-            PlayerSeasonSummary(**row)
-            for row in player.season_summaries(summary_history)
-            .select(season_cols)
-            .to_dicts()
-        ]
-        if not summary_history.is_empty()
-        else []
-    )
-
-    gw_cols = list(PlayerGameweek.model_fields)
-    if season_history.is_empty():
-        gameweeks_list: list[PlayerGameweek] = []
-    else:
-        # Resolve opponent ids against the selected season's own teams snapshot
-        # so promoted/relegated ids never mismatch live team metadata.
-        season_teams = (
-            teams if is_current_season else load_season_teams(selected_season)
-        )
-        gameweeks = player.player_gameweeks(season_history, window, teams=season_teams)
-        gameweeks_list = [
-            PlayerGameweek(**row) for row in gameweeks.select(gw_cols).to_dicts()
-        ]
-
-    next_fixtures: list[UpcomingFixture] = []
-    if is_current_season and metadata.team_id is not None:
-        point_in_time_fixtures = _resolve_fixtures_as_of(
-            fixtures_data, fixture_snapshots, gw
-        )
-        upcoming = fixtures.team_upcoming_fixtures(
-            point_in_time_fixtures, teams, gw, DEFAULT_FDR_HORIZON
-        ).filter(pl.col("team") == metadata.team_id)
-        next_fixtures = [
-            UpcomingFixture(**item)
-            for items in upcoming["next_fixtures"].to_list()
-            for item in items
-        ]
-
-    expected_code = (
-        code if isinstance(code, int) and not isinstance(code, bool) else None
-    )
-    live_status = (
-        _live_player_status(players, element, expected_code=expected_code)
-        if is_current_season
-        else _empty_live_status()
-    )
-    club_matches_played = (
-        _live_club_matches_played(
-            fixtures_data,
-            players,
-            element,
-            metadata.team_id,
-            expected_code=expected_code,
-        )
-        if is_current_season
-        else None
-    )
-    ep_value: float | None = None
-    ep_gw: int | None = None
-    ep_3gw: float | None = None
-    ep_5gw: float | None = None
-    ep_breakdown: ExpectedPointsBreakdown | None = None
-    if (
-        is_current_season
-        and not season_history.is_empty()
-        and {"team", *form.EXPECTED_STATS.values()}.issubset(history.columns)
-        and not history.filter(
-            (pl.col("element") == element) & (pl.col("round") <= gw)
-        ).is_empty()
-    ):
-        is_live = as_of_gw is None
-        planning_gw = _resolve_planning_start_gw(events, now) if is_live else None
-        use_default_fixtures = (
-            not app.dependency_overrides
-            and fixtures_data is _load_fixtures()
-            and (is_live or fixture_snapshots is _load_fixture_snapshots())
-            and (not is_live or player_snapshots is _load_player_snapshots())
-        )
-        ep_fixtures = (
-            fixtures_data
-            if is_live
-            else _resolve_fixtures_as_of(fixtures_data, fixture_snapshots, gw)
-        )
-        ep_target_gw = max(gw + 1, planning_gw or 0) if is_live else gw + 1
-        if not expected_points.horizon_schedule(
-            ep_fixtures, ep_target_gw, 5
-        ).is_empty():
-            ep_row = _attach_expected_points(
-                pl.DataFrame(
-                    {
-                        "element": [element],
-                        "status": [cast(str | None, live_status["status"])],
-                        "chance_of_playing_next_round": [
-                            cast(
-                                int | None,
-                                live_status["chance_of_playing_next_round"],
-                            )
-                        ],
-                    },
-                    schema={
-                        "element": pl.Int64,
-                        "status": pl.String,
-                        "chance_of_playing_next_round": pl.Int64,
-                    },
-                ),
+    return api_player_detail.build_player_detail_response(
+        element=element,
+        all_seasons=all_seasons,
+        history=history,
+        current_season=current_season,
+        players=players,
+        fixtures_data=fixtures_data,
+        fixture_snapshots=fixture_snapshots,
+        player_snapshots=player_snapshots,
+        teams=teams,
+        load_season_teams=load_season_teams,
+        events=events,
+        now=now,
+        window=window,
+        season=season,
+        as_of_gw=as_of_gw,
+        fdr_horizon=DEFAULT_FDR_HORIZON,
+        require_current_history=_require_current_history,
+        resolve_as_of_gw=_resolve_as_of_gw,
+        resolve_planning_start_gw=_resolve_planning_start_gw,
+        resolve_prior_rates=_resolve_prior_rates,
+        resolve_element_codes=_resolve_element_codes,
+        load_defcon_probabilities=_defcon_probabilities,
+        make_horizons_loader=lambda gw, target_gw, win, *, is_live: (
+            _build_expected_points_horizons_loader(
                 history,
                 all_seasons,
                 current_season,
-                _resolve_prior_rates(all_seasons, current_season),
-                ep_fixtures,
+                fixtures_data,
+                fixture_snapshots,
+                player_snapshots,
                 gw,
-                ep_target_gw,
-                window,
-                live_players=players if is_live else None,
-                element_codes=_element_codes_from_history(history, gw),
-                player_snapshots=player_snapshots if is_live else None,
-                use_default_fixtures=use_default_fixtures,
-                use_live_fixtures=is_live,
-            ).row(0, named=True)
-            ep_value = cast(float | None, ep_row["expected_points"])
-            ep_gw = cast(int | None, ep_row["expected_points_gw"])
-            ep_3gw = cast(float | None, ep_row["expected_points_3gw"])
-            ep_5gw = cast(float | None, ep_row["expected_points_5gw"])
-            raw_breakdown = cast(
-                dict[str, float] | None, ep_row["expected_points_breakdown"]
+                target_gw,
+                win,
+                is_live=is_live,
             )
-            if raw_breakdown is not None:
-                ep_breakdown = ExpectedPointsBreakdown(**raw_breakdown)
-
-    return PlayerDetail(
-        element=element,
-        code=code,
-        as_of_gw=gw,
-        web_name=metadata.web_name,
-        position=metadata.position,
-        team_name=metadata.team_name,
-        rolling_window=window,
-        selected_season=selected_season,
-        available_seasons=available_seasons,
-        next_fixtures=next_fixtures,
-        gameweeks=gameweeks_list,
-        seasons=seasons_list,
-        status=cast(str | None, live_status["status"]),
-        chance_of_playing_next_round=cast(
-            int | None, live_status["chance_of_playing_next_round"]
         ),
-        news=cast(str | None, live_status["news"]),
-        yellow_cards=cast(int | None, live_status["yellow_cards"]),
-        club_matches_played=club_matches_played,
-        penalties_order=cast(int | None, live_status["penalties_order"]),
-        corners_order=cast(int | None, live_status["corners_order"]),
-        direct_freekicks_order=cast(int | None, live_status["direct_freekicks_order"]),
-        expected_points=ep_value,
-        expected_points_gw=ep_gw,
-        expected_points_3gw=ep_3gw,
-        expected_points_5gw=ep_5gw,
-        expected_points_breakdown=ep_breakdown,
     )
+
+
+class _ClearableCache(Protocol):
+    """Protocol for cached loaders and derived caches supporting reset."""
+
+    def cache_clear(self) -> None:
+        """Clear all entries from the cache."""
+
+
+_ALL_CACHES: tuple[_ClearableCache, ...] = (
+    _current_season,
+    _load_history,
+    _load_fixtures,
+    _load_fixture_snapshots,
+    _load_player_snapshots,
+    _load_season_fixture_snapshots,
+    _load_season_player_snapshots,
+    _load_teams,
+    _load_season_teams,
+    _load_events,
+    _load_players_snapshot,
+    _load_all_seasons,
+    _cached_prior_rates,
+    _cached_prior_defcon,
+    _cached_form_table,
+    _cached_element_codes,
+    _cached_club_form_table,
+    _cached_expected_points_horizons,
+    _cached_defcon_probabilities,
+    _cached_form_validation,
+    _cached_defcon_probability_validation,
+    _cached_expected_points_validation,
+    _cached_club_form_validation,
+)
+
+
+def clear_all_caches() -> None:
+    """Clear every cached data loader, derived model cache, and live bootstrap."""
+    for cache in _ALL_CACHES:
+        cache.cache_clear()
+    _clear_live_bootstrap_cache()

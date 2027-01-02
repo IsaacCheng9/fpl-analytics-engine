@@ -1074,3 +1074,102 @@ def test_fixture_difficulty_past_the_final_gameweek_keeps_its_schema() -> None:
 
     assert summary.is_empty()
     assert summary.schema == fixtures._SUMMARY_SCHEMA
+
+
+def test_fused_point_in_time_summary_matches_separate_helpers() -> None:
+    teams = pl.DataFrame(
+        {
+            "id": [10, 20, 30],
+            "name": ["Arsenal", "Spurs", "Chelsea"],
+            "short_name": ["ARS", None, "CHE"],
+        }
+    )
+    feed = pl.DataFrame(
+        [
+            {
+                **_fixture(11, home=10, away=20, h_diff=2, a_diff=5),
+                "id": 2,
+                "kickoff_time": "2026-10-10T14:00:00Z",
+            },
+            # Double gameweek with reversed kickoff order and an unknown opponent.
+            {
+                **_fixture(13, home=10, away=30, h_diff=3, a_diff=4),
+                "id": 5,
+                "kickoff_time": "2026-10-28T19:45:00Z",
+            },
+            {
+                **_fixture(13, home=99, away=10, h_diff=4, a_diff=5),
+                "id": 4,
+                "kickoff_time": "2026-10-24T12:30:00Z",
+            },
+        ]
+    )
+
+    fused = fixtures.team_fixture_summary_and_upcoming(
+        feed, teams, as_of_gw=10, horizon=5
+    )
+    fdr = fixtures.team_fixture_difficulty(feed, as_of_gw=10, horizon=5)
+    upcoming = fixtures.team_upcoming_fixtures(feed, teams, as_of_gw=10, horizon=5)
+
+    assert fused.drop("next_fixtures").equals(fdr)
+    expected_strips = _strips(upcoming)
+    for row in fused.to_dicts():
+        assert row["next_fixtures"] == expected_strips.get(row["team"], [])
+
+
+def test_fused_current_summary_matches_separate_helpers() -> None:
+    teams = pl.DataFrame(
+        {
+            "id": [10, 20, 30, 40],
+            "name": ["Arsenal", "Spurs", "Chelsea", "Fulham"],
+            "short_name": ["ARS", "TOT", "CHE", "FUL"],
+        }
+    )
+    feed = pl.DataFrame(
+        [
+            _scheduled_fixture(
+                6,
+                id=1,
+                team_h=10,
+                team_a=20,
+                team_h_difficulty=2,
+                team_a_difficulty=4,
+                kickoff_time="2026-10-03T14:00:00Z",
+            ),
+            _scheduled_fixture(
+                6,
+                id=2,
+                team_h=30,
+                team_a=10,
+                team_h_difficulty=3,
+                team_a_difficulty=5,
+                kickoff_time="2026-10-06T19:30:00Z",
+            ),
+            # Outside [6, 11) window: still sets next fixture for team 40.
+            _scheduled_fixture(
+                12,
+                id=3,
+                team_h=40,
+                team_a=20,
+                team_h_difficulty=2,
+                team_a_difficulty=3,
+                kickoff_time="2026-11-14T15:00:00Z",
+            ),
+        ]
+    )
+    now = datetime(2026, 10, 1, tzinfo=UTC)
+
+    fused = fixtures.current_team_fixture_summary_and_upcoming(
+        feed, teams, horizon=5, window_start_gw=6, now=now
+    )
+    fdr = fixtures.current_team_fixture_difficulty(
+        feed, horizon=5, window_start_gw=6, now=now
+    )
+    upcoming = fixtures.current_team_upcoming_fixtures(
+        feed, teams, horizon=5, window_start_gw=6, now=now
+    )
+
+    assert fused.drop("next_fixtures").sort("team").equals(fdr.sort("team"))
+    expected_strips = _strips(upcoming)
+    for row in fused.to_dicts():
+        assert row["next_fixtures"] == expected_strips.get(row["team"], [])
