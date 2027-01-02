@@ -142,8 +142,9 @@ test("surfaces active filters with reset controls and presets", async () => {
 		screen.getByRole("columnheader", { name: /Shortlist/ }),
 	).toBeInTheDocument();
 
-	openMoreFilters();
+	// Filter presets are surfaced directly without opening the Filters drawer.
 	fireEvent.click(screen.getByRole("button", { name: "Value Attack" }));
+	openMoreFilters();
 	expect(screen.getByLabelText("Max Price")).toHaveValue(7.5);
 	expect(screen.getByLabelText("Min Window xGI/90")).toHaveValue(0.35);
 	expect(screen.getByLabelText("Min Season xGI/90")).toHaveValue(0.25);
@@ -389,7 +390,7 @@ test("folds advanced filters behind a toggle that counts the ones in use", async
 	render(withProviders(<App />));
 
 	const toggle = await screen.findByRole("button", {
-		name: "More Filters (2)",
+		name: "Filters (2)",
 	});
 	expect(toggle).toHaveAttribute("aria-expanded", "false");
 	expect(screen.queryByLabelText("Max Price")).not.toBeInTheDocument();
@@ -397,9 +398,10 @@ test("folds advanced filters behind a toggle that counts the ones in use", async
 
 	fireEvent.click(toggle);
 
-	expect(
-		screen.getByRole("button", { name: "Fewer Filters (2)" }),
-	).toHaveAttribute("aria-expanded", "true");
+	expect(screen.getByRole("button", { name: "Filters (2)" })).toHaveAttribute(
+		"aria-expanded",
+		"true",
+	);
 	expect(screen.getByLabelText("Max Price")).toHaveValue(7);
 	expect(screen.getByLabelText("Min Window xGI/90")).toHaveValue(0.3);
 });
@@ -469,7 +471,7 @@ test("filters by live availability and primary penalty takers with URL and chip 
 	expect(table.getByText("Mbeumo")).toBeInTheDocument();
 	expect(table.getByText("Haaland")).toBeInTheDocument();
 	expect(
-		screen.getByRole("button", { name: "Fewer Filters (1)" }),
+		screen.getByRole("button", { name: "Filters (1)" }),
 	).toBeInTheDocument();
 	expect(
 		new URLSearchParams(window.location.search).get("exclude_unavailable"),
@@ -481,7 +483,7 @@ test("filters by live availability and primary penalty takers with URL and chip 
 	});
 	expect(table.getByText("Mbeumo")).toBeInTheDocument();
 	expect(
-		screen.getByRole("button", { name: "Fewer Filters (2)" }),
+		screen.getByRole("button", { name: "Filters (2)" }),
 	).toBeInTheDocument();
 	expect(
 		new URLSearchParams(window.location.search).get("penalties_only"),

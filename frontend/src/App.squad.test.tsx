@@ -161,7 +161,7 @@ test("opens a current squad inspection view from an imported FPL team", async ()
 		expect(screen.getByText("GW38 Picks (2)")).toBeInTheDocument();
 	});
 
-	fireEvent.click(screen.getByRole("button", { name: "Squad View (2)" }));
+	fireEvent.click(screen.getByRole("tab", { name: "My Squad (2)" }));
 
 	await waitFor(() => {
 		expect(screen.getByText("Next-GW Squad Inspection")).toBeInTheDocument();
@@ -595,9 +595,7 @@ test("auto-prefills squad bank from imported team, persists manual overrides, an
 		expect(params.get("fpl_team")).toBe("456");
 		expect(params.get("bank")).toBeNull();
 	});
-	fireEvent.click(
-		await screen.findByRole("button", { name: "Squad View (2)" }),
-	);
+	fireEvent.click(await screen.findByRole("tab", { name: "My Squad (2)" }));
 	await waitFor(() => {
 		expect(screen.getByLabelText(/Bank/)).toHaveDisplayValue("0.4");
 	});
@@ -820,7 +818,7 @@ test("surfaces picks GW provenance, Free Hit caveat, and historical GW distincti
 		"GW38 used a Free Hit chip; these picks and the imported bank reflect a temporary squad rather than the manager's permanent squad.",
 	);
 
-	fireEvent.click(screen.getByRole("button", { name: "Squad View (2)" }));
+	fireEvent.click(screen.getByRole("tab", { name: "My Squad (2)" }));
 
 	await screen.findByText("Next-GW Squad Inspection");
 	expect(screen.getByText("Picks GW 38 (2)")).toBeInTheDocument();

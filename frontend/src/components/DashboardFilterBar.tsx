@@ -1,3 +1,4 @@
+import { SlidersHorizontal } from "lucide-react";
 import { type RefObject, useState } from "react";
 import type { Position } from "../api";
 import {
@@ -159,11 +160,11 @@ export function DashboardFilterBar({
 
 	return (
 		<div
-			className={`mb-4 rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900 ${
+			className={`mb-2.5 rounded-lg border border-zinc-200 bg-white px-3 py-2.5 dark:border-zinc-800 dark:bg-zinc-900 ${
 				tab === "evidence" ? "hidden" : ""
 			}`}
 		>
-			<div className="flex flex-wrap items-start gap-4">
+			<div className="flex flex-wrap items-end gap-x-3 gap-y-2">
 				{isPlayerTab(tab) && (
 					<>
 						<label className={labelClass}>
@@ -171,7 +172,7 @@ export function DashboardFilterBar({
 							<input
 								type="search"
 								placeholder="e.g. Saka"
-								className={`${inputClass} w-40`}
+								className={`${inputClass} w-36`}
 								value={playerSearch}
 								onChange={(e) => onPlayerSearchChange(e.target.value)}
 							/>
@@ -345,7 +346,7 @@ export function DashboardFilterBar({
 								min={1}
 								inputMode="numeric"
 								placeholder="e.g. 12345"
-								className={`${inputClass} w-32 ${
+								className={`${inputClass} w-28 ${
 									promptTeamImport
 										? "ring-2 ring-sky-500 dark:ring-sky-400"
 										: ""
@@ -362,14 +363,14 @@ export function DashboardFilterBar({
 						<button
 							type="submit"
 							disabled={!canImportFplTeam}
-							className="mb-0 rounded-md border border-zinc-300 bg-white px-3 py-1.5 font-medium text-sm text-zinc-700 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:text-zinc-300 disabled:hover:bg-white dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800 dark:disabled:text-zinc-600 dark:disabled:hover:bg-zinc-900"
+							className="rounded-md border border-zinc-300 bg-white px-2.5 py-1 font-medium text-sm text-zinc-700 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:text-zinc-300 disabled:hover:bg-white dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800 dark:disabled:text-zinc-600 dark:disabled:hover:bg-zinc-900"
 						>
 							Import
 						</button>
 						{fplTeamId !== null ? (
 							<button
 								type="button"
-								className="mb-0 rounded-md px-2 py-1.5 font-medium text-sm text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+								className="rounded-md px-2 py-1 font-medium text-sm text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
 								onClick={() => {
 									setFplTeamInput("");
 									onClearFplTeam();
@@ -386,14 +387,42 @@ export function DashboardFilterBar({
 						type="button"
 						aria-expanded={showMoreFilters}
 						aria-controls="more-filters"
-						className="self-end rounded-md border border-zinc-300 bg-white px-3 py-1.5 font-medium text-sm text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+						className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-medium text-sm transition-colors ${
+							showMoreFilters || moreFilterCount > 0
+								? "border-zinc-900 bg-zinc-900 text-white hover:bg-zinc-800 dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+								: "border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+						}`}
 						onClick={onToggleMoreFilters}
 					>
-						{showMoreFilters ? "Fewer Filters" : "More Filters"}
-						{moreFilterCount > 0 ? ` (${moreFilterCount})` : ""}
+						<SlidersHorizontal
+							size={14}
+							strokeWidth={1.75}
+							aria-hidden="true"
+						/>
+						<span>
+							Filters
+							{moreFilterCount > 0 ? ` (${moreFilterCount})` : ""}
+						</span>
 					</button>
 				) : null}
 			</div>
+			{tab === "form" ? (
+				<div className="mt-2 flex flex-wrap items-center gap-1.5 border-zinc-100 border-t pt-2 dark:border-zinc-800">
+					<span className="mr-1 font-medium text-xs text-zinc-500 dark:text-zinc-400">
+						Presets
+					</span>
+					{FILTER_PRESETS.map((preset) => (
+						<button
+							key={preset.id}
+							type="button"
+							className="cursor-pointer rounded-full border border-zinc-200 bg-zinc-50 px-2.5 py-0.5 font-medium text-xs text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-white dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-200 dark:hover:border-zinc-600 dark:hover:bg-zinc-800"
+							onClick={() => onApplyFilterPreset(preset.id)}
+						>
+							{preset.label}
+						</button>
+					))}
+				</div>
+			) : null}
 			{promptTeamImport && fplTeamId === null ? (
 				<p
 					role="status"
@@ -404,26 +433,7 @@ export function DashboardFilterBar({
 			) : null}
 			{hasMoreFilters && showMoreFilters ? (
 				<div id="more-filters">
-					{tab === "form" ? (
-						<div className="mt-4 border-zinc-100 border-t pt-4 dark:border-zinc-800">
-							<div className="mb-2 font-medium text-xs text-zinc-600 dark:text-zinc-300">
-								Filter Presets
-							</div>
-							<div className="flex flex-wrap gap-2">
-								{FILTER_PRESETS.map((preset) => (
-									<button
-										key={preset.id}
-										type="button"
-										className="rounded-md border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 font-medium text-sm text-zinc-700 hover:border-zinc-300 hover:bg-white dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-200 dark:hover:border-zinc-600 dark:hover:bg-zinc-800"
-										onClick={() => onApplyFilterPreset(preset.id)}
-									>
-										{preset.label}
-									</button>
-								))}
-							</div>
-						</div>
-					) : null}
-					<div className="mt-4 grid gap-6 border-zinc-100 border-t pt-4 xl:grid-cols-[auto_1fr] dark:border-zinc-800">
+					<div className="mt-3 grid gap-6 border-zinc-100 border-t pt-3 xl:grid-cols-[auto_1fr] dark:border-zinc-800">
 						{tab === "form" ? (
 							<AttackingThreatFilterFields
 								filters={attackingThreatFilters}

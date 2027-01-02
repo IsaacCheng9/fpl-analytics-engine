@@ -506,8 +506,6 @@ export default function App() {
 		!isSquadViewActive &&
 		showShortlistedOnly &&
 		shortlist.length > 0;
-	const isAllPlayersViewActive =
-		isPlayerTab(tab) && !isSquadViewActive && !isShortlistViewActive;
 	const hasActiveTransferFilters =
 		isPlayerTab(tab) &&
 		((tab !== "defconProb" && minMinutesChoice !== null) ||
@@ -810,10 +808,7 @@ export default function App() {
 					<PlayerToolbar
 						fplTeamId={fplTeamId}
 						teamImportPending={fplTeamQuery.isPending}
-						teamImportError={
-							(fplTeamQuery.isError && fplTeamQuery.data === undefined) ||
-							teamImportIdentityError
-						}
+						teamImportError={teamImportError}
 						ownedCount={ownedCount}
 						hasImportedTeam={hasImportedTeam}
 						picksGw={planningSquad.picksGw}
@@ -822,8 +817,6 @@ export default function App() {
 						autosubsReverted={planningSquad.autosubsReverted}
 						ownershipFilter={ownershipFilter}
 						shortlistCount={shortlist.length}
-						isAllPlayersViewActive={isAllPlayersViewActive}
-						isSquadViewActive={isSquadViewActive}
 						isShortlistViewActive={isShortlistViewActive}
 						shortlistSummary={shortlistSummary}
 						onSelectOwnershipFilter={(value) => {
@@ -832,14 +825,9 @@ export default function App() {
 							setShowShortlistedOnly(false);
 						}}
 						onOpenCompare={compare.openComparePanel}
-						onSelectAllPlayers={() => {
+						onToggleShortlistView={() => {
 							setShowSquadView(false);
-							setShowShortlistedOnly(false);
-						}}
-						onSelectSquadView={replacement.returnToSquadView}
-						onSelectShortlistView={() => {
-							setShowSquadView(false);
-							setShowShortlistedOnly(true);
+							setShowShortlistedOnly((current) => !current);
 						}}
 						onExitShortlistView={() => setShowShortlistedOnly(false)}
 						onClearShortlist={() => {
