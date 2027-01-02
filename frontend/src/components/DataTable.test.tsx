@@ -68,12 +68,19 @@ test("exposes the sort direction on sortable headers only", () => {
 	expect(header("Points")).toHaveAttribute("aria-sort", "none");
 	expect(header("Notes")).not.toHaveAttribute("aria-sort");
 
-	// Numeric columns sort descending first.
-	fireEvent.click(screen.getByRole("button", { name: /Points/ }));
+	// Numeric columns sort descending first and render icon indicators without ASCII text.
+	const pointsButton = screen.getByRole("button", { name: "Points" });
+	expect(pointsButton.querySelector("svg")).toHaveAttribute(
+		"aria-hidden",
+		"true",
+	);
+	fireEvent.click(pointsButton);
 	expect(header("Points")).toHaveAttribute("aria-sort", "descending");
+	expect(pointsButton.textContent).toBe("Points");
 	expect(header("Player")).toHaveAttribute("aria-sort", "none");
-	fireEvent.click(screen.getByRole("button", { name: /Points/ }));
+	fireEvent.click(pointsButton);
 	expect(header("Points")).toHaveAttribute("aria-sort", "ascending");
+	expect(pointsButton.textContent).toBe("Points");
 });
 
 test("changes page size from either control and keeps All dynamic", async () => {

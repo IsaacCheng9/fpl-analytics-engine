@@ -77,4 +77,11 @@ describe("InfoTooltip", () => {
 		fireEvent.pointerDown(screen.getByRole("button", { name: "Outside" }));
 		expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
 	});
+
+	test("renders an icon trigger instead of literal (?) text and supports custom labels", () => {
+		render(<InfoTooltip text="Custom note" label="About methodology" />);
+		const trigger = screen.getByRole("button", { name: "About methodology" });
+		expect(trigger.textContent).toBe("");
+		expect(trigger.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+	});
 });

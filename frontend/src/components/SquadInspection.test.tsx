@@ -4118,8 +4118,11 @@ describe("SquadInspection", () => {
 			// Click 1: descending (highest price first, null Bruno and Greaves last).
 			fireEvent.click(priceButton);
 			expect(priceHeader).toHaveAttribute("aria-sort", "descending");
-			expect(priceButton).toHaveTextContent("Pricev");
-			expect(priceButton.querySelectorAll("span")).toHaveLength(2);
+			expect(priceButton).toHaveTextContent(/^Price$/);
+			expect(priceButton.querySelector("svg")).toHaveAttribute(
+				"aria-hidden",
+				"true",
+			);
 			expect(
 				screen.getByRole("button", { name: "Reset order" }),
 			).toBeInTheDocument();
@@ -4140,7 +4143,11 @@ describe("SquadInspection", () => {
 			// Click 2: ascending (lowest price first, null Bruno and Greaves still last).
 			fireEvent.click(priceButton);
 			expect(priceHeader).toHaveAttribute("aria-sort", "ascending");
-			expect(priceButton).toHaveTextContent("Price^");
+			expect(priceButton).toHaveTextContent(/^Price$/);
+			expect(priceButton.querySelector("svg")).toHaveAttribute(
+				"aria-hidden",
+				"true",
+			);
 			expect(sectionNames("Starting XI")).toEqual([
 				"Raya",
 				"Gabriel",
@@ -4158,7 +4165,10 @@ describe("SquadInspection", () => {
 			// Click 3: resets back to default FPL order and hides Reset order.
 			fireEvent.click(priceButton);
 			expect(priceHeader).toHaveAttribute("aria-sort", "none");
-			expect(priceButton.querySelectorAll("span")).toHaveLength(1);
+			expect(priceButton.querySelector("svg")).toHaveAttribute(
+				"aria-hidden",
+				"true",
+			);
 			expect(
 				screen.queryByRole("button", { name: "Reset order" }),
 			).not.toBeInTheDocument();
