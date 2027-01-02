@@ -3,8 +3,10 @@
 import json
 import math
 import os
+import random
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import polars as pl
@@ -877,8 +879,8 @@ payload = {
 }
 print(json.dumps(payload, sort_keys=True))
 """
-    results: dict[str, dict[str, list[dict[str, object]]]] = {}
-    for threads in ("1", "4", "8"):
+
+    def run_probe(threads: str) -> dict[str, list[dict[str, object]]]:
         env = {**os.environ, "POLARS_MAX_THREADS": threads}
         completed = subprocess.run(
             [sys.executable, "-c", probe],
@@ -887,7 +889,12 @@ print(json.dumps(payload, sort_keys=True))
             text=True,
             env=env,
         )
-        results[threads] = json.loads(completed.stdout)
+        return json.loads(completed.stdout)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results = dict(
+            zip(("1", "4", "8"), pool.map(run_probe, ("1", "4", "8")), strict=True)
+        )
 
     assert results["1"] == results["4"]
     assert results["1"] == results["8"]
@@ -1049,3 +1056,194 @@ def test_backtest_applies_injury_filter_only_to_available_expected_points() -> N
     assert gw6[12]["available_expected_points"] > gw6[12]["expected_points"]
     # Still-injured 13 is zeroed in availability mode.
     assert gw6[13]["available_expected_points"] == 0.0
+
+
+def _brute_force_pair_accuracy(scored: pl.DataFrame, signal: str) -> float | None:
+    """Reference Cartesian pair_accuracy for verifying the Fenwick sweep."""
+    ranked = scored.select(
+        "as_of_gw", "position", "points", pl.col(signal).alias("signal")
+    )
+    defenders = ranked.filter(pl.col("position") == "DEF")
+    attackers = ranked.filter(pl.col("position").is_in(["MID", "FWD"]))
+    order = (pl.col("signal") - pl.col("signal_other")).sign() * (
+        pl.col("points") - pl.col("points_other")
+    ).sign()
+    return (
+        defenders.join(attackers, on="as_of_gw", suffix="_other")
+        .filter(pl.col("points") != pl.col("points_other"))
+        .select(((order + 1) / 2).mean())
+        .item()
+    )
+
+
+def test_fenwick_pair_accuracy_handles_ties_empty_and_single_position_gws() -> None:
+    # Empty frame -> empty summary.
+    assert expected_points.summarise_backtest(pl.DataFrame(), ["s"]).is_empty()
+
+    # Single-position GW (only DEF) and equal-points GW -> pair_accuracy is None.
+    degenerate = pl.DataFrame(
+        {
+            "as_of_gw": [1, 1, 2, 2],
+            "element": [1, 2, 3, 4],
+            "position": ["DEF", "DEF", "DEF", "FWD"],
+            "points": [5, 2, 4, 4],
+            "s": [1.0, 2.0, 3.0, 1.0],
+        }
+    )
+    summary_deg = expected_points.summarise_backtest(degenerate, ["s"])
+    assert summary_deg["pair_accuracy"][0] is None
+
+    # Randomized multi-GW stress test with negative points, heavy point ties,
+    # heavy signal ties, GK noise rows, and single-position GWs.
+    rng = random.Random(42)
+    rows = []
+    positions = ["GK", "DEF", "MID", "FWD"]
+    for gw in range(1, 11):
+        gw_positions = (
+            ["DEF"] if gw == 5 else (["MID", "FWD"] if gw == 6 else positions)
+        )
+        for el in range(1, 45):
+            rows.append(
+                {
+                    "as_of_gw": gw,
+                    "element": el,
+                    "position": rng.choice(gw_positions),
+                    "points": rng.randint(-2, 12),
+                    "s": rng.choice([0.0, 1.0, 1.5, 2.0, 2.0, 3.5, 5.0]),
+                }
+            )
+    frame = pl.DataFrame(rows)
+    actual = expected_points.summarise_backtest(frame, ["s"])["pair_accuracy"][0]
+    expected = _brute_force_pair_accuracy(frame, "s")
+    assert actual is not None and expected is not None
+    assert actual == pytest.approx(expected, rel=0.0, abs=1e-15)
+
+
+def test_backtest_expected_points_matches_single_gw_reference_across_seasons() -> None:
+    """Spot-check vectorised backtest against single-GW calls on real seasons."""
+    data_root = Path("data")
+    prev_map = {
+        "2023-24": "2022-23",
+        "2024-25": "2023-24",
+        "2025-26": "2024-25",
+        "2026-27": "2025-26",
+    }
+    for season, prev_season in prev_map.items():
+        history = data.load_enriched(data_root / season)
+        previous = data.load_enriched(data_root / prev_season)
+        prior = form.prior_season_rates(previous)
+        defcon_prior = defcon.prior_season_defcon(
+            previous, min_minutes=expected_points.FULL_APPEARANCE_MINUTES
+        )
+        fs = data.load_fixture_snapshots(data_root / season)
+        ps = data.load_player_snapshots(data_root / season)
+
+        scored = expected_points.backtest_expected_points(
+            history,
+            horizon=1,
+            prior=prior,
+            defcon_prior=defcon_prior,
+            fixture_snapshots=None if fs.is_empty() else fs,
+            player_snapshots=None if ps.is_empty() else ps,
+        )
+        assert not scored.is_empty()
+
+        # Verify summary metrics and spot-check GW10 against per-GW reference.
+        full = scored.drop_nulls(["expected_points", "projected_xgi", "est_xgi90"])
+        summary = expected_points.summarise_backtest(
+            full, ["expected_points", "projected_xgi"]
+        )
+        for sig in ("expected_points", "projected_xgi"):
+            actual_pa = summary.filter(pl.col("signal") == sig)["pair_accuracy"][0]
+            ref_pa = _brute_force_pair_accuracy(full, sig)
+            assert actual_pa == pytest.approx(ref_pa, rel=0.0, abs=1e-15)
+
+        sample_gw = 10
+        played = history.select(
+            pl.col("round").alias("event"), "team_h", "team_a", "fixture"
+        ).unique("fixture")
+        effective = (
+            played
+            if fs.is_empty()
+            else expected_points.fixtures.fixtures_as_of(played, fs, sample_gw)
+        )
+        schedule = expected_points.horizon_schedule(effective, sample_gw + 1, 1)
+        defcon_probs = None
+        if history["defcon_hit"].count() > 0:
+            venues = (
+                history.select("element")
+                .unique()
+                .join(pl.DataFrame({"was_home": [True, False]}), how="cross")
+            )
+            defcon_probs = defcon.calibrated_defcon_count_probabilities(
+                history.filter(pl.col("round") <= sample_gw),
+                sample_gw,
+                min_minutes=expected_points.FULL_APPEARANCE_MINUTES,
+                prior=defcon_prior,
+                include_binary=False,
+                venues=venues,
+            )
+        ref = _points(
+            expected_points.compute_expected_points(
+                history.filter(pl.col("round") <= sample_gw),
+                sample_gw,
+                schedule,
+                prior=prior,
+                defcon_probabilities=defcon_probs,
+            )
+        )
+        actual_gw = {
+            row["element"]: row["expected_points"]
+            for row in scored.filter(pl.col("as_of_gw") == sample_gw).to_dicts()
+        }
+        assert actual_gw
+        for element, val in actual_gw.items():
+            assert val == pytest.approx(ref[element], rel=1e-12, abs=1e-12)
+
+
+def test_backtest_expected_points_is_bit_deterministic_across_polars_threads() -> None:
+    """Verify full backtest and summary match bit-for-bit across thread counts."""
+    probe = """
+import json
+from pathlib import Path
+from fpl_analytics_engine import data, defcon, expected_points, form
+
+data_root = Path("data")
+h25 = data.load_enriched(data_root / "2025-26")
+h26 = data.load_enriched(data_root / "2026-27")
+prior = form.prior_season_rates(h25)
+defcon_prior = defcon.prior_season_defcon(h25, min_minutes=60)
+fs = data.load_fixture_snapshots(data_root / "2026-27")
+ps = data.load_player_snapshots(data_root / "2026-27")
+scored = expected_points.backtest_expected_points(
+    h26,
+    horizon=1,
+    prior=prior,
+    defcon_prior=defcon_prior,
+    fixture_snapshots=None if fs.is_empty() else fs,
+    player_snapshots=None if ps.is_empty() else ps,
+).sort("as_of_gw", "element")
+full = scored.drop_nulls(["expected_points", "projected_xgi", "est_xgi90"])
+summary = expected_points.summarise_backtest(
+    full, ["expected_points", "projected_xgi", "est_xgi90"]
+)
+payload = {"scored": scored.to_dicts(), "summary": summary.to_dicts()}
+print(json.dumps(payload, sort_keys=True))
+"""
+
+    def run_probe(threads: str) -> str:
+        completed = subprocess.run(
+            [sys.executable, "-c", probe],
+            check=True,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "POLARS_MAX_THREADS": threads},
+        )
+        return completed.stdout
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        outputs = dict(
+            zip(("1", "4", "8"), pool.map(run_probe, ("1", "4", "8")), strict=True)
+        )
+    assert outputs["1"] == outputs["4"]
+    assert outputs["1"] == outputs["8"]

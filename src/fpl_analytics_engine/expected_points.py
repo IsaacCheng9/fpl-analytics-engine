@@ -5,13 +5,14 @@ goals, assists, minutes, clean sheets, goals conceded, DefCon, bonus and saves,
 then summed. A blank therefore scores zero and a double counts both matches.
 """
 
+import math
 from functools import reduce
 from operator import add
 from typing import cast
 
 import polars as pl
 
-from fpl_analytics_engine import data, defcon, fixtures, form
+from fpl_analytics_engine import defcon, fixtures, form
 
 # FPL raised goalkeeper goals from 6 to 10 points in 2024-25.
 GOAL_POINTS = {"GK": 10, "DEF": 6, "MID": 5, "FWD": 4}
@@ -627,106 +628,243 @@ def availability_factor() -> pl.Expr:
     )
 
 
-def _calibrate_count_probabilities(
-    predictions: pl.DataFrame,
-    bin_counts: dict[int, int],
-    bin_hits: dict[int, float],
-    *,
-    bins: int = defcon.DEFAULT_COUNT_CALIBRATION_BINS,
-    prior_strength: float = defcon.DEFAULT_COUNT_CALIBRATION_PRIOR_STRENGTH,
-) -> pl.DataFrame:
-    """Shrink raw DefCon count probabilities towards prior bucket hit rates."""
-    if predictions.is_empty():
-        return predictions.select("element", "was_home", "prob")
-    if not bin_counts:
-        return predictions.select("element", "was_home", "prob")
+def _backtest_cumulative_playing_time(ordered: pl.DataFrame) -> pl.DataFrame:
+    """Compute per-(element, round) cumulative playing-time blend in one pass.
 
-    calibration = pl.DataFrame(
-        {
-            "calibration_bin": list(bin_counts.keys()),
-            "calibration_n": list(bin_counts.values()),
-            "calibration_hits": [bin_hits[b] for b in bin_counts],
-        },
-        schema={
-            "calibration_bin": pl.Int64,
-            "calibration_n": pl.Int64,
-            "calibration_hits": pl.Float64,
-        },
-    )
+    Assumes ``ordered`` is sorted chronologically by
+    ``(element, round, kickoff_time, fixture)``. Double gameweeks collapse to
+    each round's final chronological row, giving the exact point-in-time
+    recency blend as of the end of that round.
+    """
+    mins = pl.col("minutes").cast(pl.Float64)
+    appeared = (pl.col("minutes") > 0).cast(pl.Float64)
+    played_60 = (pl.col("minutes") >= FULL_APPEARANCE_MINUTES).cast(pl.Float64)
+
+    def _blend(series: pl.Expr, alias: str) -> pl.Expr:
+        count = series.is_not_null().cum_sum().over("element")
+        cum_mean = (
+            pl.when(count > 0)
+            .then(series.fill_null(0.0).cum_sum().over("element") / count)
+            .otherwise(None)
+        )
+        return (
+            form.PROJECTED_MINUTES_LAST_WEIGHT * series
+            + form.PROJECTED_MINUTES_EWMA_WEIGHT
+            * series.ewm_mean(
+                alpha=form.PROJECTED_MINUTES_EWMA_ALPHA,
+                adjust=False,
+            ).over("element")
+            + form.PROJECTED_MINUTES_SEASON_WEIGHT * cum_mean
+        ).alias(alias)
+
     return (
-        predictions.with_columns(
-            (pl.col("prob") * bins)
-            .floor()
-            .clip(0, bins - 1)
-            .cast(pl.Int64)
-            .alias("calibration_bin")
+        ordered.with_columns(
+            _blend(mins, "projected_minutes"),
+            _blend(appeared, "p_appear").clip(0.0, 1.0),
+            _blend(played_60, "p_60").clip(0.0, 1.0),
         )
-        .join(calibration, on="calibration_bin", how="left")
-        .with_columns(
-            pl.col("calibration_n").fill_null(0),
-            pl.col("calibration_hits").fill_null(0.0),
+        .group_by("element", "round", maintain_order=True)
+        .agg(
+            pl.col("projected_minutes").last(),
+            pl.col("p_appear").last(),
+            pl.col("p_60").last(),
         )
+        .sort("round", "element")
+    )
+
+
+def _causal_injured_rounds(
+    player_snapshots: pl.DataFrame | None,
+) -> pl.DataFrame:
+    """Identify pre-deadline unavailable (element, round) absences once.
+
+    Because ``as_of_gw < ep_next_gw == round`` implies ``as_of_gw < cutoff``
+    for every ``cutoff >= round``, a match's injury-absence mask is invariant
+    once the round has been played and needs no per-gameweek refitting.
+    """
+    schema = {"element": pl.Int64, "round": pl.Int64}
+    if (
+        player_snapshots is None
+        or player_snapshots.is_empty()
+        or not {"element", "as_of_gw", "ep_next_gw", "status"}.issubset(
+            player_snapshots.columns
+        )
+    ):
+        return pl.DataFrame(schema=schema)
+
+    sort_cols = ["element", "ep_next_gw", "as_of_gw"]
+    if "observed_at" in player_snapshots.columns:
+        sort_cols.append("observed_at")
+    pre_deadline = (
+        player_snapshots.filter(
+            pl.col("as_of_gw").is_not_null()
+            & pl.col("ep_next_gw").is_not_null()
+            & (pl.col("as_of_gw") < pl.col("ep_next_gw"))
+        )
+        .sort(sort_cols)
+        .group_by("element", "ep_next_gw", maintain_order=True)
+        .last()
+    )
+    if pre_deadline.is_empty():
+        return pl.DataFrame(schema=schema)
+    if "chance_of_playing_next_round" not in pre_deadline.columns:
+        pre_deadline = pre_deadline.with_columns(
+            pl.lit(None, dtype=pl.Int64).alias("chance_of_playing_next_round")
+        )
+    return (
+        pre_deadline.filter(is_unavailable())
         .select(
-            "element",
-            "was_home",
-            (
-                (pl.col("calibration_hits") + prior_strength * pl.col("prob"))
-                / (pl.col("calibration_n") + prior_strength)
-            ).alias("prob"),
+            pl.col("element").cast(pl.Int64),
+            pl.col("ep_next_gw").cast(pl.Int64).alias("round"),
         )
+        .unique()
     )
 
 
-def _update_calibration_buckets(
-    raw_probs: pl.DataFrame,
-    next_appearances: pl.DataFrame,
-    bin_counts: dict[int, int],
-    bin_hits: dict[int, float],
-    *,
-    bins: int = defcon.DEFAULT_COUNT_CALIBRATION_BINS,
-) -> None:
-    """Accumulate realised next-gameweek DefCon hits into calibration bins."""
-    if raw_probs.is_empty() or next_appearances.is_empty():
-        return
-    matched = raw_probs.select("element", "was_home", "prob").join(
-        next_appearances.select("element", "was_home", "hit"),
-        on=["element", "was_home"],
-        how="inner",
-        nulls_equal=True,
-    )
-    if matched.is_empty():
-        return
-    grouped = (
-        matched.with_columns(
-            (pl.col("prob") * bins)
-            .floor()
-            .clip(0, bins - 1)
-            .cast(pl.Int64)
-            .alias("calibration_bin")
+def _sequential_rated_schedules(
+    history: pl.DataFrame,
+    schedule_by_gw: dict[int, list[tuple[int, int, bool]]],
+    max_as_of_gw: int,
+) -> pl.DataFrame:
+    """Rate every backtest gameweek's fixtures in one sequential club-xG pass.
+
+    Pre-aggregates club match xG once across the season (~760 rows) and
+    accumulates league mean, venue multipliers, and club attack/defence ratios
+    in deterministic round and fixture order so floating-point sums remain
+    bit-identical across Polars thread counts.
+    """
+    schema = {
+        "as_of_gw": pl.Int64,
+        "team": pl.Int64,
+        "opponent": pl.Int64,
+        "was_home": pl.Boolean,
+        "attack_factor": pl.Float64,
+        "expected_xgc": pl.Float64,
+    }
+    required = {"fixture", "team", "was_home", "expected_goals"}
+    matches_by_round: dict[int, list[tuple[int, bool, float, float | None]]] = {}
+    if required.issubset(history.columns):
+        match_order = ["round", "fixture", "team", "was_home"]
+        if "element" in history.columns:
+            match_order.append("element")
+        matches = (
+            history.filter(pl.col("round") <= max_as_of_gw)
+            .drop_nulls(["fixture", "team", "was_home"])
+            .sort(match_order)
+            .group_by(
+                pl.col("round").cast(pl.Int64).alias("round"),
+                pl.col("fixture").cast(pl.Int64).alias("fixture"),
+                pl.col("team").cast(pl.Int64).alias("team"),
+                pl.col("was_home").cast(pl.Boolean).alias("was_home"),
+                maintain_order=True,
+            )
+            .agg(pl.col("expected_goals").cast(pl.Float64).sum().alias("xg"))
         )
-        .group_by("calibration_bin")
-        .agg(pl.len().alias("n"), pl.col("hit").sum().alias("hits"))
-    )
-    for bucket, n, hits in grouped.iter_rows():
-        bin_counts[bucket] = bin_counts.get(bucket, 0) + int(n)
-        bin_hits[bucket] = bin_hits.get(bucket, 0.0) + float(hits)
+        conceded = matches.select(
+            "round",
+            "fixture",
+            (~pl.col("was_home")).alias("was_home"),
+            pl.col("xg").alias("xgc"),
+        )
+        paired = matches.join(
+            conceded, on=["round", "fixture", "was_home"], how="left"
+        ).sort("round", "fixture", "team", "was_home")
+        for rnd, _fix, team, was_home, xg, xgc in paired.iter_rows():
+            matches_by_round.setdefault(int(rnd), []).append(
+                (
+                    int(team),
+                    bool(was_home),
+                    float(xg),
+                    None if xgc is None else float(xgc),
+                )
+            )
 
+    total_xg = 0.0
+    total_n = 0
+    venue_xg: dict[bool, float] = {}
+    venue_n: dict[bool, int] = {}
+    club_xg: dict[int, float] = {}
+    club_xgc: dict[int, float] = {}
+    club_n: dict[int, int] = {}
 
-def _defcon_appearances(history: pl.DataFrame) -> pl.DataFrame:
-    """Extract eligible 60+ minute DefCon appearances with venue and outcome."""
-    venue = (
-        pl.col("was_home").cast(pl.Boolean)
-        if "was_home" in history.columns
-        else pl.lit(None, dtype=pl.Boolean).alias("was_home")
-    )
-    return history.filter(
-        (pl.col("minutes") >= FULL_APPEARANCE_MINUTES)
-        & pl.col("defcon_hit").is_not_null()
-    ).select(
-        "element",
-        pl.col("round").cast(pl.Int64).alias("next_round"),
-        venue,
-        pl.col("defcon_hit").cast(pl.Float64).alias("hit"),
+    club_prior = form.CLUB_PRIOR_MATCHES
+    venue_prior = form.VENUE_PRIOR_MATCHES
+
+    def _ingest_match_round(rnd: int) -> None:
+        nonlocal total_xg, total_n
+        for team, was_home, xg, xgc in matches_by_round.get(rnd, ()):
+            total_xg += xg
+            total_n += 1
+            venue_xg[was_home] = venue_xg.get(was_home, 0.0) + xg
+            venue_n[was_home] = venue_n.get(was_home, 0) + 1
+            if xgc is not None:
+                club_xg[team] = club_xg.get(team, 0.0) + xg
+                club_xgc[team] = club_xgc.get(team, 0.0) + xgc
+                club_n[team] = club_n.get(team, 0) + 1
+
+    for rnd in sorted(r for r in matches_by_round if r < 1):
+        _ingest_match_round(rnd)
+
+    out_gw: list[int] = []
+    out_team: list[int] = []
+    out_opp: list[int] = []
+    out_home: list[bool] = []
+    out_attack: list[float] = []
+    out_xgc: list[float | None] = []
+
+    for gw in range(1, max_as_of_gw + 1):
+        _ingest_match_round(gw)
+        gw_schedule = schedule_by_gw.get(gw)
+        if not gw_schedule:
+            continue
+        mean = total_xg / total_n if total_n > 0 else 0.0
+        if mean <= 0.0:
+            for team, opp, was_home in gw_schedule:
+                out_gw.append(gw)
+                out_team.append(team)
+                out_opp.append(opp)
+                out_home.append(was_home)
+                out_attack.append(1.0)
+                out_xgc.append(None)
+            continue
+
+        v_factor = {
+            h: (venue_xg[h] / mean + venue_prior) / (venue_n[h] + venue_prior)
+            for h in venue_n
+        }
+        c_attack = {
+            t: (club_xg[t] / mean + club_prior) / (club_n[t] + club_prior)
+            for t in club_n
+        }
+        c_defence = {
+            t: (club_xgc[t] / mean + club_prior) / (club_n[t] + club_prior)
+            for t in club_n
+        }
+        for team, opp, was_home in gw_schedule:
+            venue = v_factor.get(was_home, 1.0)
+            opp_venue = v_factor.get(not was_home, 1.0)
+            defence = c_defence.get(team, 1.0)
+            opp_attack = c_attack.get(opp, 1.0)
+            opp_defence = c_defence.get(opp, 1.0)
+            out_gw.append(gw)
+            out_team.append(team)
+            out_opp.append(opp)
+            out_home.append(was_home)
+            out_attack.append(venue * opp_defence)
+            out_xgc.append(mean * opp_venue * opp_attack * defence)
+
+    if not out_gw:
+        return pl.DataFrame(schema=schema)
+    return pl.DataFrame(
+        {
+            "as_of_gw": out_gw,
+            "team": out_team,
+            "opponent": out_opp,
+            "was_home": out_home,
+            "attack_factor": out_attack,
+            "expected_xgc": out_xgc,
+        },
+        schema=schema,
     )
 
 
@@ -779,186 +917,589 @@ def backtest_expected_points(
         raise ValueError("horizon must be at least 1")
     if history.is_empty():
         return pl.DataFrame()
-    max_gw = cast(int, history["round"].max())
+    max_gw = cast(int | None, history["round"].max())
+    if max_gw is None:
+        return pl.DataFrame()
     last_as_of_gw = max_gw - horizon
     if last_as_of_gw < BACKTEST_FIRST_GW:
         return pl.DataFrame()
 
+    output_schema = {
+        "as_of_gw": pl.Int32,
+        "element": pl.Int64,
+        "position": pl.String,
+        "est_xgi90": pl.Float64,
+        "projected_xgi": pl.Float64,
+        "expected_points": pl.Float64,
+        "available_expected_points": pl.Float64,
+        "ep_next": pl.Float64,
+        "points": pl.Int64,
+    }
+    if "team" not in history.columns:
+        return pl.DataFrame(schema=output_schema)
+
     played = history.select(
-        pl.col("round").alias("event"), "team_h", "team_a", "fixture"
+        pl.col("round").cast(pl.Int64).alias("event"),
+        pl.col("team_h").cast(pl.Int64),
+        pl.col("team_a").cast(pl.Int64),
+        pl.col("fixture"),
     ).unique("fixture")
-    points_by_round = history.group_by("element", "round").agg(
-        pl.col("total_points").sum().alias("points")
-    )
-    has_defcon = history["defcon_hit"].count() > 0
-    venues = (
-        history.select("element")
-        .unique()
-        .join(pl.DataFrame({"was_home": [True, False]}), how="cross")
-    )
-    appearances = _defcon_appearances(history) if has_defcon else pl.DataFrame()
-    bin_counts: dict[int, int] = {}
-    bin_hits: dict[int, float] = {}
 
-    # Warm up DefCon calibration buckets across GW1..(BACKTEST_FIRST_GW - 1)
-    # in one linear pass rather than refitting all prior GWs on every step.
-    if has_defcon:
-        for gw in range(1, BACKTEST_FIRST_GW):
-            next_app = appearances.filter(pl.col("next_round") == gw + 1)
-            raw_probs = defcon.defcon_count_probabilities(
-                history.filter(pl.col("round") <= gw),
-                gw,
-                min_minutes=FULL_APPEARANCE_MINUTES,
-                prior=defcon_prior,
-                venues=next_app.select("element", "was_home"),
-            )
-            _update_calibration_buckets(raw_probs, next_app, bin_counts, bin_hits)
-
-    frames = []
+    schedule_by_gw: dict[int, list[tuple[int, int, bool]]] = {}
     for as_of_gw in range(BACKTEST_FIRST_GW, last_as_of_gw + 1):
-        next_gw = as_of_gw + 1
-        history_as_of = history.filter(pl.col("round") <= as_of_gw)
-        effective_fixtures = (
+        effective = (
             played
             if fixture_snapshots is None
             else fixtures.fixtures_as_of(played, fixture_snapshots, as_of_gw)
         )
-        schedule = horizon_schedule(effective_fixtures, next_gw, horizon)
+        sched = horizon_schedule(effective, as_of_gw + 1, horizon)
+        if not sched.is_empty():
+            schedule_by_gw[as_of_gw] = [
+                (int(t), int(o), bool(h))
+                for t, o, h in sched.select("team", "opponent", "was_home").iter_rows()
+            ]
+    non_empty_gws = sorted(schedule_by_gw)
+    if not non_empty_gws:
+        return pl.DataFrame(schema=output_schema)
 
-        defcon_probs: pl.DataFrame | None = None
-        if has_defcon:
-            next_app = appearances.filter(pl.col("next_round") == next_gw)
-            # Combine the projection venues with next_app venues in one fit so
-            # calibration updates reuse the same raw count probabilities.
-            gw_venues = (
-                pl.concat([venues, next_app.select("element", "was_home")])
-                if not next_app.is_empty()
-                else venues
-            )
-            raw_probs = defcon.defcon_count_probabilities(
-                history_as_of,
-                as_of_gw,
-                min_minutes=FULL_APPEARANCE_MINUTES,
-                prior=defcon_prior,
-                venues=gw_venues,
-            )
-            # Calibrate using only outcomes realised through as_of_gw.
-            defcon_probs = _calibrate_count_probabilities(
-                raw_probs.filter(pl.col("was_home").is_not_null()),
-                bin_counts,
-                bin_hits,
-            )
-            _update_calibration_buckets(raw_probs, next_app, bin_counts, bin_hits)
+    # Sort once chronologically so cumulative sums and EWMAs execute in a
+    # single vectorised pass per player.
+    sort_cols = [
+        col
+        for col in ("element", "round", "kickoff_time", "fixture")
+        if col in history.columns
+    ]
+    ordered = history.with_columns(
+        pl.col("element").cast(pl.Int64),
+        pl.col("round").cast(pl.Int64),
+        pl.col("team").cast(pl.Int64),
+    ).sort(sort_cols)
 
-        form_table = form.compute_form_table(history_as_of, as_of_gw, prior=prior)
-        players: pl.DataFrame | None = None
-        rated: pl.DataFrame | None = None
-        if schedule.is_empty() or "team" not in history_as_of.columns:
-            projected = pl.DataFrame(schema=_OUTPUT_SCHEMA)
-        else:
-            players = _prepare_players(
-                history_as_of,
-                as_of_gw,
-                form.DEFAULT_WINDOW,
-                prior,
-                None,
-                form_table=form_table,
-            )
-            rated = form.fixture_factors(history_as_of, as_of_gw, schedule)
-            per_fixture = _score_per_fixture(players, rated, defcon_probs)
-            projected = _aggregate_expected_points(
-                players, per_fixture, include_breakdown=False
-            )
+    ordered_pit = ordered.filter(pl.col("round") <= last_as_of_gw)
+    covered = form._covered(ordered_pit)
+    has_code = "code" in ordered_pit.columns
 
-        points = (
-            points_by_round.filter(
-                pl.col("round").is_between(next_gw, as_of_gw + horizon)
+    stat_exprs: list[pl.Expr] = [
+        pl.col("minutes")
+        .cast(pl.Int64)
+        .fill_null(0)
+        .cum_sum()
+        .over("element")
+        .alias("season_minutes"),
+        (pl.col("bonus").fill_null(0) if "bonus" in ordered_pit.columns else pl.lit(0))
+        .cast(pl.Int64)
+        .cum_sum()
+        .over("element")
+        .alias("_cum_bonus"),
+        (pl.col("saves").fill_null(0) if "saves" in ordered_pit.columns else pl.lit(0))
+        .cast(pl.Int64)
+        .cum_sum()
+        .over("element")
+        .alias("_cum_saves"),
+    ]
+    for metric in form.PRIOR_METRICS:
+        col_name = form.EXPECTED_STATS[metric]
+        avail = covered & pl.col(col_name).is_not_null()
+        stat_exprs.extend(
+            (
+                pl.when(avail)
+                .then(pl.col(col_name).cast(pl.Float64))
+                .otherwise(0.0)
+                .cum_sum()
+                .over("element")
+                .alias(f"season_{metric}"),
+                pl.when(avail)
+                .then(pl.col("minutes").cast(pl.Int64))
+                .otherwise(0)
+                .cum_sum()
+                .over("element")
+                .alias(f"_season_{metric}_minutes"),
             )
-            .group_by("element")
-            .agg(pl.col("points").sum())
         )
-        scored = (
-            form_table.filter(
-                pl.col("season_minutes") >= BACKTEST_MIN_SEASON_MINUTES,
-                pl.col("position").cast(pl.String).is_in(list(GOAL_POINTS)),
-                pl.col("est_xgi90").is_not_null(),
-            )
-            .join(projected, on="element")
-            .join(points, on="element", how="left")
+
+    per_round_stats = (
+        ordered_pit.with_columns(stat_exprs)
+        .group_by("element", "round", maintain_order=True)
+        .agg(
+            pl.col("position").cast(pl.String).last(),
+            pl.col("team").last(),
+            (
+                pl.col("code").cast(pl.Int64).last()
+                if has_code
+                else pl.lit(None, dtype=pl.Int64)
+            ).alias("code"),
+            pl.col("season_minutes").last(),
+            pl.col("_cum_bonus").last(),
+            pl.col("_cum_saves").last(),
+            *(pl.col(f"season_{m}").last() for m in form.PRIOR_METRICS),
+            *(pl.col(f"_season_{m}_minutes").last() for m in form.PRIOR_METRICS),
         )
-        if horizon == 1:
-            context = (
-                data.player_snapshots_as_of(
-                    pl.DataFrame(schema=data.PLAYER_SNAPSHOT_SCHEMA)
-                    if player_snapshots is None
-                    else player_snapshots,
-                    as_of_gw,
+        .sort("round", "element")
+    )
+    per_round_pt = _backtest_cumulative_playing_time(ordered_pit)
+    per_round = per_round_stats.join(
+        per_round_pt, on=["element", "round"], how="left"
+    ).sort("round", "element")
+
+    # Project cumulative player state onto every (as_of_gw, element) pair via
+    # backward join_asof before computing position-wide shrunk bonus/saves
+    # rates so every player in history <= as_of_gw informs the position prior.
+    elements = per_round.select("element").unique().sort("element")
+    grid = (
+        pl.DataFrame({"as_of_gw": non_empty_gws}, schema={"as_of_gw": pl.Int64})
+        .join(elements, how="cross")
+        .sort("as_of_gw", "element")
+    )
+    panel = grid.join_asof(
+        per_round,
+        left_on="as_of_gw",
+        right_on="round",
+        by="element",
+        strategy="backward",
+        check_sortedness=False,
+    ).filter(pl.col("round").is_not_null())
+
+    # Compute position-shrunk bonus and saves per 90 from all players present
+    # at as_of_gw (integer sums are exact and thread-independent).
+    panel = panel.with_columns(
+        *(
+            (
+                (
+                    pl.col(f"_cum_{stat}")
+                    + RATE_PRIOR_MINUTES
+                    * pl.col(f"_cum_{stat}").sum().over("as_of_gw", "position")
+                    / pl.col("season_minutes")
+                    .sum()
+                    .over("as_of_gw", "position")
+                    .clip(1)
                 )
-                .filter(pl.col("ep_next_gw") == next_gw)
-                .select(
-                    "element",
-                    "ep_next",
-                    availability_factor().alias("availability_factor"),
+                / (pl.col("season_minutes") + RATE_PRIOR_MINUTES)
+                * 90
+            ).alias(f"{stat}90")
+            for stat in ("bonus", "saves")
+        )
+    )
+
+    # Apply prior-season rate shrinkage for xG, xA, and xGI.
+    prior_schema = {
+        "code": pl.Int64,
+        **{f"prior_{m}90": pl.Float64 for m in form.PRIOR_METRICS},
+        **{f"prior_{m}_minutes": pl.Int64 for m in form.PRIOR_METRICS},
+    }
+    if prior is None or not has_code or "prior_xgi90" not in prior.columns:
+        prior_frame = pl.DataFrame(schema=prior_schema)
+    else:
+        prior_frame = prior.select(
+            pl.col("code").cast(pl.Int64),
+            *(pl.col(f"prior_{m}90").cast(pl.Float64) for m in form.PRIOR_METRICS),
+            *(pl.col(f"prior_{m}_minutes").cast(pl.Int64) for m in form.PRIOR_METRICS),
+        )
+
+    panel = (
+        panel.join(prior_frame, on="code", how="left")
+        .with_columns(
+            *(
+                form._per_90(f"season_{m}", f"_season_{m}_minutes").alias(
+                    f"season_{m}90"
                 )
+                for m in form.PRIOR_METRICS
             )
-            # Apply pre-deadline injury filtering only to availability-aware
-            # projections so raw expected_points never jumps for still-injured
-            # players.
-            if (
-                not context.is_empty()
-                and players is not None
-                and rated is not None
-                and player_snapshots is not None
-                and not player_snapshots.is_empty()
-            ):
-                filtered_playing_time = _playing_time(
-                    history_as_of, as_of_gw, player_snapshots=player_snapshots
+        )
+        .with_columns(
+            *(form._estimate_per_90(m).alias(f"est_{m}90") for m in form.PRIOR_METRICS)
+        )
+    )
+
+    # Restrict to qualifying players after position-wide priors are computed.
+    qualifying = panel.filter(
+        pl.col("season_minutes") >= BACKTEST_MIN_SEASON_MINUTES,
+        pl.col("position").is_in(list(GOAL_POINTS)),
+        pl.col("est_xgi90").is_not_null(),
+    )
+    if qualifying.is_empty():
+        return pl.DataFrame(schema=output_schema)
+
+    # For h=1 with archived player snapshots, prepare pre-deadline context and
+    # the causal injury-filtered playing-time series once across all GWs.
+    has_injury_filter = False
+    context_all = pl.DataFrame(
+        schema={
+            "as_of_gw": pl.Int64,
+            "element": pl.Int64,
+            "ep_next": pl.Float64,
+            "availability_factor": pl.Float64,
+        }
+    )
+    if (
+        horizon == 1
+        and player_snapshots is not None
+        and not player_snapshots.is_empty()
+        and {"as_of_gw", "ep_next_gw", "element", "status"}.issubset(
+            player_snapshots.columns
+        )
+    ):
+        snaps = player_snapshots
+        if "chance_of_playing_next_round" not in snaps.columns:
+            snaps = snaps.with_columns(
+                pl.lit(None, dtype=pl.Int64).alias("chance_of_playing_next_round")
+            )
+        if "ep_next" not in snaps.columns:
+            snaps = snaps.with_columns(pl.lit(None, dtype=pl.Float64).alias("ep_next"))
+        context_all = snaps.filter(
+            pl.col("as_of_gw").is_in(non_empty_gws)
+            & (pl.col("ep_next_gw") == pl.col("as_of_gw") + 1)
+        ).select(
+            pl.col("as_of_gw").cast(pl.Int64),
+            pl.col("element").cast(pl.Int64),
+            pl.col("ep_next").cast(pl.Float64),
+            availability_factor().alias("availability_factor"),
+        )
+        if not context_all.is_empty():
+            injured_rounds = _causal_injured_rounds(snaps)
+            if not injured_rounds.is_empty():
+                filtered_pit = (
+                    ordered_pit.join(
+                        injured_rounds.with_columns(
+                            pl.lit(True).alias("_injured_absence")
+                        ),
+                        on=["element", "round"],
+                        how="left",
+                    )
+                    .filter(
+                        ~(
+                            pl.col("_injured_absence").fill_null(False)
+                            & (pl.col("minutes") == 0).fill_null(False)
+                        )
+                    )
+                    .drop("_injured_absence")
                 )
-                filtered_players = players.drop(
-                    "projected_minutes", "p_appear", "p_60"
-                ).join(filtered_playing_time, on="element")
-                filtered_per_fixture = _score_per_fixture(
-                    filtered_players, rated, defcon_probs
-                )
-                filtered_projected = _aggregate_expected_points(
-                    filtered_players, filtered_per_fixture, include_breakdown=False
-                ).select(
-                    "element",
-                    pl.col("expected_points").alias("_filtered_expected_points"),
-                )
-                scored = scored.join(filtered_projected, on="element", how="left")
-                avail_base = pl.coalesce(
-                    pl.col("_filtered_expected_points"), pl.col("expected_points")
-                )
-            else:
-                avail_base = pl.col("expected_points")
-            scored = scored.join(context, on="element", how="left").select(
+                if filtered_pit.height < ordered_pit.height:
+                    has_injury_filter = True
+                    filtered_per_round = _backtest_cumulative_playing_time(
+                        filtered_pit
+                    ).rename(
+                        {
+                            "projected_minutes": "_f_projected_minutes",
+                            "p_appear": "_f_p_appear",
+                            "p_60": "_f_p_60",
+                        }
+                    )
+                    qualifying = (
+                        qualifying.sort("as_of_gw", "element")
+                        .join_asof(
+                            filtered_per_round,
+                            left_on="as_of_gw",
+                            right_on="round",
+                            by="element",
+                            strategy="backward",
+                            suffix="_filt",
+                            check_sortedness=False,
+                        )
+                        .with_columns(
+                            pl.coalesce(
+                                pl.col("_f_projected_minutes"),
+                                pl.col("projected_minutes"),
+                            ).alias("_f_projected_minutes"),
+                            pl.coalesce(
+                                pl.col("_f_p_appear"), pl.col("p_appear")
+                            ).alias("_f_p_appear"),
+                            pl.coalesce(pl.col("_f_p_60"), pl.col("p_60")).alias(
+                                "_f_p_60"
+                            ),
+                        )
+                        .drop("round_filt", strict=False)
+                    )
+
+    rated_schedules = _sequential_rated_schedules(
+        history, schedule_by_gw, last_as_of_gw
+    )
+    per_fixture = qualifying.join(rated_schedules, on=["as_of_gw", "team"], how="inner")
+
+    has_defcon = "defcon_hit" in history.columns and history["defcon_hit"].count() > 0
+    if has_defcon and not per_fixture.is_empty():
+        venues_by_gw: dict[int, list[tuple[int, bool | None]]] = {}
+        for gw, el, was_home in (
+            per_fixture.select("as_of_gw", "element", "was_home")
+            .unique()
+            .sort("as_of_gw", "element", "was_home")
+            .iter_rows()
+        ):
+            venues_by_gw.setdefault(int(gw), []).append((int(el), bool(was_home)))
+        defcon_probs = defcon.replay_calibrated_defcon_probabilities(
+            history,
+            score_gameweeks=non_empty_gws,
+            min_minutes=FULL_APPEARANCE_MINUTES,
+            prior=defcon_prior,
+            venues_by_gw=venues_by_gw,
+        )
+        per_fixture = per_fixture.join(
+            defcon_probs, on=["as_of_gw", "element", "was_home"], how="left"
+        )
+    else:
+        per_fixture = per_fixture.with_columns(pl.lit(0.0).alias("prob"))
+
+    def _component_exprs(
+        mins_col: str, p_app_col: str, p_60_col: str, prefix: str
+    ) -> list[pl.Expr]:
+        position = pl.col("position")
+        nineties = pl.col(mins_col) / 90
+        xgc = pl.col("expected_xgc")
+        concedes = position.is_in(["GK", "DEF"])
+        raw = {
+            "goals": position.replace_strict(GOAL_POINTS, default=0)
+            * pl.col("est_xg90")
+            * nineties
+            * pl.col("attack_factor"),
+            "assists": ASSIST_POINTS
+            * pl.col("est_xa90")
+            * nineties
+            * pl.col("attack_factor"),
+            "appearance": pl.col(p_app_col) + pl.col(p_60_col),
+            "clean_sheet": position.replace_strict(CLEAN_SHEET_POINTS, default=0)
+            * (-xgc).exp()
+            * pl.col(p_60_col),
+            "conceded": -pl.when(concedes)
+            .then(xgc / 2 - (1 - (-2 * xgc).exp()) / 4)
+            .otherwise(0.0)
+            * pl.col(p_60_col),
+            "defcon": DEFCON_POINTS * pl.col("prob") * pl.col(p_60_col),
+            "bonus": pl.col("bonus90") * nineties,
+            "saves": pl.col("saves90") / SAVES_PER_POINT * nineties,
+        }
+        return [
+            expr.fill_null(0.0).alias(f"{prefix}{name}") for name, expr in raw.items()
+        ]
+
+    comp_exprs = _component_exprs("projected_minutes", "p_appear", "p_60", "")
+    if has_injury_filter:
+        comp_exprs.extend(
+            _component_exprs("_f_projected_minutes", "_f_p_appear", "_f_p_60", "_f_")
+        )
+
+    agg_exprs: list[pl.Expr] = [
+        pl.len().cast(pl.UInt32).alias("fixtures"),
+        *(pl.col(name).sum() for name in BREAKDOWN_COMPONENTS),
+    ]
+    if has_injury_filter:
+        agg_exprs.extend(pl.col(f"_f_{name}").sum() for name in BREAKDOWN_COMPONENTS)
+
+    totals = (
+        per_fixture.sort("as_of_gw", "element", "opponent", "was_home")
+        .select("as_of_gw", "element", *comp_exprs)
+        .group_by("as_of_gw", "element", maintain_order=True)
+        .agg(agg_exprs)
+        .with_columns(
+            reduce(add, (pl.col(name) for name in BREAKDOWN_COMPONENTS)).alias(
+                "expected_points"
+            ),
+            *(
+                [
+                    reduce(
+                        add, (pl.col(f"_f_{name}") for name in BREAKDOWN_COMPONENTS)
+                    ).alias("_filtered_expected_points")
+                ]
+                if has_injury_filter
+                else []
+            ),
+        )
+    )
+
+    # Realised points over (as_of_gw, as_of_gw + horizon] via cumulative diff.
+    pts_cum = (
+        ordered.group_by("element", "round", maintain_order=True)
+        .agg(pl.col("total_points").cast(pl.Int64).sum().alias("_round_pts"))
+        .sort("element", "round")
+        .with_columns(pl.col("_round_pts").cum_sum().over("element").alias("_cum_pts"))
+        .sort("round", "element")
+        .select("element", "round", "_cum_pts")
+    )
+    scored = (
+        qualifying.select(
+            "as_of_gw",
+            "element",
+            "position",
+            "est_xgi90",
+            (pl.col("est_xgi90") * pl.col("projected_minutes") / 90).alias(
+                "_match_projected_xgi"
+            ),
+        )
+        .join(
+            totals.select(
                 "as_of_gw",
                 "element",
-                pl.col("position").cast(pl.String),
-                "est_xgi90",
-                (pl.col("projected_xgi") * pl.col("fixtures")).alias("projected_xgi"),
+                "fixtures",
                 "expected_points",
-                pl.when(pl.col("availability_factor").is_not_null())
-                .then(avail_base * pl.col("availability_factor"))
-                .alias("available_expected_points"),
-                "ep_next",
-                pl.col("points").fill_null(0),
+                *(["_filtered_expected_points"] if has_injury_filter else []),
+            ),
+            on=["as_of_gw", "element"],
+            how="left",
+        )
+        .with_columns(
+            pl.col("fixtures").fill_null(0),
+            pl.col("expected_points").fill_null(0.0),
+            *(
+                [pl.col("_filtered_expected_points").fill_null(0.0)]
+                if has_injury_filter
+                else []
+            ),
+            (pl.col("as_of_gw") + horizon).alias("_end_gw"),
+        )
+        .sort("as_of_gw", "element")
+        .join_asof(
+            pts_cum.rename({"_cum_pts": "_pts_start"}),
+            left_on="as_of_gw",
+            right_on="round",
+            by="element",
+            strategy="backward",
+            check_sortedness=False,
+        )
+        .drop("round")
+        .sort("_end_gw", "element")
+        .join_asof(
+            pts_cum.rename({"_cum_pts": "_pts_end"}),
+            left_on="_end_gw",
+            right_on="round",
+            by="element",
+            strategy="backward",
+            check_sortedness=False,
+        )
+        .with_columns(
+            (pl.col("_pts_end").fill_null(0) - pl.col("_pts_start").fill_null(0)).alias(
+                "points"
             )
-        else:
-            scored = scored.select(
-                "as_of_gw",
-                "element",
-                pl.col("position").cast(pl.String),
-                "est_xgi90",
-                (pl.col("projected_xgi") * pl.col("fixtures")).alias("projected_xgi"),
-                "expected_points",
-                pl.lit(None, dtype=pl.Float64).alias("available_expected_points"),
-                pl.lit(None, dtype=pl.Float64).alias("ep_next"),
-                pl.col("points").fill_null(0),
-            )
-        frames.append(scored)
-    return pl.concat(frames) if frames else pl.DataFrame()
+        )
+    )
+
+    if horizon == 1:
+        avail_base = (
+            pl.coalesce(pl.col("_filtered_expected_points"), pl.col("expected_points"))
+            if has_injury_filter
+            else pl.col("expected_points")
+        )
+        scored = scored.join(context_all, on=["as_of_gw", "element"], how="left")
+        avail_expr = pl.when(pl.col("availability_factor").is_not_null()).then(
+            avail_base * pl.col("availability_factor")
+        )
+        ep_next_expr = pl.col("ep_next")
+    else:
+        avail_expr = pl.lit(None, dtype=pl.Float64)
+        ep_next_expr = pl.lit(None, dtype=pl.Float64)
+
+    return scored.select(
+        pl.col("as_of_gw").cast(pl.Int32),
+        pl.col("element").cast(pl.Int64),
+        pl.col("position").cast(pl.String),
+        pl.col("est_xgi90").cast(pl.Float64),
+        (pl.col("_match_projected_xgi") * pl.col("fixtures")).alias("projected_xgi"),
+        pl.col("expected_points").cast(pl.Float64),
+        avail_expr.cast(pl.Float64).alias("available_expected_points"),
+        ep_next_expr.cast(pl.Float64).alias("ep_next"),
+        pl.col("points").cast(pl.Int64),
+    ).sort("as_of_gw", "element")
+
+
+def _defender_attacker_pair_accuracy(ranked: pl.DataFrame) -> float | None:
+    """Compute defender-attacker concordance in ``O(N log N)`` via Fenwick trees.
+
+    Counts every cross-position pair ``(d, a)`` in the same gameweek with
+    ``d.points != a.points`` and non-null finite signal values, awarding 1.0
+    when the higher-scoring player also carries the higher signal and 0.5 on a
+    signal tie. Sweeps players in ascending points order per gameweek with two
+    Fenwick trees over compressed signal ranks, keeping exact integer totals
+    without materialising the ``O(D * A)`` Cartesian join.
+    """
+    filtered = ranked.filter(
+        pl.col("position").is_in(["DEF", "MID", "FWD"])
+        & pl.col("points").is_not_null()
+        & pl.col("signal").is_not_null()
+        & pl.col("signal").is_not_nan()
+    ).select("as_of_gw", "position", "points", "signal")
+    if filtered.is_empty():
+        return None
+
+    by_gw: dict[int, list[tuple[int, float, bool]]] = {}
+    for gw, pos, pts, sig in filtered.iter_rows():
+        sig_f = float(sig)
+        if math.isnan(sig_f):
+            continue
+        by_gw.setdefault(int(gw), []).append((int(pts), sig_f, pos == "DEF"))
+
+    total_pairs = 0
+    twice_correct = 0
+
+    for items in by_gw.values():
+        has_def = any(is_def for _, _, is_def in items)
+        has_att = any(not is_def for _, _, is_def in items)
+        if not (has_def and has_att):
+            continue
+
+        unique_signals = sorted({sig for _, sig, _ in items})
+        rank_of = {val: idx + 1 for idx, val in enumerate(unique_signals)}
+        size = len(unique_signals)
+
+        def_bit = [0] * (size + 1)
+        att_bit = [0] * (size + 1)
+        def_at_rank = [0] * (size + 1)
+        att_at_rank = [0] * (size + 1)
+        def_seen = 0
+        att_seen = 0
+
+        ordered_items = sorted(items, key=lambda item: item[0])
+        idx = 0
+        n_items = len(ordered_items)
+        while idx < n_items:
+            pts = ordered_items[idx][0]
+            end = idx + 1
+            while end < n_items and ordered_items[end][0] == pts:
+                end += 1
+
+            # Score the entire equal-points group against strictly lower-points
+            # players already inserted into the Fenwick trees.
+            for j in range(idx, end):
+                _, sig, is_def = ordered_items[j]
+                r = rank_of[sig]
+                if is_def:
+                    total_pairs += att_seen
+                    less = 0
+                    k = r - 1
+                    while k > 0:
+                        less += att_bit[k]
+                        k -= k & -k
+                    twice_correct += 2 * less + att_at_rank[r]
+                else:
+                    total_pairs += def_seen
+                    less = 0
+                    k = r - 1
+                    while k > 0:
+                        less += def_bit[k]
+                        k -= k & -k
+                    twice_correct += 2 * less + def_at_rank[r]
+
+            # Insert the equal-points group after scoring so same-points pairs
+            # are excluded.
+            for j in range(idx, end):
+                _, sig, is_def = ordered_items[j]
+                r = rank_of[sig]
+                if is_def:
+                    def_seen += 1
+                    def_at_rank[r] += 1
+                    k = r
+                    while k <= size:
+                        def_bit[k] += 1
+                        k += k & -k
+                else:
+                    att_seen += 1
+                    att_at_rank[r] += 1
+                    k = r
+                    while k <= size:
+                        att_bit[k] += 1
+                        k += k & -k
+
+            idx = end
+
+    if total_pairs == 0:
+        return None
+    return twice_correct / (2 * total_pairs)
 
 
 def summarise_backtest(scored: pl.DataFrame, signals: list[str]) -> pl.DataFrame:
@@ -983,13 +1524,9 @@ def summarise_backtest(scored: pl.DataFrame, signals: list[str]) -> pl.DataFrame
         ranked = scored.select(
             "as_of_gw", "element", "position", "points", pl.col(signal).alias("signal")
         )
-        defenders = ranked.filter(pl.col("position") == "DEF")
-        attackers = ranked.filter(pl.col("position").is_in(["MID", "FWD"]))
-        order = (pl.col("signal") - pl.col("signal_other")).sign() * (
-            pl.col("points") - pl.col("points_other")
-        ).sign()
         correlations = (
-            ranked.group_by("as_of_gw")
+            ranked.sort("as_of_gw", "element")
+            .group_by("as_of_gw", maintain_order=True)
             .agg(pl.corr("signal", "points", method="spearman").alias("rho"))
             .filter(pl.col("rho").is_not_nan())
         )
@@ -997,16 +1534,13 @@ def summarise_backtest(scored: pl.DataFrame, signals: list[str]) -> pl.DataFrame
             {
                 "signal": signal,
                 "rank_correlation": correlations["rho"].mean(),
-                "top_points": ranked.sort("signal", "element", descending=[True, False])
-                .group_by("as_of_gw")
+                "top_points": ranked.sort(
+                    "as_of_gw", "signal", "element", descending=[False, True, False]
+                )
+                .group_by("as_of_gw", maintain_order=True)
                 .head(BACKTEST_TOP_K)["points"]
                 .mean(),
-                "pair_accuracy": defenders.join(
-                    attackers, on="as_of_gw", suffix="_other"
-                )
-                .filter(pl.col("points") != pl.col("points_other"))
-                .select(((order + 1) / 2).mean())
-                .item(),
+                "pair_accuracy": _defender_attacker_pair_accuracy(ranked),
             }
         )
     return pl.DataFrame(rows, schema=_SUMMARY_SCHEMA)
