@@ -5,12 +5,13 @@ import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import polars as pl
 import pytest
 from polars.testing import assert_frame_equal
 
-from fpl_analytics_engine import form
+from fpl_analytics_engine import data, form
 
 
 def _game(
@@ -1544,3 +1545,76 @@ print(json.dumps(payload, sort_keys=True))
                 None,
             )
             pytest.fail(f"POLARS_MAX_THREADS={threads} diverged from 1 at {first_diff}")
+
+
+def test_backtest_form_signals_2022_23_gw19_zero_delta_parity() -> None:
+    """Verify covered-from-window 2022-23 slates (incl. GW19 DGW) have 0 delta."""
+    h22 = data.load_enriched(Path("data/2022-23"))
+    scored = form.backtest_form_signals(h22, window=5, horizon=4)
+
+    # 2022-23 expected-stat coverage starts at GW16, so for GW16-20 every
+    # covered match lies inside the 5-GW window and delta_xgi90 must be 0.0.
+    for gw in range(16, 21):
+        slate = scored.filter(pl.col("as_of_gw") == gw)
+        assert not slate.is_empty()
+        assert slate.filter(pl.col("delta_xgi90") != 0.0).is_empty()
+
+    # GW19 DGW has zero weighted swing denominator and is excluded by
+    # _slate_slope, while GW21+ carry real non-zero swings.
+    gw19_rates = scored.filter(
+        pl.col("as_of_gw") == 19,
+        pl.col("window_minutes") >= form.VALIDATION_MIN_WINDOW_MINUTES,
+        pl.col("future_xgi_minutes") >= form.VALIDATION_MIN_FUTURE_MINUTES,
+        pl.col("delta_xgi90").is_not_null(),
+    )
+    assert not gw19_rates.is_empty()
+    assert form._slate_slope(
+        gw19_rates,
+        change=pl.col("future_xgi") / pl.col("future_xgi_minutes") * 90
+        - pl.col("season_xgi90"),
+        swing=pl.col("delta_xgi90"),
+        weight=pl.col("future_xgi_minutes"),
+        block_size=4,
+    ) == (None, None, None)
+    assert not scored.filter(
+        pl.col("as_of_gw") == 21, pl.col("delta_xgi90") != 0.0
+    ).is_empty()
+
+
+def test_backtest_form_signals_2025_26_summary_matches_expected() -> None:
+    """Guard 2025-26 form validation metrics against exact base parity."""
+    h24 = data.load_enriched(Path("data/2024-25"))
+    h25 = data.load_enriched(Path("data/2025-26"))
+    prior = form.prior_season_rates(h24)
+    scored = form.backtest_form_signals(h25, prior=prior, window=5, horizon=4)
+    summary = form.summarise_form_validation(scored, block_size=4, horizon=4)
+    by_signal = {entry["signal"]: entry for entry in summary["signals"]}
+
+    assert summary["n_predictions"] == 7498
+    assert summary["n_gameweeks"] == 29
+    assert summary["swing_persistence"] == pytest.approx(0.02815785716724901, abs=1e-12)
+    assert summary["swing_persistence_low"] == pytest.approx(
+        -0.051298135761643354, abs=1e-12
+    )
+    assert summary["swing_persistence_high"] == pytest.approx(
+        0.09493392521052721, abs=1e-12
+    )
+    assert summary["minutes_persistence"] == pytest.approx(0.419663844738886, abs=1e-12)
+    assert by_signal["projected_xgi"]["mean_rank_correlation"] == pytest.approx(
+        0.5924643718207565, abs=1e-12
+    )
+    assert by_signal["projected_xgi"]["top_future_points"] == pytest.approx(
+        15.45, abs=1e-12
+    )
+    assert by_signal["season_xgi90"]["mean_rank_correlation"] == pytest.approx(
+        0.48908384534605887, abs=1e-12
+    )
+    assert by_signal["season_xgi90"]["top_future_points"] == pytest.approx(
+        13.03103448275862, abs=1e-12
+    )
+    assert by_signal["delta_xgi90"]["mean_rank_correlation"] == pytest.approx(
+        0.03239886617909973, abs=1e-12
+    )
+    assert by_signal["delta_xgi90"]["top_future_points"] == pytest.approx(
+        10.620689655172415, abs=1e-12
+    )

@@ -1009,7 +1009,7 @@ def backtest_expected_points(
                 .over("element")
                 .alias(f"season_{metric}"),
                 pl.when(avail)
-                .then(pl.col("minutes").cast(pl.Int64))
+                .then(pl.col("minutes").cast(pl.Int64).fill_null(0))
                 .otherwise(0)
                 .cum_sum()
                 .over("element")

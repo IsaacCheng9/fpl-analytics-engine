@@ -1247,3 +1247,66 @@ print(json.dumps(payload, sort_keys=True))
         )
     assert outputs["1"] == outputs["4"]
     assert outputs["1"] == outputs["8"]
+
+
+def test_backtest_expected_points_retains_player_with_null_minutes_covered_row() -> (
+    None
+):
+    """Verify null minutes on a covered row does not drop players from backtest."""
+    history = _history(rounds=8).with_columns(
+        pl.when((pl.col("element") == 12) & (pl.col("round") == 3))
+        .then(None)
+        .otherwise(pl.col("minutes"))
+        .cast(pl.Int64)
+        .alias("minutes")
+    )
+
+    scored = expected_points.backtest_expected_points(history, horizon=1)
+    played = history.select(
+        pl.col("round").alias("event"), "team_h", "team_a", "fixture"
+    ).unique("fixture")
+    venues = (
+        history.select("element")
+        .unique()
+        .join(pl.DataFrame({"was_home": [True, False]}), how="cross")
+    )
+
+    for as_of_gw in (6, 7):
+        row = scored.filter(
+            (pl.col("as_of_gw") == as_of_gw) & (pl.col("element") == 12)
+        ).to_dicts()
+        assert len(row) == 1
+
+        pit = history.filter(pl.col("round") <= as_of_gw)
+        schedule = expected_points.horizon_schedule(played, as_of_gw + 1, 1)
+        defcon_probs = defcon.calibrated_defcon_count_probabilities(
+            pit,
+            as_of_gw,
+            min_minutes=expected_points.FULL_APPEARANCE_MINUTES,
+            include_binary=False,
+            venues=venues,
+        )
+        ref_xpts = (
+            expected_points.compute_expected_points(
+                pit,
+                as_of_gw,
+                schedule,
+                defcon_probabilities=defcon_probs,
+            )
+            .filter(pl.col("element") == 12)
+            .to_dicts()[0]
+        )
+        ref_form = (
+            form.compute_form_table(pit, as_of_gw)
+            .filter(pl.col("element") == 12)
+            .to_dicts()[0]
+        )
+        assert row[0]["expected_points"] == pytest.approx(
+            ref_xpts["expected_points"], rel=1e-12, abs=1e-12
+        )
+        assert row[0]["est_xgi90"] == pytest.approx(
+            ref_form["est_xgi90"], rel=1e-12, abs=1e-12
+        )
+        assert row[0]["projected_xgi"] == pytest.approx(
+            ref_form["projected_xgi"], rel=1e-12, abs=1e-12
+        )

@@ -8,9 +8,7 @@ information.
 """
 
 import math
-import operator
 import random
-from functools import reduce
 from typing import cast
 
 import polars as pl
@@ -960,7 +958,6 @@ def backtest_form_signals(
             pl.col("_cum_minutes").last(),
             pl.col("_cum_games").last(),
             pl.col("_cum_mins_nn").last(),
-            pl.col("_row_xgi").sum().alias("_round_xgi"),
             pl.col("_cum_xgi").last(),
             pl.col("_cum_xgi_minutes").last(),
             pl.col("_cum_points").last(),
@@ -992,7 +989,7 @@ def backtest_form_signals(
             pl.col("_cum_minutes") >= VALIDATION_MIN_SEASON_MINUTES,
             pl.col("_cum_xgi_minutes") > 0,
         )
-        .drop("round", "_round_xgi")
+        .drop("round")
     )
     if panel.is_empty():
         return pl.DataFrame()
@@ -1008,57 +1005,58 @@ def backtest_form_signals(
         "_cum_points",
     )
 
-    # Sum per-round float xGI over the exact trailing window and forward
-    # horizon without prefix-sum subtraction so floating-point cancellation
-    # never splits tied Spearman ranks.
-    qual_elements = panel.select("element").unique().sort("element")
-    min_round = cast(int, ordered["round"].min())
-    dense_rounds = pl.DataFrame(
-        {"round": list(range(min_round, max_round + 1))},
-        schema={"round": pl.Int64},
-    )
-    n_rounds = max_round - min_round + 1
-    win_span = min(window, n_rounds)
-    fut_span = min(horizon, n_rounds)
-    xgi_dense = (
-        qual_elements.join(dense_rounds, how="cross")
-        .join(
-            per_round.select("element", "round", "_round_xgi"),
-            on=["element", "round"],
-            how="left",
-        )
-        .with_columns(pl.col("_round_xgi").fill_null(0.0))
-        .sort("element", "round")
-    )
-    # Chain binary additions left-to-right rather than pl.sum_horizontal,
-    # whose parallel tree reduction varies by 1 ULP across Polars thread counts.
-    win_xgi_expr = (
-        reduce(
-            operator.add,
-            (
-                pl.col("_round_xgi").shift(lag).fill_null(0.0).over("element")
-                for lag in range(win_span - 1, -1, -1)
-            ),
-        )
-        if win_span > 0
-        else pl.lit(0.0)
-    )
-    fut_xgi_expr = (
-        reduce(
-            operator.add,
-            (
-                pl.col("_round_xgi").shift(-lead).fill_null(0.0).over("element")
-                for lead in range(1, fut_span + 1)
-            ),
-        )
-        if fut_span > 0
-        else pl.lit(0.0)
-    )
-    xgi_windows = xgi_dense.select(
+    # Sum covered per-row float xGI over each trailing window and forward
+    # horizon without prefix-sum subtraction or per-round pre-grouping,
+    # preserving exact chronological row order inside every (as_of_gw, element)
+    # group so Spearman ties stay deterministic across Polars thread counts.
+    min_as_of_gw = as_of_gws[0]
+    max_as_of_gw = as_of_gws[-1]
+    xgi_rows = ordered.filter(xgi_avail).select(
         "element",
-        pl.col("round").alias("as_of_gw"),
-        win_xgi_expr.alias("_window_xgi"),
-        fut_xgi_expr.alias("future_xgi"),
+        "round",
+        pl.col("expected_goal_involvements").cast(pl.Float64).alias("_row_xgi"),
+    )
+    win_slices = [
+        xgi_rows.select(
+            (pl.col("round") + lag).alias("as_of_gw"),
+            "element",
+            "_row_xgi",
+        ).filter(pl.col("as_of_gw").is_between(min_as_of_gw, max_as_of_gw))
+        for lag in range(window - 1, -1, -1)
+    ]
+    win_xgi = (
+        pl.concat(win_slices, how="vertical")
+        .group_by("as_of_gw", "element", maintain_order=True)
+        .agg(pl.col("_row_xgi").sum().alias("_window_xgi"))
+        if win_slices
+        else pl.DataFrame(
+            schema={
+                "as_of_gw": pl.Int64,
+                "element": pl.Int64,
+                "_window_xgi": pl.Float64,
+            }
+        )
+    )
+    fut_slices = [
+        xgi_rows.select(
+            (pl.col("round") - lead).alias("as_of_gw"),
+            "element",
+            "_row_xgi",
+        ).filter(pl.col("as_of_gw").is_between(min_as_of_gw, max_as_of_gw))
+        for lead in range(1, horizon + 1)
+    ]
+    fut_xgi = (
+        pl.concat(fut_slices, how="vertical")
+        .group_by("as_of_gw", "element", maintain_order=True)
+        .agg(pl.col("_row_xgi").sum().alias("future_xgi"))
+        if fut_slices
+        else pl.DataFrame(
+            schema={
+                "as_of_gw": pl.Int64,
+                "element": pl.Int64,
+                "future_xgi": pl.Float64,
+            }
+        )
     )
 
     panel = (
@@ -1099,7 +1097,8 @@ def backtest_form_signals(
             check_sortedness=False,
         )
         .drop("round")
-        .join(xgi_windows, on=["element", "as_of_gw"], how="left")
+        .join(win_xgi, on=["as_of_gw", "element"], how="left")
+        .join(fut_xgi, on=["as_of_gw", "element"], how="left")
     )
 
     # Identify which clubs played at least once in (as_of_gw, as_of_gw + horizon]
@@ -1153,7 +1152,10 @@ def backtest_form_signals(
             (pl.col("_cum_games") - pl.col("_win_prev_games").fill_null(0)).alias(
                 "_window_games"
             ),
-            pl.col("_window_xgi").fill_null(0.0),
+            pl.when(pl.col("_win_prev_xgi_minutes").fill_null(0) == 0)
+            .then(pl.col("_cum_xgi"))
+            .otherwise(pl.col("_window_xgi").fill_null(0.0))
+            .alias("_window_xgi"),
             (
                 pl.col("_cum_xgi_minutes")
                 - pl.col("_win_prev_xgi_minutes").fill_null(0)
